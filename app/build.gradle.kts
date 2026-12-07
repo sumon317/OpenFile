@@ -20,6 +20,13 @@ android {
     versionName = "2.2.11"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    ndk {
+      abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+    }
+  }
+
+  androidResources {
+    localeFilters += listOf("en")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -49,7 +56,7 @@ android {
     // exclusively use signed production release builds ('release').
     // =========================================================================
     release {
-      isCrunchPngs = false
+      isCrunchPngs = true
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -70,12 +77,17 @@ android {
     buildConfig = true
   }
   packaging {
+    jniLibs {
+      useLegacyPackaging = true
+    }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
       excludes += "META-INF/DEPENDENCIES"
       excludes += "META-INF/LICENSE*"
       excludes += "META-INF/NOTICE*"
       excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+      excludes += "META-INF/proguard/*"
+      excludes += "DebugProbesKt.bin"
     }
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
@@ -134,7 +146,6 @@ dependencies {
   // implementation(libs.logging.interceptor)
   implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
-    implementation(libs.play.services.auth)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   implementation(libs.commons.compress)

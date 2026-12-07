@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasTestTag
@@ -28,8 +30,12 @@ import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
 import com.example.ui.BrowserUiState
 import com.example.ui.components.AudioPlayerPreview
+import com.example.ui.components.StyledAudioProgressBar
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.theme.AppThemeCategory
+import com.example.ui.theme.AppThemePreset
+import com.example.ui.theme.colorSchemeForPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -373,5 +379,154 @@ class MediaAndHandoffAuditTest {
             toolbarBounds.top >= searchBounds.bottom
         )
         composeRule.onNodeWithText("Search files & folders...").assertIsDisplayed()
+    }
+
+    @Test
+    fun nextSongTransition_updatesAudioPlayerProgressBarWithoutFreezing() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        MediaPlaybackStateHolder.releasePlayer()
+        val wav1 = createMinimalSilentWavFile()
+        val wav2 = createMinimalSilentWavFile()
+        val track1 = FileReference(
+            providerType = ProviderType.LOCAL,
+            uriOrPath = wav1.absolutePath,
+            displayName = "Track_One.wav",
+            parentUriOrPath = wav1.parent,
+            isDirectory = false,
+            mimeType = "audio/wav"
+        )
+        val track2 = FileReference(
+            providerType = ProviderType.LOCAL,
+            uriOrPath = wav2.absolutePath,
+            displayName = "Track_Two.wav",
+            parentUriOrPath = wav2.parent,
+            isDirectory = false,
+            mimeType = "audio/wav"
+        )
+        var activeTrack by mutableStateOf(track1)
+        try {
+            composeRule.setContent {
+                AudioPlayerPreview(
+                    file = activeTrack,
+                    playlist = listOf(track1, track2),
+                    musicSettings = MusicPlayerCustomSettings(
+                        progressBarStyle = ProgressBarPreset.CUTE_CAT_WALK
+                    ),
+                    onDismiss = {}
+                )
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("audio_seek_slider").assertIsDisplayed()
+
+            // Simulate auto-next switching to Track 2 and authoritative position advancing
+            MediaPlaybackStateHolder.loadAndPlayTrack(app, track2, listOf(track1, track2), 1)
+            activeTrack = track2
+            composeRule.waitForIdle()
+
+            MediaPlaybackStateHolder.updateDuration(60_000L)
+            MediaPlaybackStateHolder.updateCurrentPosition(12_000L)
+            composeRule.waitForIdle()
+
+            assertEquals(12_000L, MediaPlaybackStateHolder.currentPosition.value)
+            assertEquals(60_000L, MediaPlaybackStateHolder.duration.value)
+            composeRule.onNodeWithTag("audio_seek_slider").assertIsDisplayed()
+            composeRule.onNodeWithText("00:12").assertIsDisplayed()
+            composeRule.onNodeWithText("01:00").assertIsDisplayed()
+        } finally {
+            MediaPlaybackStateHolder.releasePlayer()
+            wav1.delete()
+            wav2.delete()
+        }
+    }
+
+    @Test
+    fun animatedProgressBarPresets_allTenRenderCleanlyAndSelectableInSettings() {
+        assertEquals(10, ProgressBarPreset.entries.size)
+        assertTrue(ProgressBarPreset.entries.contains(ProgressBarPreset.CUTE_CAT_WALK))
+        assertTrue(ProgressBarPreset.entries.contains(ProgressBarPreset.STAR_HOPPER))
+
+        var currentPreset by mutableStateOf(ProgressBarPreset.WAVE_PILL)
+        val currentSettings = AppSettingsState()
+        composeRule.setContent {
+            StyledAudioProgressBar(
+                preset = currentPreset,
+                progress = 0.52f,
+                enabled = true,
+                accentColor = androidx.compose.ui.graphics.Color(0xFFEC4899),
+                isPlaying = true,
+                onValueChange = {},
+                onValueChangeFinished = {},
+                modifier = Modifier.testTag("audio_seek_slider")
+            )
+        }
+        ProgressBarPreset.entries.forEach { preset ->
+            currentPreset = preset
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("audio_seek_slider").assertIsDisplayed()
+        }
+        assertNotNull(currentSettings.musicPlayerSettings.progressBarStyle)
+    }
+
+    @Test
+    fun appThemePresets_coverProfessionalCuteAndExpressiveAndSelectableInSettings() {
+        assertTrue(AppThemePreset.entries.count { it.category == AppThemeCategory.PROFESSIONAL } >= 4)
+        assertTrue(AppThemePreset.entries.count { it.category == AppThemeCategory.CUTE } >= 4)
+        assertTrue(AppThemePreset.entries.count { it.category == AppThemeCategory.EXPRESSIVE } >= 2)
+
+        AppThemePreset.entries.forEach { preset ->
+            val light = colorSchemeForPreset(preset, useDark = false)
+            val dark = colorSchemeForPreset(preset, useDark = true)
+            assertTrue("Light primary != surface for ${preset.name}", light.primary != light.surface)
+            assertTrue("Dark primary != surface for ${preset.name}", dark.primary != dark.surface)
+        }
+
+        var currentSettings by mutableStateOf(AppSettingsState())
+        composeRule.setContent {
+            SettingsScreen(
+                settings = currentSettings,
+                storedVaultSecretsCount = 0,
+                onThemeModeChange = { currentSettings = currentSettings.copy(themeMode = it) },
+                onThemePresetChange = { currentSettings = currentSettings.copy(appThemePreset = it, useDynamicColor = false) },
+                onDynamicColorChange = { currentSettings = currentSettings.copy(useDynamicColor = it) },
+                onViewModeChange = {},
+                onShowThumbnailsChange = {},
+                onShowHiddenChange = {},
+                onConfirmDeleteChange = {},
+                onMoveToTrashChange = {},
+                onVerifyChecksumChange = {},
+                onClearPrivacyData = {},
+                onMountSafFolder = {},
+                onMusicPlayerSettingsChange = { transform ->
+                    currentSettings = currentSettings.copy(
+                        musicPlayerSettings = transform(currentSettings.musicPlayerSettings)
+                    )
+                }
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Filter Cute & Cozy app themes and select Sakura Blossom
+        composeRule.onNodeWithTag("app_theme_filter_CUTE").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_theme_preset_SAKURA_BLOSSOM").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppThemePreset.SAKURA_BLOSSOM, currentSettings.appThemePreset)
+        assertFalse(currentSettings.useDynamicColor)
+
+        // Filter Professional app themes and select Obsidian Gold
+        composeRule.onNodeWithTag("app_theme_filter_PROFESSIONAL").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_theme_preset_OBSIDIAN_GOLD").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppThemePreset.OBSIDIAN_GOLD, currentSettings.appThemePreset)
+
+        // Verify cute progress bar style selectable in Music Studio
+        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_search_input"))
+        composeRule.onNodeWithText("Music Studio").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("progress_style_CUTE_CAT_WALK"))
+        composeRule.onNodeWithTag("progress_style_CUTE_CAT_WALK").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(ProgressBarPreset.CUTE_CAT_WALK, currentSettings.musicPlayerSettings.progressBarStyle)
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.basicMarquee
@@ -656,27 +657,32 @@ fun AudioPlayerPreview(
 
     val initialSameTrackLoaded = remember(file.uriOrPath) { MediaPlaybackStateHolder.isSameTrackLoaded(file) }
     var trackInfo by remember(file.uriOrPath) { mutableStateOf<AudioTrackInfo?>(AudioTrackInfoCache.get(file)) }
-    var currentPositionMs by rememberSaveable(file.uriOrPath) {
+    // Keep stable MutableState delegates across track transitions so LaunchedEffects and Player.Listeners
+    // NEVER mutate orphaned state instances when auto-next or manual skip advances to the next song.
+    var currentPositionMs by remember {
         mutableLongStateOf(
             if (initialSameTrackLoaded) {
                 exoPlayer.currentPosition.coerceAtLeast(MediaPlaybackStateHolder.currentPosition.value).coerceAtLeast(0L)
             } else 0L
         )
     }
-    var durationMs by rememberSaveable(file.uriOrPath) {
+    var durationMs by remember {
         mutableLongStateOf(
             if (initialSameTrackLoaded) {
                 exoPlayer.duration.takeIf { it > 0L } ?: MediaPlaybackStateHolder.duration.value.coerceAtLeast(0L)
             } else 0L
         )
     }
-    var wasPlaying by rememberSaveable(file.uriOrPath) {
+    var wasPlaying by remember {
         mutableStateOf(
             if (initialSameTrackLoaded) (exoPlayer.isPlaying || exoPlayer.playWhenReady || MediaPlaybackStateHolder.isPlaying.value) else true
         )
     }
 
     val holderIsPlaying by MediaPlaybackStateHolder.isPlaying.collectAsState()
+    val holderPosition by MediaPlaybackStateHolder.currentPosition.collectAsState()
+    val holderDuration by MediaPlaybackStateHolder.duration.collectAsState()
+    val holderCurrentFile by MediaPlaybackStateHolder.currentFile.collectAsState()
     val holderRepeat by MediaPlaybackStateHolder.repeatMode.collectAsState()
     val holderShuffle by MediaPlaybackStateHolder.shuffleMode.collectAsState()
     val holderSpeed by MediaPlaybackStateHolder.playbackSpeed.collectAsState()
@@ -715,25 +721,43 @@ fun AudioPlayerPreview(
         playbackSpeed = holderSpeed
     }
 
-    var isPrepared by remember(file.uriOrPath) {
+    var isPrepared by remember {
         mutableStateOf(
             initialSameTrackLoaded && (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING)
         )
     }
-    var isPlaying by remember(file.uriOrPath) {
+    var isPlaying by remember {
         mutableStateOf(
             if (initialSameTrackLoaded) (exoPlayer.isPlaying || exoPlayer.playWhenReady || MediaPlaybackStateHolder.isPlaying.value) else false
         )
     }
-    LaunchedEffect(holderIsPlaying, file.uriOrPath) {
-        if (MediaPlaybackStateHolder.currentFile.value?.matchesMedia(file) == true) {
+    var errorMessage by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
+    var hasRetriedAudioWithFfmpeg by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isUserSeeking by remember { mutableStateOf(false) }
+    var seekFraction by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(file.uriOrPath) {
+        isUserSeeking = false
+        seekFraction = 0f
+    }
+    LaunchedEffect(holderIsPlaying, holderCurrentFile?.uriOrPath, file.uriOrPath) {
+        if (holderCurrentFile?.matchesMedia(file) == true) {
             isPlaying = holderIsPlaying
         }
     }
-    var errorMessage by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
-    var hasRetriedAudioWithFfmpeg by remember(file.uriOrPath) { mutableStateOf(false) }
-    var isUserSeeking by remember(file.uriOrPath) { mutableStateOf(false) }
-    var seekFraction by remember(file.uriOrPath) { mutableFloatStateOf(0f) }
+    // Live secondary sync from authoritative MediaPlaybackStateHolder so auto-next and background skips
+    // always keep the progress bar and duration immediately alive on the new track.
+    LaunchedEffect(holderPosition, holderDuration, holderCurrentFile?.uriOrPath, file.uriOrPath, isUserSeeking) {
+        if (holderCurrentFile?.matchesMedia(file) == true) {
+            if (!isUserSeeking) {
+                currentPositionMs = holderPosition.coerceAtLeast(0L)
+            }
+            if (holderDuration > 0L) {
+                durationMs = holderDuration
+                isPrepared = true
+            }
+        }
+    }
 
     LaunchedEffect(servicePlaybackError, file.uriOrPath) {
         val currentHolderFile = MediaPlaybackStateHolder.currentFile.value
@@ -828,7 +852,8 @@ fun AudioPlayerPreview(
         }
 
         if (reloadNonce == 0 && MediaPlaybackStateHolder.isSameTrackLoaded(file)) {
-            // Seamless Mini Player -> Full Player expansion: never re-prepare or interrupt playback!
+            // Seamless Mini Player -> Full Player expansion OR auto-next track already prepared by holder:
+            // never re-prepare or interrupt playback, and immediately sync live position & duration.
             withContext(Dispatchers.Main.immediate) {
                 isPrepared = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
                 if (MediaPlaybackStateHolder.isPlaying.value || exoPlayer.playWhenReady) {
@@ -839,8 +864,11 @@ fun AudioPlayerPreview(
                 }
                 isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady || MediaPlaybackStateHolder.isPlaying.value
                 currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val d = exoPlayer.duration
-                if (d > 0L) durationMs = d
+                val d = exoPlayer.duration.takeIf { it > 0L }
+                    ?: MediaPlaybackStateHolder.duration.value.takeIf { it > 0L }
+                    ?: trackInfo?.durationMs?.takeIf { it > 0L }
+                    ?: 0L
+                durationMs = d
             }
             return@LaunchedEffect
         }
@@ -848,6 +876,7 @@ fun AudioPlayerPreview(
         val targetUri = withContext(Dispatchers.IO) { MediaPlaybackStateHolder.resolvePlayableUri(file) }
         withContext(Dispatchers.Main.immediate) {
             currentPositionMs = 0L
+            durationMs = trackInfo?.durationMs?.takeIf { it > 0L } ?: 0L
             isPrepared = false
             val mediaItem = MediaItem.fromUri(targetUri)
             exoPlayer.setMediaItem(mediaItem, true)
@@ -1020,8 +1049,6 @@ fun AudioPlayerPreview(
         exoPlayer.addListener(listener)
 
         onDispose {
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            wasPlaying = exoPlayer.isPlaying
             exoPlayer.removeListener(listener)
         }
     }
@@ -1037,7 +1064,7 @@ fun AudioPlayerPreview(
     }
 
     // Load track metadata off main thread
-    LaunchedEffect(file) {
+    LaunchedEffect(file.uriOrPath) {
         val info = withContext(Dispatchers.IO) {
             extractAudioTrackInfo(context, file)
         }
@@ -1047,13 +1074,25 @@ fun AudioPlayerPreview(
         }
     }
 
-    // Position updater & A-B Loop handler
-    LaunchedEffect(isPlaying, isPrepared, isUserSeeking, isAbLoopActive, abPointA, abPointB) {
-        while (isActive && isPlaying && !isUserSeeking) {
+    // High-frequency position updater & A-B Loop handler (keyed on file.uriOrPath so it ALWAYS
+    // restarts cleanly and stays alive across auto-next, manual skips, and brief track-switch buffering)
+    LaunchedEffect(file.uriOrPath, isPlaying, isPrepared, isUserSeeking, isAbLoopActive, abPointA, abPointB) {
+        while (isActive && !isUserSeeking) {
+            val state = exoPlayer.playbackState
+            val activelyPlaying = exoPlayer.isPlaying ||
+                (exoPlayer.playWhenReady && (state == Player.STATE_BUFFERING || state == Player.STATE_READY))
+            if (!isPlaying && !activelyPlaying) break
+            if (exoPlayer.isPlaying && !isPlaying) {
+                isPlaying = true
+            }
             val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
             currentPositionMs = pos
             val dur = exoPlayer.duration
-            if (dur > 0L) durationMs = dur
+            if (dur > 0L) {
+                durationMs = dur
+                if (!isPrepared) isPrepared = true
+                MediaPlaybackStateHolder.updateDuration(dur)
+            }
             if (isAbLoopActive && abPointA != null && abPointB != null && abPointB!! > abPointA!!) {
                 if (pos >= abPointB!!) {
                     val loopStart = abPointA!!
@@ -1065,7 +1104,7 @@ fun AudioPlayerPreview(
                     }
                 }
             }
-            delay(250)
+            delay(120)
         }
     }
 
@@ -1434,7 +1473,8 @@ fun AudioPlayerPreview(
                 progress = progress.coerceIn(0f, 1f),
                 preset = musicSettings.progressBarStyle,
                 accentColor = themeAccent,
-                enabled = isPrepared && durationMs > 0L,
+                enabled = (isPrepared || durationMs > 0L) && durationMs > 0L,
+                isPlaying = isPlaying,
                 onValueChange = onSeekValueChange,
                 onValueChangeFinished = onSeekValueFinish,
                 modifier = Modifier
@@ -2847,20 +2887,42 @@ private fun InPlayerMusicSettingsSheet(
                 }
             }
 
-            // 4. Progress Bar Style
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 4. Progress Bar Style (Live Animated Preview Cards)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Progress Bar Style", style = MaterialTheme.typography.titleSmall, color = Color.White)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ProgressBarPreset.entries.forEach { preset ->
-                        FilterChip(
-                            selected = musicSettings.progressBarStyle == preset,
-                            onClick = { onSettingsChange { it.copy(progressBarStyle = preset) } },
-                            label = { Text(preset.label) },
-                            colors = chipColors
-                        )
+                        val isSelected = musicSettings.progressBarStyle == preset
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) accentColor.copy(alpha = 0.22f) else Color(0xFF1E2130),
+                            border = BorderStroke(
+                                width = if (isSelected) 1.5.dp else 1.dp,
+                                color = if (isSelected) accentColor else Color(0xFF313548)
+                            ),
+                            modifier = Modifier
+                                .width(156.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSettingsChange { it.copy(progressBarStyle = preset) } }
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MiniProgressBarPreview(preset = preset, accent = accentColor, height = 24.dp)
+                                Text(
+                                    text = preset.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSelected) accentColor else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -2979,259 +3041,7 @@ private fun InPlayerMusicSettingsSheet(
     }
 }
 
-private val WAVEFORM_BAR_HEIGHTS = floatArrayOf(
-    0.35f, 0.65f, 0.90f, 0.50f, 0.78f, 0.42f, 0.96f, 0.60f,
-    0.84f, 0.38f, 0.72f, 0.92f, 0.48f, 0.68f, 0.88f, 0.55f,
-    0.76f, 0.98f, 0.44f, 0.64f, 0.82f, 0.52f, 0.94f, 0.62f,
-    0.74f, 0.40f, 0.86f, 0.58f, 0.70f, 0.46f, 0.66f, 0.36f
-)
-
-/**
- * Interactive continuous-scrubbing audio progress bar supporting all 8 ProgressBarPreset styles
- * with pixel-accurate vertical centering and zero step-snapping glitches.
- */
-@Composable
-private fun StyledAudioProgressBar(
-    progress: Float,
-    preset: ProgressBarPreset,
-    accentColor: Color,
-    enabled: Boolean,
-    onValueChange: (Float) -> Unit,
-    onValueChangeFinished: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val clamped = progress.coerceIn(0f, 1f)
-    Slider(
-        value = clamped,
-        onValueChange = onValueChange,
-        onValueChangeFinished = onValueChangeFinished,
-        enabled = enabled,
-        thumb = {
-            when (preset) {
-                ProgressBarPreset.STANDARD -> {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .border(2.5.dp, accentColor, CircleShape)
-                    )
-                }
-                ProgressBarPreset.WAVE_PILL -> {
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .border(3.5.dp, accentColor, CircleShape)
-                    )
-                }
-                ProgressBarPreset.SEGMENTED -> {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp, 20.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(Color.White)
-                            .border(1.5.dp, accentColor, RoundedCornerShape(4.dp))
-                    )
-                }
-                ProgressBarPreset.MINIMAL_THIN -> {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                    )
-                }
-                ProgressBarPreset.AUDIO_WAVEFORM -> {
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp, 24.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(Color.White)
-                    )
-                }
-                ProgressBarPreset.NEON_GLOW -> {
-                    Box(
-                        modifier = Modifier
-                            .size(22.dp)
-                            .clip(CircleShape)
-                            .background(accentColor.copy(alpha = 0.32f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(Color.White)
-                                .border(2.dp, accentColor, CircleShape)
-                        )
-                    }
-                }
-                ProgressBarPreset.DOTTED_BEADS -> {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .border(3.dp, accentColor, CircleShape)
-                    )
-                }
-                ProgressBarPreset.RETRO_TAPE -> {
-                    Box(
-                        modifier = Modifier
-                            .size(14.dp, 20.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(Color(0xFFE5E7EB))
-                            .border(1.5.dp, accentColor, RoundedCornerShape(3.dp))
-                    )
-                }
-            }
-        },
-        track = { _ ->
-            Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(26.dp)
-            ) {
-                val w = size.width.coerceAtLeast(1f)
-                val cy = size.height / 2f
-                val activeW = (w * clamped).coerceIn(0f, w)
-                val inactiveColor = Color.White.copy(alpha = 0.18f)
-
-                when (preset) {
-                    ProgressBarPreset.STANDARD -> {
-                        val h = 4.dp.toPx()
-                        val r = CornerRadius(h / 2f, h / 2f)
-                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
-                        if (activeW > 0f) {
-                            drawRoundRect(accentColor, Offset(0f, cy - h / 2f), Size(activeW, h), r)
-                        }
-                    }
-                    ProgressBarPreset.WAVE_PILL -> {
-                        val h = 10.dp.toPx()
-                        val r = CornerRadius(h / 2f, h / 2f)
-                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
-                        if (activeW > 0f) {
-                            drawRoundRect(
-                                brush = Brush.horizontalGradient(
-                                    listOf(accentColor.copy(alpha = 0.72f), accentColor)
-                                ),
-                                topLeft = Offset(0f, cy - h / 2f),
-                                size = Size(activeW, h),
-                                cornerRadius = r
-                            )
-                        }
-                    }
-                    ProgressBarPreset.SEGMENTED -> {
-                        val count = 24
-                        val gap = 3.dp.toPx()
-                        val segW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
-                        val segH = 8.dp.toPx()
-                        val r = CornerRadius(3.dp.toPx(), 3.dp.toPx())
-                        for (i in 0 until count) {
-                            val x = i * (segW + gap)
-                            val frac = (i + 0.5f) / count.toFloat()
-                            val color = if (frac <= clamped) accentColor else inactiveColor
-                            drawRoundRect(color, Offset(x, cy - segH / 2f), Size(segW, segH), r)
-                        }
-                    }
-                    ProgressBarPreset.MINIMAL_THIN -> {
-                        val h = 2.5.dp.toPx()
-                        val r = CornerRadius(h / 2f, h / 2f)
-                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
-                        if (activeW > 0f) {
-                            drawRoundRect(accentColor, Offset(0f, cy - h / 2f), Size(activeW, h), r)
-                        }
-                    }
-                    ProgressBarPreset.AUDIO_WAVEFORM -> {
-                        val count = WAVEFORM_BAR_HEIGHTS.size
-                        val gap = 2.5.dp.toPx()
-                        val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
-                        val maxH = size.height * 0.88f
-                        val r = CornerRadius(barW / 2f, barW / 2f)
-                        for (i in 0 until count) {
-                            val x = i * (barW + gap)
-                            val barH = (maxH * WAVEFORM_BAR_HEIGHTS[i]).coerceAtLeast(4.dp.toPx())
-                            val frac = (i + 0.5f) / count.toFloat()
-                            val color = if (frac <= clamped) accentColor else Color.White.copy(alpha = 0.24f)
-                            drawRoundRect(color, Offset(x, cy - barH / 2f), Size(barW, barH), r)
-                        }
-                    }
-                    ProgressBarPreset.NEON_GLOW -> {
-                        val h = 5.dp.toPx()
-                        val r = CornerRadius(h / 2f, h / 2f)
-                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
-                        if (activeW > 0f) {
-                            val glowH = 14.dp.toPx()
-                            drawRoundRect(
-                                color = accentColor.copy(alpha = 0.28f),
-                                topLeft = Offset(0f, cy - glowH / 2f),
-                                size = Size(activeW, glowH),
-                                cornerRadius = CornerRadius(glowH / 2f, glowH / 2f)
-                            )
-                            drawRoundRect(
-                                brush = Brush.horizontalGradient(
-                                    listOf(accentColor, Color.White.copy(alpha = 0.9f))
-                                ),
-                                topLeft = Offset(0f, cy - h / 2f),
-                                size = Size(activeW, h),
-                                cornerRadius = r
-                            )
-                        }
-                    }
-                    ProgressBarPreset.DOTTED_BEADS -> {
-                        val count = 22
-                        val step = w / (count - 1).coerceAtLeast(1)
-                        for (i in 0 until count) {
-                            val cx = i * step
-                            val frac = i / (count - 1).toFloat()
-                            val filled = frac <= clamped
-                            val radius = if (filled) 3.8.dp.toPx() else 2.5.dp.toPx()
-                            drawCircle(
-                                color = if (filled) accentColor else inactiveColor,
-                                radius = radius,
-                                center = Offset(cx, cy)
-                            )
-                        }
-                    }
-                    ProgressBarPreset.RETRO_TAPE -> {
-                        val railH = 8.dp.toPx()
-                        val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
-                        drawRoundRect(Color(0xFF2B2E3C), Offset(0f, cy - railH / 2f), Size(w, railH), r)
-                        val tickCount = 16
-                        val tickStep = w / tickCount
-                        for (i in 1 until tickCount) {
-                            val tx = i * tickStep
-                            drawLine(
-                                color = Color.White.copy(alpha = 0.22f),
-                                start = Offset(tx, cy - railH * 0.75f),
-                                end = Offset(tx, cy - railH * 0.35f),
-                                strokeWidth = 1.dp.toPx(),
-                                cap = StrokeCap.Round
-                            )
-                        }
-                        if (activeW > 0f) {
-                            val ribbonH = 4.dp.toPx()
-                            drawRoundRect(
-                                color = accentColor,
-                                topLeft = Offset(0f, cy - ribbonH / 2f),
-                                size = Size(activeW, ribbonH),
-                                cornerRadius = CornerRadius(ribbonH / 2f, ribbonH / 2f)
-                            )
-                        }
-                    }
-                }
-            }
-        },
-        colors = SliderDefaults.colors(
-            thumbColor = Color.White,
-            activeTrackColor = accentColor,
-            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
-        ),
-        modifier = modifier
-    )
-}
+// StyledAudioProgressBar & MiniProgressBarPreview live in AnimatedAudioProgressBars.kt
 
 /**
  * Animated audio waveform indicator showing rhythmic pulsing bars.

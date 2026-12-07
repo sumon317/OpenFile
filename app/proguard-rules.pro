@@ -30,7 +30,6 @@
 # ---- OkHttp / network ----
 -dontwarn okhttp3.**
 -dontwarn okio.**
--keep class okhttp3.** { *; }
 
 # ---- Apache Commons (Net, Compress) ----
 -dontwarn org.apache.commons.**
@@ -69,10 +68,6 @@
 -keepclassmembers class * extends com.google.protobuf.GeneratedMessageLite {
     <fields>;
 }
-
-# ---- Google Play Services Auth ----
--dontwarn com.google.android.gms.**
--keep class com.google.android.gms.** { *; }
 
 # ---- NextLib Media3 FFmpeg Decoders ----
 -keep class io.github.anilbeesetti.nextlib.** { *; }

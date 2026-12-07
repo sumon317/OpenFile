@@ -12,6 +12,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.core.model.SortField
 import com.example.core.model.SortOrder
 import com.example.core.model.ViewMode
+import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,6 +24,7 @@ private val Context.openFileDataStore: DataStore<Preferences> by preferencesData
 
 data class AppSettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appThemePreset: AppThemePreset = AppThemePreset.CLASSIC_COBALT,
     val useDynamicColor: Boolean = false,
     val defaultViewMode: ViewMode = ViewMode.LIST,
     val showThumbnails: Boolean = true,
@@ -57,14 +59,16 @@ enum class CategoryFolderViewMode(val label: String) {
 }
 
 enum class ProgressBarPreset(val label: String, val description: String) {
-    STANDARD("Classic Line", "Smooth standard track with crisp circular thumb"),
-    WAVE_PILL("Pill Wave", "Modern rounded capsule bar with gradient fill"),
-    SEGMENTED("Segmented", "Crisp studio segments with precision marker"),
-    MINIMAL_THIN("Minimal Thin", "Ultra-thin hairline rail with micro indicator"),
-    AUDIO_WAVEFORM("Audio Waveform", "Dynamic equalizer bars that illuminate with playback"),
-    NEON_GLOW("Neon Glow", "Luminous gradient beam with glowing playhead"),
-    DOTTED_BEADS("Dotted Beads", "Step-beaded matrix track with active highlights"),
-    RETRO_TAPE("Retro Meter", "Chunky cassette-style meter with needle handle")
+    WAVE_PILL("Liquid Squiggle", "Flowing animated sine-wave ribbon that ripples with the beat"),
+    CUTE_CAT_WALK("Kawaii Cat Walk", "Cute kitty buddy trotting along a glowing paw-print trail"),
+    STAR_HOPPER("Starlight Hopper", "Bouncing pastel star companion on a rainbow cloud ribbon"),
+    AUDIO_WAVEFORM("Dancing Equalizer", "Staggered kinetic bars bouncing around the playhead"),
+    NEON_GLOW("Lightsaber Laser", "Metallic hilt with pulsing neon plasma blade & sparks"),
+    DOTTED_BEADS("Gooey Jelly Beads", "Elastic metaball droplets that swell as music flows"),
+    RETRO_TAPE("Candy Barberpole", "Animated glossy diagonal-striped ribbon capsule"),
+    SEGMENTED("Cyber LED Matrix", "Cascading arcade power-cells with bright core glow"),
+    STANDARD("Elastic Comet", "Sleek gradient beam with glowing meteor tail & sparks"),
+    MINIMAL_THIN("Heartbeat Pulse", "Minimalist hairline rail with animated audio pulse")
 }
 
 enum class PlayButtonShape(val label: String) {
@@ -183,12 +187,18 @@ class SettingsDataStore(private val context: Context) {
         return runCatching { ThemeMode.valueOf(saved) }.getOrDefault(ThemeMode.SYSTEM)
     }
 
+    fun getInitialAppThemePreset(): AppThemePreset {
+        val saved = themeCache.getString("app_theme_preset", null) ?: return AppThemePreset.CLASSIC_COBALT
+        return runCatching { AppThemePreset.valueOf(saved) }.getOrDefault(AppThemePreset.CLASSIC_COBALT)
+    }
+
     fun getInitialDynamicColor(): Boolean {
         return themeCache.getBoolean("dynamic_color", false)
     }
 
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APP_THEME_PRESET = stringPreferencesKey("app_theme_preset")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SHOW_THUMBNAILS = booleanPreferencesKey("show_thumbnails")
@@ -239,9 +249,13 @@ class SettingsDataStore(private val context: Context) {
         val resolvedThemeMode = runCatching {
             ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
         }.getOrDefault(ThemeMode.SYSTEM)
+        val resolvedThemePreset = runCatching {
+            AppThemePreset.valueOf(prefs[Keys.APP_THEME_PRESET] ?: AppThemePreset.CLASSIC_COBALT.name)
+        }.getOrDefault(AppThemePreset.CLASSIC_COBALT)
         val resolvedDynamicColor = prefs[Keys.DYNAMIC_COLOR] ?: false
         themeCache.edit()
             .putString("theme_mode", resolvedThemeMode.name)
+            .putString("app_theme_preset", resolvedThemePreset.name)
             .putBoolean("dynamic_color", resolvedDynamicColor)
             .apply()
 
@@ -281,6 +295,7 @@ class SettingsDataStore(private val context: Context) {
 
         AppSettingsState(
             themeMode = resolvedThemeMode,
+            appThemePreset = resolvedThemePreset,
             useDynamicColor = resolvedDynamicColor,
             defaultViewMode = runCatching {
                 ViewMode.valueOf(prefs[Keys.VIEW_MODE] ?: ViewMode.LIST.name)
@@ -326,6 +341,17 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setThemeMode(mode: ThemeMode) {
         themeCache.edit().putString("theme_mode", mode.name).apply()
         context.openFileDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAppThemePreset(preset: AppThemePreset) {
+        themeCache.edit()
+            .putString("app_theme_preset", preset.name)
+            .putBoolean("dynamic_color", false)
+            .apply()
+        context.openFileDataStore.edit {
+            it[Keys.APP_THEME_PRESET] = preset.name
+            it[Keys.DYNAMIC_COLOR] = false
+        }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {

@@ -123,7 +123,10 @@ import com.example.core.datastore.ProgressBarPreset
 import com.example.core.model.ViewMode
 import com.example.core.model.formatByteSize
 import com.example.core.update.AppUpdateUiState
+import com.example.ui.components.MiniProgressBarPreview
 import com.example.ui.theme.ApkGreen
+import com.example.ui.theme.AppThemeCategory
+import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.ThemeMode
 
 private enum class SettingsCategory(
@@ -170,10 +173,12 @@ fun SettingsScreen(
     onOpenReleasesInBrowser: () -> Unit = {},
     onFileOpenActionChange: (FileOpenAction) -> Unit = {},
     onCategoryFolderViewModeChange: (CategoryFolderViewMode) -> Unit = {},
-    onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null
+    onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
+    onThemePresetChange: (AppThemePreset) -> Unit = {}
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.ALL) }
+    var selectedThemeFilter by rememberSaveable { mutableStateOf<AppThemeCategory?>(null) }
     var privacyConfirmDialog by rememberSaveable { mutableStateOf<PrivacyConfirmationType?>(null) }
     var aboutExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -184,13 +189,25 @@ fun SettingsScreen(
     }
 
     val showAppearance = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.APPEARANCE) &&
-        matches("appearance", "display", "theme", "light", "dark", "amoled", "system", "dynamic", "material", "color", "view", "list", "grid", "thumbnail")
+        matches(
+            "appearance", "display", "theme", "palette", "skin", "light", "dark", "amoled", "system",
+            "dynamic", "material", "color", "view", "list", "grid", "thumbnail",
+            "professional", "obsidian", "gold", "nordic", "frost", "emerald", "monochrome", "ink",
+            "cute", "pastel", "cozy", "sakura", "blossom", "pink", "matcha", "latte", "lavender",
+            "peach", "milk", "berry", "mochi", "cyber", "synth", "sunset", "ember"
+        )
 
     val showFiles = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.FILES) &&
         matches("file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum", "sha", "verify", "saf", "sd", "usb", "folder", "category", "open", "viewer", "external")
 
     val showMusic = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.MUSIC) &&
-        matches("music", "audio", "player", "studio", "vinyl", "album", "art", "circle", "marquee", "progress", "wave", "waveform", "neon", "retro", "beads", "play button", "font", "theme", "preset", "equalizer", "visualizer", "swipe", "gesture", "sensitivity")
+        matches(
+            "music", "audio", "player", "studio", "vinyl", "album", "art", "circle", "marquee",
+            "progress", "wave", "squiggle", "waveform", "equalizer", "neon", "lightsaber", "laser",
+            "retro", "candy", "barberpole", "beads", "jelly", "gooey", "cat", "kawaii", "star",
+            "comet", "heartbeat", "play button", "font", "theme", "preset", "visualizer", "swipe",
+            "gesture", "sensitivity"
+        )
 
     val showPrivacy = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.PRIVACY) &&
         matches("security", "privacy", "vault", "keystore", "credential", "password", "history", "recent", "purge", "clear", "encrypted")
@@ -222,6 +239,8 @@ fun SettingsScreen(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsHeroStrip(
                     themeMode = settings.themeMode,
+                    appThemePreset = settings.appThemePreset,
+                    useDynamicColor = settings.useDynamicColor,
                     appUpdateState = appUpdateState,
                     onJumpToUpdates = { selectedCategory = SettingsCategory.UPDATES }
                 )
@@ -414,12 +433,103 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     SettingsCardDivider()
 
+                    // App-Wide Theme Collection (Professional, Cute & Cozy, Vibrant & Studio)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "App Theme Palette",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Professional, cute pastel, and vibrant themes for the entire app",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        // Category filter row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val filterOptions = listOf<Pair<AppThemeCategory?, String>>(
+                                null to "All (${AppThemePreset.entries.size})",
+                                AppThemeCategory.PROFESSIONAL to "Professional",
+                                AppThemeCategory.CUTE to "Cute & Cozy",
+                                AppThemeCategory.EXPRESSIVE to "Vibrant"
+                            )
+                            filterOptions.forEach { (cat, title) ->
+                                val isSel = selectedThemeFilter == cat
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                                    border = if (isSel) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable { selectedThemeFilter = cat }
+                                        .testTag("app_theme_filter_${cat?.name ?: "ALL"}")
+                                ) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        val visiblePresets = AppThemePreset.entries.filter {
+                            selectedThemeFilter == null || it.category == selectedThemeFilter
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            visiblePresets.chunked(2).forEach { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    pair.forEach { preset ->
+                                        AppThemePresetCard(
+                                            preset = preset,
+                                            selected = !settings.useDynamicColor && settings.appThemePreset == preset,
+                                            onClick = { onThemePresetChange(preset) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("app_theme_preset_${preset.name}")
+                                        )
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCardDivider()
+
                     // Dynamic Color Switch
                     SettingsSwitchTile(
                         icon = Icons.Filled.AutoAwesome,
                         iconTint = MaterialTheme.colorScheme.tertiary,
                         title = "Dynamic Color (Material You)",
-                        subtitle = "Harmonize accents from your device wallpaper on Android 12+",
+                        subtitle = "Override theme palette with your device wallpaper on Android 12+",
                         checked = settings.useDynamicColor,
                         onCheckedChange = onDynamicColorChange
                     )
@@ -970,6 +1080,8 @@ fun SettingsScreen(
 @Composable
 private fun SettingsHeroStrip(
     themeMode: ThemeMode,
+    appThemePreset: AppThemePreset,
+    useDynamicColor: Boolean,
     appUpdateState: AppUpdateUiState,
     onJumpToUpdates: () -> Unit
 ) {
@@ -979,6 +1091,7 @@ private fun SettingsHeroStrip(
         ThemeMode.DARK -> "Dark"
         ThemeMode.AMOLED -> "AMOLED"
     }
+    val activePaletteLabel = if (useDynamicColor) "Material You" else appThemePreset.label
     Surface(
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1026,9 +1139,11 @@ private fun SettingsHeroStrip(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "$activeThemeLabel Mode • v${appUpdateState.currentVersionName}",
+                        text = "$activePaletteLabel • $activeThemeLabel • v${appUpdateState.currentVersionName}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1706,15 +1821,32 @@ private fun MusicPlayerStudioSection(
                                                     modifier = Modifier.padding(10.dp),
                                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    MiniProgressBarPreview(preset = preset, accent = activeAccent)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(Color(0xFF141620))
+                                                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                                                    ) {
+                                                        MiniProgressBarPreview(
+                                                            preset = preset,
+                                                            accent = activeAccent,
+                                                            height = 24.dp
+                                                        )
+                                                    }
                                                     Text(
                                                         text = preset.label,
                                                         style = MaterialTheme.typography.labelMedium,
                                                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (isSelected) activeAccent else MaterialTheme.colorScheme.onSurface
+                                                        color = if (isSelected) activeAccent else MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
                                                 }
                                             }
+                                        }
+                                        if (pair.size == 1) {
+                                            Spacer(modifier = Modifier.weight(1f))
                                         }
                                     }
                                 }
@@ -2174,199 +2306,129 @@ private fun LiveMiniPlayerStudioPreview(musicSettings: MusicPlayerCustomSettings
                 }
             }
 
-            // Live Progress Bar Preview
-            MiniProgressBarPreview(preset = musicSettings.progressBarStyle, accent = accent)
+            // Live Animated Progress Bar Preview
+            MiniProgressBarPreview(
+                preset = musicSettings.progressBarStyle,
+                accent = accent,
+                height = 28.dp
+            )
         }
     }
 }
 
 @Composable
-private fun MiniProgressBarPreview(
-    preset: ProgressBarPreset,
-    accent: Color
+private fun AppThemePresetCard(
+    preset: AppThemePreset,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    when (preset) {
-        ProgressBarPreset.STANDARD -> {
-            Box(
+    val primary = Color(preset.previewPrimary)
+    val secondary = Color(preset.previewSecondary)
+    val lightBg = Color(preset.previewSurfaceLight)
+    val darkBg = Color(preset.previewSurfaceDark)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = if (selected) primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            width = if (selected) 1.75.dp else 1.dp,
+            color = if (selected) primary else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
+        ),
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Split Light / Dark miniature UI chrome preview strip
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(10.dp),
-                contentAlignment = Alignment.CenterStart
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.16f))
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(0.60f),
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(lightBg)
+                        .padding(6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(primary)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(10.dp)
+                                .clip(CircleShape)
+                                .background(secondary)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .background(darkBg)
+                        .padding(6.dp),
+                    contentAlignment = Alignment.CenterEnd
                 ) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(accent)
+                            .width(24.dp)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Brush.horizontalGradient(listOf(primary, secondary)))
                     )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = preset.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = preset.tagline,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (selected) {
                     Box(
                         modifier = Modifier
-                            .size(10.dp)
+                            .size(20.dp)
                             .clip(CircleShape)
-                            .background(Color.White)
-                            .border(2.dp, accent, CircleShape)
-                    )
+                            .background(primary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Check,
+                            contentDescription = "Selected",
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
-            }
-        }
-        ProgressBarPreset.WAVE_PILL -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.White.copy(alpha = 0.16f))
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.64f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Brush.horizontalGradient(listOf(accent.copy(alpha = 0.65f), accent)))
-                )
-            }
-        }
-        ProgressBarPreset.SEGMENTED -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                repeat(10) { idx ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (idx < 6) accent else Color.White.copy(alpha = 0.18f))
-                    )
-                }
-            }
-        }
-        ProgressBarPreset.MINIMAL_THIN -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(2.dp)
-                        .background(Color.White.copy(alpha = 0.18f))
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.55f)
-                        .height(2.dp)
-                        .background(accent)
-                )
-            }
-        }
-        ProgressBarPreset.AUDIO_WAVEFORM -> {
-            val heights = listOf(4.dp, 9.dp, 12.dp, 6.dp, 11.dp, 5.dp, 12.dp, 8.dp, 10.dp, 6.dp, 9.dp, 5.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                heights.forEachIndexed { idx, h ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(h)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(if (idx < 7) accent else Color.White.copy(alpha = 0.22f))
-                    )
-                }
-            }
-        }
-        ProgressBarPreset.NEON_GLOW -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color.White.copy(alpha = 0.16f))
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.65f)
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(accent.copy(alpha = 0.30f))
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.65f)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Brush.horizontalGradient(listOf(accent, Color.White.copy(alpha = 0.9f))))
-                )
-            }
-        }
-        ProgressBarPreset.DOTTED_BEADS -> {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                repeat(10) { idx ->
-                    val filled = idx < 6
-                    Box(
-                        modifier = Modifier
-                            .size(if (filled) 6.dp else 4.dp)
-                            .clip(CircleShape)
-                            .background(if (filled) accent else Color.White.copy(alpha = 0.24f))
-                    )
-                }
-            }
-        }
-        ProgressBarPreset.RETRO_TAPE -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(Color(0xFF2B2E3C))
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.60f)
-                        .height(3.5.dp)
-                        .clip(RoundedCornerShape(2.dp))
-                        .background(accent)
-                )
             }
         }
     }

@@ -33,13 +33,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         val initialThemeMode = viewModel.settingsStore.getInitialThemeMode()
+        val initialPreset = viewModel.settingsStore.getInitialAppThemePreset()
         val systemDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         val isDark = when (initialThemeMode) {
             com.example.ui.theme.ThemeMode.LIGHT -> false
             com.example.ui.theme.ThemeMode.DARK, com.example.ui.theme.ThemeMode.AMOLED -> true
             com.example.ui.theme.ThemeMode.SYSTEM -> systemDark
         }
-        window.decorView.setBackgroundColor(if (isDark) 0xFF111318.toInt() else 0xFFF9F9FF.toInt())
+        val bgColor = when {
+            initialThemeMode == com.example.ui.theme.ThemeMode.AMOLED -> 0xFF000000.toInt()
+            isDark -> initialPreset.previewSurfaceDark.toInt()
+            else -> initialPreset.previewSurfaceLight.toInt()
+        }
+        window.decorView.setBackgroundColor(bgColor)
         super.onCreate(savedInstanceState)
         configureFastImageLoader()
         enableEdgeToEdge()
@@ -47,7 +53,8 @@ class MainActivity : ComponentActivity() {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             OpenFileTheme(
                 themeMode = settings.themeMode,
-                dynamicColor = settings.useDynamicColor
+                dynamicColor = settings.useDynamicColor,
+                themePreset = settings.appThemePreset
             ) {
                 OpenFileAppShell(viewModel = viewModel)
             }

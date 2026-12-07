@@ -1261,7 +1261,11 @@ private fun DestinationRouter(
                         ThemeMode.DARK -> "Dark Theme"
                         ThemeMode.AMOLED -> "Pure Black (AMOLED)"
                     }
-                    viewModel.showStatus("Theme: $modeLabel")
+                    viewModel.showStatus("Color Mode: $modeLabel")
+                },
+                onThemePresetChange = { preset ->
+                    viewModel.setAppThemePreset(preset)
+                    viewModel.showStatus("App Theme: ${preset.label}")
                 },
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
                 onViewModeChange = { viewModel.setViewMode(it) },

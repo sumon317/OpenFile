@@ -184,6 +184,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     private val _settings = MutableStateFlow(
         AppSettingsState(
             themeMode = settingsStore.getInitialThemeMode(),
+            appThemePreset = settingsStore.getInitialAppThemePreset(),
             useDynamicColor = settingsStore.getInitialDynamicColor()
         )
     )
@@ -3470,6 +3471,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun setThemeMode(mode: ThemeMode) {
         _settings.value = _settings.value.copy(themeMode = mode)
         viewModelScope.launch { settingsStore.setThemeMode(mode) }
+    }
+
+    fun setAppThemePreset(preset: com.example.ui.theme.AppThemePreset) {
+        _settings.value = _settings.value.copy(
+            appThemePreset = preset,
+            useDynamicColor = false
+        )
+        viewModelScope.launch { settingsStore.setAppThemePreset(preset) }
     }
 
     fun setDynamicColor(enabled: Boolean) {

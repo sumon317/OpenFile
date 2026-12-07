@@ -324,11 +324,31 @@ object MediaPlaybackStateHolder {
                     updatePlaybackError(null)
                     val d = player.duration.takeIf { it > 0L } ?: 0L
                     if (d > 0L) updateDuration(d)
+                    updateCurrentPosition(player.currentPosition.coerceAtLeast(0L))
+                    if (player.playWhenReady || player.isPlaying) {
+                        updateIsPlaying(true)
+                        startPositionTicker()
+                    }
+                }
+                Player.STATE_BUFFERING -> {
+                    if (player.playWhenReady) {
+                        startPositionTicker()
+                    }
                 }
                 Player.STATE_ENDED -> {
                     handleTrackEnded(_appContext)
                 }
                 else -> {}
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val player = _exoPlayer ?: return
+            updateCurrentPosition(player.currentPosition.coerceAtLeast(0L))
+            val d = player.duration.takeIf { it > 0L } ?: 0L
+            if (d > 0L) updateDuration(d)
+            if (player.playWhenReady || player.isPlaying) {
+                startPositionTicker()
             }
         }
 
@@ -339,11 +359,19 @@ object MediaPlaybackStateHolder {
         }
 
         override fun onIsPlayingChanged(playing: Boolean) {
-            updateIsPlaying(playing)
+            val player = _exoPlayer
             if (playing) {
+                updateIsPlaying(true)
                 startPositionTicker()
             } else {
-                stopPositionTicker()
+                // Do not kill the ticker during brief track-switch buffering while playWhenReady is true
+                val isTrackTransitionBuffering = player != null &&
+                    player.playWhenReady &&
+                    player.playbackState == Player.STATE_BUFFERING
+                if (!isTrackTransitionBuffering) {
+                    updateIsPlaying(false)
+                    stopPositionTicker()
+                }
             }
         }
 
@@ -371,20 +399,28 @@ object MediaPlaybackStateHolder {
             }
             updatePlaybackError(error.localizedMessage ?: "Playback error")
             updateIsPlaying(false)
+            stopPositionTicker()
         }
     }
 
     private fun startPositionTicker() {
         if (positionTickerJob?.isActive == true) return
         positionTickerJob = holderScope.launch {
-            while (isActive) {
-                val player = _exoPlayer
-                if (player == null || !player.isPlaying) break
-                val pos = player.currentPosition.coerceAtLeast(0L)
-                updateCurrentPosition(pos)
-                val d = player.duration
-                if (d > 0L) updateDuration(d)
-                delay(400)
+            try {
+                while (isActive) {
+                    val player = _exoPlayer ?: break
+                    val state = player.playbackState
+                    val stillActive = player.isPlaying ||
+                        (player.playWhenReady && (state == Player.STATE_BUFFERING || state == Player.STATE_READY))
+                    if (!stillActive) break
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    updateCurrentPosition(pos)
+                    val d = player.duration
+                    if (d > 0L) updateDuration(d)
+                    delay(180)
+                }
+            } finally {
+                positionTickerJob = null
             }
         }
     }
@@ -596,6 +632,8 @@ object MediaPlaybackStateHolder {
                 player.playWhenReady = true
                 player.prepare()
                 player.play()
+                positionTickerJob?.cancel()
+                positionTickerJob = null
                 startPositionTicker()
             }
         }
