@@ -1,10 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -112,11 +117,14 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -130,6 +138,8 @@ import com.example.core.archive.ArchiveEntryItem
 import com.example.core.database.BookmarkEntity
 import com.example.core.database.NetworkProfileEntity
 import com.example.core.database.RecentFileEntity
+import com.example.core.database.SearchHistoryHelper
+import com.example.core.database.SearchQueryEntity
 import com.example.core.datastore.AppSettingsState
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.filesystem.ClipboardMode
@@ -1101,7 +1111,12 @@ fun FileBrowserScreen(
     onToggleCategoryFolderView: ((CategoryFolderViewMode) -> Unit)? = null,
     onNavigateUpCategoryFolder: (() -> Unit)? = null,
     onSaveScrollPosition: ((key: String, index: Int, offset: Int) -> Unit)? = null,
-    onGetScrollPosition: ((key: String) -> Pair<Int, Int>)? = null
+    onGetScrollPosition: ((key: String) -> Pair<Int, Int>)? = null,
+    onToggleRecursiveSearch: ((Boolean) -> Unit)? = null,
+    searchHistory: List<SearchQueryEntity> = emptyList(),
+    onSearchSubmit: ((String) -> Unit)? = null,
+    onRemoveSearchHistoryItem: ((String) -> Unit)? = null,
+    onClearSearchHistory: (() -> Unit)? = null
 ) {
     if (browserState.inspectArchiveFile != null) {
         NativeZipViewer(
@@ -1124,12 +1139,29 @@ fun FileBrowserScreen(
     var renameTarget by remember { mutableStateOf<FileReference?>(null) }
     var deleteConfirmTargets by remember { mutableStateOf<List<FileReference>?>(null) }
     var extensionFilter by remember { mutableStateOf<String?>(null) }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    var isHistoryManuallyOpen by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+
+    val filteredSearchHistory = remember(searchHistory, browserState.searchQuery) {
+        SearchHistoryHelper.filterSuggestions(searchHistory, browserState.searchQuery)
+    }
+    val showRecentSearchesPanel = (isSearchFocused || isHistoryManuallyOpen) && filteredSearchHistory.isNotEmpty()
 
     val bookmarkedPaths = remember(bookmarks) { bookmarks.map { it.uriOrPath }.toHashSet() }
 
-    // Fast path: skip filter engine entirely when there's no active query or extension filter
+    val canSearchRecursively = browserState.currentDirectory != null &&
+        browserState.activeCategoryFilter == null &&
+        browserState.activeRemoteProfile == null &&
+        (browserState.currentDirectory.providerType == ProviderType.LOCAL ||
+            browserState.currentDirectory.providerType == ProviderType.SAF)
+    val isRecursiveSearchActive = browserState.searchQuery.isNotBlank() &&
+        browserState.recursiveSearchResults != null
+
+    // Fast path: use relevance-ranked recursive results when active, or filter current directory items
     val filteredItems = remember(
         browserState.items,
+        browserState.recursiveSearchResults,
         browserState.searchQuery,
         extensionFilter,
         settings.showHiddenFiles
@@ -1137,7 +1169,19 @@ fun FileBrowserScreen(
         val hasQuery = browserState.searchQuery.isNotBlank()
         val hasExtFilter = extensionFilter != null
         val showHidden = settings.showHiddenFiles
+        val recursiveResults = if (hasQuery) browserState.recursiveSearchResults else null
         when {
+            recursiveResults != null -> {
+                if (!hasExtFilter && showHidden) {
+                    recursiveResults
+                } else {
+                    val trimmedExt = extensionFilter?.trim()?.removePrefix(".")?.lowercase()
+                    recursiveResults.filter { item ->
+                        (showHidden || !item.isHidden) &&
+                            (trimmedExt.isNullOrEmpty() || item.extension == trimmedExt)
+                    }
+                }
+            }
             !hasQuery && !hasExtFilter && showHidden -> browserState.items
             !hasQuery && !hasExtFilter -> browserState.items.filter { !it.isHidden }
             else -> FileSortAndFilterEngine.filterFiles(
@@ -1212,6 +1256,10 @@ fun FileBrowserScreen(
         }
     }
 
+    LaunchedEffect(locationKey) {
+        isHistoryManuallyOpen = false
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
         // Top Action & Search Strip
         Row(
@@ -1227,15 +1275,52 @@ fun FileBrowserScreen(
                 placeholder = { Text("Search...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                 trailingIcon = {
-                    if (browserState.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Filled.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                    when {
+                        browserState.searchQuery.isNotEmpty() -> {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        searchHistory.isNotEmpty() -> {
+                            IconButton(
+                                onClick = { isHistoryManuallyOpen = !isHistoryManuallyOpen },
+                                modifier = Modifier.testTag("browser_search_history_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = "Recent searches",
+                                    tint = if (showRecentSearchesPanel) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
                         }
                     }
                 },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = {
+                        isHistoryManuallyOpen = false
+                        if (onSearchSubmit != null) {
+                            onSearchSubmit(browserState.searchQuery)
+                        } else {
+                            onSearchQueryChange(browserState.searchQuery)
+                        }
+                        focusManager.clearFocus()
+                    }
+                ),
                 singleLine = true,
                 modifier = Modifier
                     .weight(1f)
+                    .onFocusChanged { focusState ->
+                        isSearchFocused = focusState.isFocused
+                        if (!focusState.isFocused) {
+                            isHistoryManuallyOpen = false
+                        }
+                    }
                     .testTag("browser_search_input")
             )
 
@@ -1353,6 +1438,123 @@ fun FileBrowserScreen(
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+        }
+
+        // Recent Searches History Panel (appears when search bar is focused or history button toggled)
+        AnimatedVisibility(visible = showRecentSearchesPanel) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 2.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("browser_recent_searches_panel")
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.History,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (browserState.searchQuery.isBlank()) "Recent Searches" else "Matching Recent Searches",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (onClearSearchHistory != null) {
+                            TextButton(
+                                onClick = {
+                                    isHistoryManuallyOpen = false
+                                    onClearSearchHistory()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .height(28.dp)
+                                    .testTag("browser_clear_search_history")
+                            ) {
+                                Text("Clear all", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 220.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        filteredSearchHistory.forEachIndexed { idx, entry ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        isHistoryManuallyOpen = false
+                                        if (onSearchSubmit != null) {
+                                            onSearchSubmit(entry.query)
+                                        } else {
+                                            onSearchQueryChange(entry.query)
+                                        }
+                                        focusManager.clearFocus()
+                                    }
+                                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                    .testTag("browser_recent_search_item_${entry.query}"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.History,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = entry.query,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (onRemoveSearchHistoryItem != null) {
+                                    IconButton(
+                                        onClick = { onRemoveSearchHistoryItem(entry.query) },
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .testTag("browser_remove_search_history_${entry.query}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove '${entry.query}' from recent searches",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (idx < filteredSearchHistory.lastIndex) {
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f),
+                                    modifier = Modifier.padding(horizontal = 12.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1587,17 +1789,57 @@ fun FileBrowserScreen(
             }
         }
 
-        // Quick extension filter chips when searching
+        // Quick subfolder scope toggle + extension filter chips when searching
         if (browserState.searchQuery.isNotEmpty() || extensionFilter != null) {
-            FlowRow(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("pdf", "zip", "jpg", "mp4", "mp3", "txt", "json", "apk").forEach { ext ->
-                    FilterChip(
-                        selected = extensionFilter == ext,
-                        onClick = { extensionFilter = if (extensionFilter == ext) null else ext },
-                        label = { Text(".$ext") }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                FlowRow(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (canSearchRecursively && onToggleRecursiveSearch != null) {
+                        FilterChip(
+                            selected = browserState.includeSubfoldersInSearch,
+                            onClick = { onToggleRecursiveSearch(!browserState.includeSubfoldersInSearch) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Filled.FolderOpen,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text("Subfolders") },
+                            modifier = Modifier.testTag("browser_search_subfolders_chip")
+                        )
+                    }
+                    listOf("pdf", "zip", "jpg", "mp4", "mp3", "txt", "json", "apk").forEach { ext ->
+                        FilterChip(
+                            selected = extensionFilter == ext,
+                            onClick = { extensionFilter = if (extensionFilter == ext) null else ext },
+                            label = { Text(".$ext") }
+                        )
+                    }
+                }
+                if (browserState.searchQuery.isNotBlank() && canSearchRecursively) {
+                    val folderLabel = browserState.currentDirectory?.displayName ?: "folder"
+                    val statusText = when {
+                        browserState.isSearchingRecursively && filteredItems.isEmpty() ->
+                            "Searching $folderLabel & subfolders…"
+                        browserState.isSearchingRecursively ->
+                            "Searching $folderLabel & subfolders… (${filteredItems.size} found)"
+                        browserState.includeSubfoldersInSearch ->
+                            "${filteredItems.size} ${if (filteredItems.size == 1) "match" else "matches"} in $folderLabel & subfolders"
+                        else ->
+                            "${filteredItems.size} ${if (filteredItems.size == 1) "match" else "matches"} in $folderLabel only"
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 2.dp)
+                            .testTag("browser_search_status_label")
                     )
                 }
             }
@@ -1751,7 +1993,7 @@ fun FileBrowserScreen(
 
             Row(modifier = Modifier.fillMaxSize()) {
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    if (browserState.isLoading && filteredItems.isNotEmpty()) {
+                    if ((browserState.isLoading || browserState.isSearchingRecursively) && filteredItems.isNotEmpty()) {
                         LinearProgressIndicator(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1765,6 +2007,23 @@ fun FileBrowserScreen(
                         browserState.isLoading && filteredItems.isEmpty() -> {
                             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator()
+                            }
+                        }
+                        browserState.isSearchingRecursively && filteredItems.isEmpty() -> {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "Searching subfolders for '${browserState.searchQuery.trim()}'…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                         browserState.errorMessage != null -> {
@@ -1874,6 +2133,8 @@ fun FileBrowserScreen(
                                         onClick = { onFileClick(item) },
                                         onLongClick = { onFileLongClick(item) },
                                         onProperties = { onOpenProperties(item) },
+                                        highlightQuery = browserState.searchQuery,
+                                        showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
                                         context = context
                                     )
                                 }
@@ -1915,9 +2176,10 @@ fun FileBrowserScreen(
                                         onDownloadRemote = if (isRemote) ({ onDownloadRemoteItem(item) }) else null,
                                         onOpenWith = if (onOpenWithExternal != null && (browserState.activeRemoteProfile == null)) ({ onOpenWithExternal(item) }) else null,
                                         onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(item) }) else null,
-                                        onOpenParentFolder = if (browserState.currentDirectory == null && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
+                                        onOpenParentFolder = if ((browserState.currentDirectory == null || isRecursiveSearchActive) && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
                                         onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
-                                        showParentPath = browserState.currentDirectory == null,
+                                        showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
+                                        highlightQuery = browserState.searchQuery,
                                         context = context
                                     )
                                 }

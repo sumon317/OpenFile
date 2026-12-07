@@ -478,6 +478,11 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
 
     // Full-Window File Preview (File Manager + style)
     if (previewState != null) {
+        val currentBookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+        val activePreviewFile = previewState!!.currentFile
+        val isPreviewBookmarked = remember(currentBookmarks, activePreviewFile.uriOrPath) {
+            currentBookmarks.any { it.uriOrPath == activePreviewFile.uriOrPath }
+        }
         FilePreviewScreen(
             state = previewState!!,
             musicSettings = settings.musicPlayerSettings,
@@ -492,6 +497,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             onPreviousMedia = { viewModel.previewPreviousMedia() },
             onNextMedia = { viewModel.previewNextMedia() },
             onSelectMedia = { viewModel.previewMediaAt(it) },
+            isFavorite = isPreviewBookmarked,
+            onToggleFavorite = { item -> viewModel.toggleBookmark(item) },
             onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) },
             onNavigateToSettings = {
                 viewModel.closePreviewDialog()
@@ -961,6 +968,7 @@ private fun DestinationRouter(
         OpenFileDestination.LARGE_FILES -> {
             val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
             val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
+            val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
             FileBrowserScreen(
                 browserState = browserState,
                 settings = settings,
@@ -1008,7 +1016,12 @@ private fun DestinationRouter(
                 onToggleCategoryFolderView = { viewModel.setCategoryFolderViewMode(it) },
                 onNavigateUpCategoryFolder = { viewModel.closeCategoryFolder() },
                 onSaveScrollPosition = { key, idx, offset -> viewModel.saveScrollPosition(key, idx, offset) },
-                onGetScrollPosition = { key -> viewModel.getScrollPosition(key) }
+                onGetScrollPosition = { key -> viewModel.getScrollPosition(key) },
+                onToggleRecursiveSearch = { viewModel.setIncludeSubfoldersInSearch(it) },
+                searchHistory = searchHistory,
+                onSearchSubmit = { viewModel.submitSearchQuery(it) },
+                onRemoveSearchHistoryItem = { viewModel.removeSearchHistoryItem(it) },
+                onClearSearchHistory = { viewModel.clearSearchHistory() }
             )
         }
 

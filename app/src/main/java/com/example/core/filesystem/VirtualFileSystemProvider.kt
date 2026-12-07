@@ -278,7 +278,13 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             workerThread.start()
             workerThread.join(3000L)
             if (workerThread.isAlive) {
-                runCatching { process.destroyForcibly() }
+                runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        process.destroyForcibly()
+                    } else {
+                        process.destroy()
+                    }
+                }
                 workerThread.interrupt()
                 return null
             }
@@ -1640,12 +1646,18 @@ object FileSortAndFilterEngine {
         modifiedAfterEpochMs: Long? = null,
         showHidden: Boolean = true
     ): List<FileReference> {
-        val trimmedQuery = query.trim()
+        val queryTokens = RecursiveFileSearchEngine.tokenizeQuery(query)
         val trimmedExt = extensionFilter?.trim()?.removePrefix(".")?.lowercase()
         return files.filter { file ->
             if (!showHidden && file.isHidden) return@filter false
-            if (trimmedQuery.isNotEmpty() && !file.displayName.contains(trimmedQuery, ignoreCase = true)) {
-                return@filter false
+            if (queryTokens.isNotEmpty()) {
+                val lowerName = file.displayName.lowercase()
+                val lowerParent = file.parentUriOrPath?.lowercase().orEmpty()
+                for (token in queryTokens) {
+                    if (!lowerName.contains(token) && (lowerParent.isEmpty() || !lowerParent.contains(token))) {
+                        return@filter false
+                    }
+                }
             }
             if (!trimmedExt.isNullOrEmpty() && file.extension != trimmedExt) {
                 return@filter false

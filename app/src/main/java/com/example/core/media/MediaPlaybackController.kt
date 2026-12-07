@@ -76,7 +76,12 @@ class MediaPlaybackController(
                 val targetUri = MediaPlaybackStateHolder.resolvePlayableUri(file)
                 val speed = MediaPlaybackStateHolder.playbackSpeed.value
                 val repeat = MediaPlaybackStateHolder.repeatMode.value
-                player.repeatMode = if (repeat == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                val sleepMins = MediaPlaybackStateHolder.sleepTimerMinutes.value
+                player.repeatMode = if (repeat == Player.REPEAT_MODE_ONE && sleepMins != -1) {
+                    Player.REPEAT_MODE_ONE
+                } else {
+                    Player.REPEAT_MODE_OFF
+                }
                 if (speed != 1.0f) {
                     player.setPlaybackSpeed(speed)
                 }
@@ -114,10 +119,18 @@ class MediaPlaybackController(
 
     fun play() {
         MediaPlaybackStateHolder.updateIsPlaying(true)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching {
+                MediaPlaybackStateHolder.activePlayer?.let { p ->
+                    p.playWhenReady = true
+                    p.play()
+                }
+            }
+        }
         val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
             action = MediaPlaybackForegroundService.ACTION_PLAY
         }
-        startService(intent)
+        startService(intent, requireForeground = true)
     }
 
     fun pause() {
@@ -128,70 +141,102 @@ class MediaPlaybackController(
         if (Looper.myLooper() == Looper.getMainLooper()) {
             runCatching { MediaPlaybackStateHolder.activePlayer?.pause() }
         }
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_PAUSE
+        if (MediaPlaybackStateHolder.isServiceRunning.value) {
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_PAUSE
+            }
+            startService(intent, requireForeground = false)
         }
-        startService(intent)
     }
 
     fun next() {
         val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
             action = MediaPlaybackForegroundService.ACTION_NEXT
         }
-        startService(intent)
+        startService(intent, requireForeground = !MediaPlaybackStateHolder.isServiceRunning.value)
     }
 
     fun previous() {
         val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
             action = MediaPlaybackForegroundService.ACTION_PREVIOUS
         }
-        startService(intent)
+        startService(intent, requireForeground = !MediaPlaybackStateHolder.isServiceRunning.value)
     }
 
     fun seekTo(position: Long) {
-        MediaPlaybackStateHolder.updateCurrentPosition(position)
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_SEEK
-            putExtra(MediaPlaybackForegroundService.EXTRA_POSITION, position)
+        val safePos = position.coerceAtLeast(0L)
+        MediaPlaybackStateHolder.updateCurrentPosition(safePos)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { MediaPlaybackStateHolder.activePlayer?.seekTo(safePos) }
         }
-        startService(intent)
+        if (MediaPlaybackStateHolder.isServiceRunning.value) {
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_SEEK
+                putExtra(MediaPlaybackForegroundService.EXTRA_POSITION, safePos)
+            }
+            startService(intent, requireForeground = false)
+        }
     }
 
     fun setRepeatMode(mode: Int) {
         MediaPlaybackStateHolder.updateRepeatMode(mode)
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_SET_REPEAT_MODE
-            putExtra(MediaPlaybackForegroundService.EXTRA_REPEAT_MODE, mode)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val sleepMins = MediaPlaybackStateHolder.sleepTimerMinutes.value
+            runCatching {
+                MediaPlaybackStateHolder.activePlayer?.repeatMode =
+                    if (mode == Player.REPEAT_MODE_ONE && sleepMins != -1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            }
         }
-        startService(intent)
+        if (MediaPlaybackStateHolder.isServiceRunning.value) {
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_SET_REPEAT_MODE
+                putExtra(MediaPlaybackForegroundService.EXTRA_REPEAT_MODE, mode)
+            }
+            startService(intent, requireForeground = false)
+        }
     }
 
     fun setShuffleMode(shuffle: Boolean) {
         MediaPlaybackStateHolder.updateShuffleMode(if (shuffle) 1 else 0)
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_SET_SHUFFLE
-            putExtra(MediaPlaybackForegroundService.EXTRA_SHUFFLE, shuffle)
+        if (MediaPlaybackStateHolder.isServiceRunning.value) {
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_SET_SHUFFLE
+                putExtra(MediaPlaybackForegroundService.EXTRA_SHUFFLE, shuffle)
+            }
+            startService(intent, requireForeground = false)
         }
-        startService(intent)
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        MediaPlaybackStateHolder.updatePlaybackSpeed(speed)
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_SET_SPEED
-            putExtra(MediaPlaybackForegroundService.EXTRA_SPEED, speed)
+        val safeSpeed = speed.coerceIn(0.25f, 3.0f)
+        MediaPlaybackStateHolder.updatePlaybackSpeed(safeSpeed)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { MediaPlaybackStateHolder.activePlayer?.setPlaybackSpeed(safeSpeed) }
         }
-        startService(intent)
+        if (MediaPlaybackStateHolder.isServiceRunning.value) {
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_SET_SPEED
+                putExtra(MediaPlaybackForegroundService.EXTRA_SPEED, safeSpeed)
+            }
+            startService(intent, requireForeground = false)
+        }
     }
 
     fun setSleepTimer(minutes: Int) {
         MediaPlaybackStateHolder.setSleepTimer(minutes)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            val repeat = MediaPlaybackStateHolder.repeatMode.value
+            runCatching {
+                MediaPlaybackStateHolder.activePlayer?.repeatMode =
+                    if (repeat == Player.REPEAT_MODE_ONE && minutes != -1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            }
+        }
         if (MediaPlaybackStateHolder.isServiceRunning.value) {
             val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
                 action = MediaPlaybackForegroundService.ACTION_SET_SLEEP_TIMER
                 putExtra(MediaPlaybackForegroundService.EXTRA_SLEEP_TIMER_MINUTES, minutes)
             }
-            startService(intent)
+            startService(intent, requireForeground = false)
         }
     }
 
@@ -202,31 +247,43 @@ class MediaPlaybackController(
         MediaPlaybackStateHolder.updateCurrentFile(null)
         MediaPlaybackStateHolder.updatePlaybackError(null)
         MediaPlaybackStateHolder.setSleepTimer(0)
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { MediaPlaybackStateHolder.activePlayer?.stop() }
+        }
         if (!MediaPlaybackStateHolder.isServiceRunning.value && MediaPlaybackStateHolder.activePlayer == null) {
             return
         }
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_STOP
+        if (MediaPlaybackStateHolder.isServiceRunning.value) {
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_STOP
+            }
+            startService(intent, requireForeground = false)
         }
-        startService(intent)
     }
 
     fun release() {
         disconnect()
     }
 
-    private fun startService(intent: Intent) {
+    private fun startService(intent: Intent, requireForeground: Boolean = true) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            if (requireForeground && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !MediaPlaybackStateHolder.isServiceRunning.value) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                }
+            }
+        }
     }
 }
 
 // Singleton to hold shared state and ExoPlayer between service and UI
+@androidx.annotation.OptIn(UnstableApi::class)
 object MediaPlaybackStateHolder {
     @Volatile
     private var _exoPlayer: ExoPlayer? = null
@@ -238,7 +295,6 @@ object MediaPlaybackStateHolder {
     val audioDecoderManager: DecoderManager?
         get() = _audioDecoderManager
 
-    @androidx.annotation.OptIn(UnstableApi::class)
     fun getOrCreatePlayer(context: Context): ExoPlayer {
         synchronized(this) {
             val existing = _exoPlayer

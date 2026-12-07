@@ -115,6 +115,9 @@ class MediaPlaybackForegroundService : Service() {
                     MediaPlaybackStateHolder.updatePlaybackError(null)
                     val d = exoPlayer?.duration?.takeIf { it > 0 } ?: 0L
                     MediaPlaybackStateHolder.updateDuration(d)
+                    currentFile?.let { f ->
+                        updateMediaSessionMetadata(f, cachedTitle, cachedArtist, cachedArtwork)
+                    }
                     updateMediaSessionState()
                     updateNotification()
                 }
@@ -207,8 +210,13 @@ class MediaPlaybackForegroundService : Service() {
             isActive = true
         }
 
+        EqualizerEngine.initialize(this)
         exoPlayer = MediaPlaybackStateHolder.getOrCreatePlayer(this).apply {
             addListener(playerListener)
+            val sid = audioSessionId
+            if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+                EqualizerEngine.attachAudioSession(sid)
+            }
         }
     }
 
@@ -257,8 +265,7 @@ class MediaPlaybackForegroundService : Service() {
                 ACTION_SET_REPEAT_MODE -> {
                     val mode = intent.getIntExtra(EXTRA_REPEAT_MODE, Player.REPEAT_MODE_OFF)
                     MediaPlaybackStateHolder.updateRepeatMode(mode)
-                    // Keep ExoPlayer at REPEAT_MODE_OFF for REPEAT_MODE_ALL so STATE_ENDED advances playlist
-                    exoPlayer?.repeatMode = if (mode == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    syncPlayerRepeatMode()
                 }
                 ACTION_SET_SHUFFLE -> {
                     val shuffle = intent.getBooleanExtra(EXTRA_SHUFFLE, false)
@@ -273,6 +280,7 @@ class MediaPlaybackForegroundService : Service() {
                 ACTION_SET_SLEEP_TIMER -> {
                     val minutes = intent.getIntExtra(EXTRA_SLEEP_TIMER_MINUTES, 0)
                     MediaPlaybackStateHolder.setSleepTimer(minutes)
+                    syncPlayerRepeatMode()
                     ensureSleepTimerTicking()
                 }
                 ACTION_STOP -> {
@@ -284,6 +292,18 @@ class MediaPlaybackForegroundService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun syncPlayerRepeatMode() {
+        val repeatModeVal = MediaPlaybackStateHolder.repeatMode.value
+        val sleepMins = MediaPlaybackStateHolder.sleepTimerMinutes.value
+        // Keep ExoPlayer at REPEAT_MODE_OFF for REPEAT_MODE_ALL (so STATE_ENDED advances playlist)
+        // and whenever "End of current track" sleep timer (-1) is active (so STATE_ENDED stops cleanly).
+        exoPlayer?.repeatMode = if (repeatModeVal == Player.REPEAT_MODE_ONE && sleepMins != -1) {
+            Player.REPEAT_MODE_ONE
+        } else {
+            Player.REPEAT_MODE_OFF
+        }
     }
 
     private fun ensureSleepTimerTicking() {
@@ -353,6 +373,7 @@ class MediaPlaybackForegroundService : Service() {
         val metadata = mutableMapOf<String, String>()
         if (localBacking.isNotBlank()) metadata["localBackingPath"] = localBacking
 
+        val resolvedExt = extension.ifBlank { name.substringAfterLast('.', "").lowercase() }
         return FileReference(
             providerType = provider,
             uriOrPath = path,
@@ -362,6 +383,7 @@ class MediaPlaybackForegroundService : Service() {
             sizeBytes = size,
             lastModifiedEpochMs = modified,
             mimeType = mime,
+            extension = resolvedExt,
             metadata = metadata
         )
     }
@@ -389,6 +411,8 @@ class MediaPlaybackForegroundService : Service() {
             val metadata = mutableMapOf<String, String>()
             if (localBackings.getOrNull(i)?.isNotBlank() == true) metadata["localBackingPath"] = localBackings[i]
 
+            val itemExt = extensions.getOrNull(i)?.takeIf { it.isNotBlank() }
+                ?: names[i].substringAfterLast('.', "").lowercase()
             FileReference(
                 providerType = provider,
                 uriOrPath = paths[i],
@@ -398,6 +422,7 @@ class MediaPlaybackForegroundService : Service() {
                 sizeBytes = sizes.getOrNull(i) ?: 0L,
                 lastModifiedEpochMs = modified.getOrNull(i) ?: 0L,
                 mimeType = mimes.getOrNull(i) ?: "",
+                extension = itemExt,
                 metadata = metadata
             )
         }
@@ -431,13 +456,15 @@ class MediaPlaybackForegroundService : Service() {
             MediaPlaybackStateHolder.wasRecentlyStartedByController(file)
 
         if (!alreadyStartedSame) {
-            player.repeatMode = if (holderRepeat == Player.REPEAT_MODE_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            syncPlayerRepeatMode()
             if (speed != 1.0f) {
                 player.setPlaybackSpeed(speed)
             }
             player.setMediaItem(MediaItem.fromUri(targetUri), /* resetPosition = */ true)
             player.playWhenReady = true
             player.prepare()
+        } else {
+            syncPlayerRepeatMode()
         }
         if (!player.playWhenReady) {
             player.playWhenReady = true
@@ -478,6 +505,7 @@ class MediaPlaybackForegroundService : Service() {
                 if (repeatModeVal == Player.REPEAT_MODE_ALL) {
                     nextIndex = 0
                 } else {
+                    exoPlayer?.pause()
                     wasPlaying = false
                     MediaPlaybackStateHolder.updateIsPlaying(false)
                     updateMediaSessionState()
@@ -537,7 +565,9 @@ class MediaPlaybackForegroundService : Service() {
 
     private fun handlePlaybackEnded() {
         if (MediaPlaybackStateHolder.sleepTimerMinutes.value == -1) {
+            exoPlayer?.pause()
             MediaPlaybackStateHolder.setSleepTimer(0)
+            syncPlayerRepeatMode()
             wasPlaying = false
             MediaPlaybackStateHolder.updateIsPlaying(false)
             updateMediaSessionState()
@@ -573,18 +603,19 @@ class MediaPlaybackForegroundService : Service() {
         cachedTitle = file.displayName.substringBeforeLast('.')
         cachedArtist = "Loading..."
         cachedArtwork = null
-        updateMediaSessionMetadata(file, cachedArtist, null)
+        updateMediaSessionMetadata(file, cachedTitle, cachedArtist, null)
         updateMediaSessionState()
         updateNotification()
 
         mainScope.launch {
-            val (artist, artwork) = withContext(Dispatchers.IO) {
+            val (title, artist, artwork) = withContext(Dispatchers.IO) {
                 extractMetadata(file)
             }
             if (currentFile?.uriOrPath == file.uriOrPath) {
+                cachedTitle = title ?: file.displayName.substringBeforeLast('.')
                 cachedArtist = artist
                 cachedArtwork = artwork
-                updateMediaSessionMetadata(file, artist, artwork)
+                updateMediaSessionMetadata(file, cachedTitle, artist, artwork)
                 updateMediaSessionState()
                 updateNotification()
             }
@@ -613,10 +644,11 @@ class MediaPlaybackForegroundService : Service() {
         mediaSession?.setPlaybackState(playbackState)
     }
 
-    private fun updateMediaSessionMetadata(file: FileReference, artist: String, artwork: Bitmap?) {
+    private fun updateMediaSessionMetadata(file: FileReference, title: String, artist: String, artwork: Bitmap?) {
         val dur = exoPlayer?.duration?.takeIf { it > 0 } ?: 0L
+        val resolvedTitle = title.ifBlank { file.displayName.substringBeforeLast('.') }
         val meta = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, file.displayName.substringBeforeLast('.'))
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, resolvedTitle)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dur)
@@ -650,7 +682,7 @@ class MediaPlaybackForegroundService : Service() {
         }
     }
 
-    private fun extractMetadata(file: FileReference): Pair<String, Bitmap?> {
+    private fun extractMetadata(file: FileReference): Triple<String?, String, Bitmap?> {
         var retriever: MediaMetadataRetriever? = null
         return try {
             retriever = MediaMetadataRetriever()
@@ -666,12 +698,13 @@ class MediaPlaybackForegroundService : Service() {
             } else {
                 retriever.setDataSource(this, Uri.parse(file.uriOrPath))
             }
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
             val pic = retriever.embeddedPicture
             val artwork = if (pic != null) decodeSampledBitmap(pic, 512, 512) else null
-            Pair(artist, artwork)
+            Triple(title, artist, artwork)
         } catch (_: Exception) {
-            Pair("Unknown Artist", null)
+            Triple(null, "Unknown Artist", null)
         } finally {
             try {
                 retriever?.release()

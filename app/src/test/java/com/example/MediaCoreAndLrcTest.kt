@@ -161,4 +161,27 @@ class MediaCoreAndLrcTest {
             tempLrc.delete()
         }
     }
+
+    @Test
+    fun testLrcParserStripsEnhancedKaraokeWordTags() {
+        val enhancedLrc = """
+            [00:12.00]<00:12.00>Hello <00:12.50>studio <00:13.10>world
+            [00:15.50]<00:15.50>Second <00:16.00>line
+        """.trimIndent()
+
+        val parsed = LrcParser.parse(enhancedLrc)
+        assertEquals(2, parsed.size)
+        assertEquals("Hello studio world", parsed[0].text)
+        assertEquals("Second line", parsed[1].text)
+    }
+
+    @Test
+    fun testEqualizerTemporaryVolumeBoostReportsClampedValue() {
+        EqualizerEngine.setTemporaryVolumeBoostMb(0, 900)
+        assertEquals(900, EqualizerEngine.getTemporaryVolumeBoostMb())
+        EqualizerEngine.setTemporaryVolumeBoostMb(0, 5000)
+        assertEquals(1500, EqualizerEngine.getTemporaryVolumeBoostMb())
+        EqualizerEngine.setTemporaryVolumeBoostMb(0, 0)
+        assertEquals(0, EqualizerEngine.getTemporaryVolumeBoostMb())
+    }
 }

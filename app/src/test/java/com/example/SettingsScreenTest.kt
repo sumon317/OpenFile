@@ -180,4 +180,55 @@ class SettingsScreenTest {
         assertTrue(checkTriggered)
         assertFalse(false)
     }
+
+    @Test
+    fun settingsScreen_clearHistoryDialogPreservesVaultAndMusicCategoryAutoExpandsStudio() {
+        var currentSettings by mutableStateOf(AppSettingsState())
+        var clearedVaultFlag: Boolean? = null
+
+        composeRule.setContent {
+            SettingsScreen(
+                settings = currentSettings,
+                storedVaultSecretsCount = 1,
+                onThemeModeChange = { currentSettings = currentSettings.copy(themeMode = it) },
+                onDynamicColorChange = { currentSettings = currentSettings.copy(useDynamicColor = it) },
+                onViewModeChange = { currentSettings = currentSettings.copy(defaultViewMode = it) },
+                onShowThumbnailsChange = { currentSettings = currentSettings.copy(showThumbnails = it) },
+                onShowHiddenChange = { currentSettings = currentSettings.copy(showHiddenFiles = it) },
+                onConfirmDeleteChange = { currentSettings = currentSettings.copy(confirmBeforeDelete = it) },
+                onMoveToTrashChange = { currentSettings = currentSettings.copy(moveToTrashByDefault = it) },
+                onVerifyChecksumChange = { currentSettings = currentSettings.copy(verifyChecksumAfterTransfer = it) },
+                onClearPrivacyData = { clearedVaultFlag = it },
+                onMountSafFolder = {},
+                onMusicPlayerSettingsChange = { transform ->
+                    currentSettings = currentSettings.copy(
+                        musicPlayerSettings = transform(currentSettings.musicPlayerSettings)
+                    )
+                }
+            )
+        }
+        composeRule.waitForIdle()
+
+        // Selecting Music Studio category auto-expands the live studio controls
+        composeRule.onNodeWithText("Music Studio").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("theme_preset_CYBERPUNK_NEON"))
+        composeRule.onNodeWithTag("theme_preset_CYBERPUNK_NEON").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            com.example.core.datastore.PlayerThemePreset.CYBERPUNK_NEON,
+            currentSettings.musicPlayerSettings.playerTheme
+        )
+
+        // Switching to Security and confirming Clear History passes purgeVault = false
+        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_search_input"))
+        composeRule.onNodeWithText("Security").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear History").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Clear Browsing History?").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Now").performClick()
+        composeRule.waitForIdle()
+        assertEquals(false, clearedVaultFlag)
+    }
 }

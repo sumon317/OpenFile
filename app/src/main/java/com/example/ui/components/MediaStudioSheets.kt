@@ -6,6 +6,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,8 +27,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
@@ -58,20 +63,28 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.example.core.media.EqualizerBand
 import com.example.core.media.EqualizerEngine
 import com.example.core.media.EqualizerPreset
@@ -97,6 +110,7 @@ fun EqualizerStudioSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
         ) {
             // Header: Title + Master Switch + Reset
@@ -308,67 +322,119 @@ private fun VerticalEqBandColumn(
             fontWeight = FontWeight.SemiBold
         )
 
-        // Vertical Slider replacement using touch-friendly height layout
-        Box(
+        // Touch-friendly vertical slider supporting direct drag, tap-to-set, and +/- fine tuning
+        val latestOnLevelChanged by rememberUpdatedState(onLevelChanged)
+        val latestBand by rememberUpdatedState(band)
+        var trackHeightPx by remember { mutableIntStateOf(1) }
+        val thumbSizePx = with(LocalDensity.current) { 16.dp.roundToPx() }
+        val currentFraction = ((band.levelMb - band.minLevelMb).toFloat() /
+            (band.maxLevelMb - band.minLevelMb).coerceAtLeast(1)).coerceIn(0f, 1f)
+
+        fun updateFromY(yPx: Float) {
+            val usableHeight = (trackHeightPx - thumbSizePx).coerceAtLeast(1)
+            val fractionFromBottom = (1f - ((yPx - thumbSizePx / 2f) / usableHeight)).coerceIn(0f, 1f)
+            val range = (latestBand.maxLevelMb - latestBand.minLevelMb).coerceAtLeast(1)
+            val rawMb = latestBand.minLevelMb + (fractionFromBottom * range).roundToInt()
+            // Snap cleanly to 50 mB (0.5 dB) increments
+            val snappedMb = ((rawMb / 50f).roundToInt() * 50)
+                .coerceIn(latestBand.minLevelMb, latestBand.maxLevelMb)
+            latestOnLevelChanged(snappedMb)
+        }
+
+        Column(
             modifier = Modifier
                 .weight(1f)
-                .width(42.dp)
-                .padding(vertical = 4.dp),
-            contentAlignment = Alignment.Center
+                .width(46.dp)
+                .padding(vertical = 2.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Slider range minLevelMb..maxLevelMb
-            val currentFraction = ((band.levelMb - band.minLevelMb).toFloat() /
-                (band.maxLevelMb - band.minLevelMb).coerceAtLeast(1)).coerceIn(0f, 1f)
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF282D37),
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable(enabled = enabled) {
+                        onLevelChanged((band.levelMb + 100).coerceAtMost(band.maxLevelMb))
+                    }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("+", color = if (enabled) Color.White else Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
 
-            // Custom vertical bar track
             Box(
                 modifier = Modifier
-                    .width(6.dp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(Color(0xFF2E333F))
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { trackHeightPx = it.height.coerceAtLeast(1) }
+                    .pointerInput(band.index, enabled) {
+                        if (!enabled) return@pointerInput
+                        detectTapGestures { offset ->
+                            updateFromY(offset.y)
+                        }
+                    }
+                    .pointerInput(band.index, enabled) {
+                        if (!enabled) return@pointerInput
+                        detectVerticalDragGestures(
+                            onDragStart = { offset -> updateFromY(offset.y) },
+                            onVerticalDrag = { change, _ ->
+                                change.consume()
+                                updateFromY(change.position.y)
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
             ) {
+                // Vertical track bar with center 0dB marker
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .fillMaxHeight(currentFraction)
-                        .align(Alignment.BottomCenter)
-                        .background(if (enabled) Color(0xFF1976D2) else Color.DarkGray)
+                        .width(6.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(Color(0xFF2E333F))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(currentFraction)
+                            .align(Alignment.BottomCenter)
+                            .background(if (enabled) Color(0xFF1976D2) else Color.DarkGray)
+                    )
+                    // 0 dB center notch
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .align(Alignment.Center)
+                            .background(Color.White.copy(alpha = 0.25f))
+                    )
+                }
+
+                // Draggable thumb positioned accurately along the track
+                val usableHeight = (trackHeightPx - thumbSizePx).coerceAtLeast(0)
+                val thumbTopOffsetPx = ((1f - currentFraction) * usableHeight).roundToInt() - (usableHeight / 2)
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(0, thumbTopOffsetPx) }
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(if (enabled) Color.White else Color(0xFF6B7280))
+                        .border(2.dp, if (enabled) Color(0xFF64B5F6) else Color(0xFF3E4451), CircleShape)
                 )
             }
 
-            // Up / Down adjustment buttons
-            Column(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.SpaceBetween,
-                horizontalAlignment = Alignment.CenterHorizontally
+            Surface(
+                shape = CircleShape,
+                color = Color(0xFF282D37),
+                modifier = Modifier
+                    .size(22.dp)
+                    .clickable(enabled = enabled) {
+                        onLevelChanged((band.levelMb - 100).coerceAtLeast(band.minLevelMb))
+                    }
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFF282D37),
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clickable(enabled = enabled) {
-                            onLevelChanged((band.levelMb + 200).coerceAtMost(band.maxLevelMb))
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("+", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = Color(0xFF282D37),
-                    modifier = Modifier
-                        .size(24.dp)
-                        .clickable(enabled = enabled) {
-                            onLevelChanged((band.levelMb - 200).coerceAtLeast(band.minLevelMb))
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text("-", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Text("-", color = if (enabled) Color.White else Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

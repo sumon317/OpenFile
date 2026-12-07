@@ -78,22 +78,25 @@ fun MiniPlayer(
     val playbackError by controller.playbackErrorState.collectAsStateWithLifecycle()
 
     var artworkBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    var trackTitle by remember { mutableStateOf<String?>(null) }
     var artistName by remember { mutableStateOf<String?>("Unknown Artist") }
     val showMiniPlayer = currentFile != null
 
     val progress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
-    // Load artwork and artist metadata asynchronously
+    // Load artwork, title, and artist metadata asynchronously
     LaunchedEffect(currentFile?.uriOrPath) {
         val file = currentFile
         if (file != null) {
-            val (bitmap, artist) = withContext(Dispatchers.IO) {
-                extractArtworkAndArtist(context, file)
+            val (bitmap, title, artist) = withContext(Dispatchers.IO) {
+                extractMiniPlayerMetadata(context, file)
             }
             artworkBitmap = bitmap
+            trackTitle = title
             artistName = artist ?: "Unknown Artist"
         } else {
             artworkBitmap = null
+            trackTitle = null
             artistName = "Unknown Artist"
         }
     }
@@ -176,7 +179,7 @@ fun MiniPlayer(
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = currentFileVal?.displayName?.substringBeforeLast('.') ?: "Unknown",
+                            text = trackTitle ?: currentFileVal?.displayName?.substringBeforeLast('.') ?: "Unknown",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface,
                             fontWeight = FontWeight.Medium,
@@ -259,7 +262,13 @@ private fun decodeSampledBitmap(data: ByteArray, reqWidth: Int, reqHeight: Int):
     }
 }
 
-private fun extractArtworkAndArtist(context: Context, file: FileReference): Pair<ImageBitmap?, String?> {
+private data class MiniPlayerTrackMeta(
+    val artwork: ImageBitmap?,
+    val title: String?,
+    val artist: String?
+)
+
+private fun extractMiniPlayerMetadata(context: Context, file: FileReference): MiniPlayerTrackMeta {
     var retriever: MediaMetadataRetriever? = null
     return try {
         retriever = MediaMetadataRetriever()
@@ -273,14 +282,15 @@ private fun extractArtworkAndArtist(context: Context, file: FileReference): Pair
         } else {
             retriever.setDataSource(context, Uri.parse(file.uriOrPath))
         }
+        val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
         val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
         val picture = retriever.embeddedPicture
         val bitmap = if (picture != null) {
             decodeSampledBitmap(picture, 256, 256)?.asImageBitmap()
         } else null
-        Pair(bitmap, artist)
+        MiniPlayerTrackMeta(bitmap, title, artist)
     } catch (_: Exception) {
-        Pair(null, null)
+        MiniPlayerTrackMeta(null, null, null)
     } finally {
         try {
             retriever?.release()

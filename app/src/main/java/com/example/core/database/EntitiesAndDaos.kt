@@ -189,6 +189,12 @@ interface OpenFileDao {
     @Query("DELETE FROM search_history WHERE query = :query")
     suspend fun deleteSearchQuery(query: String)
 
+    @Query("DELETE FROM search_history WHERE LOWER(query) = LOWER(:query)")
+    suspend fun deleteSearchQueryIgnoreCase(query: String)
+
+    @Query("DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY searchedAt DESC LIMIT :maxEntries)")
+    suspend fun trimSearchHistory(maxEntries: Int = 20)
+
     @Query("DELETE FROM search_history")
     suspend fun clearSearchHistory()
 

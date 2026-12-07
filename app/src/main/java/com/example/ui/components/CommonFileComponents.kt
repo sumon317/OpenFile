@@ -130,6 +130,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -140,6 +142,7 @@ import coil.request.ImageRequest
 import com.example.core.database.TransferJobEntity
 import com.example.core.filesystem.ConflictPromptRequest
 import com.example.core.filesystem.FileChecksums
+import com.example.core.filesystem.RecursiveFileSearchEngine
 import com.example.core.model.ApkArchiveInfo
 import com.example.core.model.ConflictResolution
 import com.example.core.model.FileCategory
@@ -447,6 +450,30 @@ fun formatParentPathForDisplay(rawPath: String): String {
     }
 }
 
+internal fun buildSearchHighlightedText(
+    text: String,
+    query: String,
+    highlightStyle: SpanStyle
+): AnnotatedString {
+    if (text.isEmpty() || query.isBlank()) {
+        return AnnotatedString(text)
+    }
+    val ranges = RecursiveFileSearchEngine.findHighlightRanges(text, query)
+    if (ranges.isEmpty()) {
+        return AnnotatedString(text)
+    }
+    return buildAnnotatedString {
+        append(text)
+        for (range in ranges) {
+            val start = range.first.coerceIn(0, text.length)
+            val endExclusive = (range.last + 1).coerceIn(start, text.length)
+            if (endExclusive > start) {
+                addStyle(highlightStyle, start, endExclusive)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileItemRow(
@@ -472,6 +499,7 @@ fun FileItemRow(
     onCompress: (() -> Unit)? = null,
     onDrillDownAnalyze: (() -> Unit)? = null,
     showParentPath: Boolean = false,
+    highlightQuery: String = "",
     context: android.content.Context = LocalContext.current
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
@@ -481,6 +509,18 @@ fun FileItemRow(
         } else {
             file.displayName
         }
+    }
+    val highlightBg = MaterialTheme.colorScheme.primaryContainer
+    val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+    val titleHighlightStyle = remember(highlightBg, highlightFg) {
+        SpanStyle(
+            fontWeight = FontWeight.Bold,
+            color = highlightFg,
+            background = highlightBg
+        )
+    }
+    val highlightedTitle = remember(displayTitle, highlightQuery, titleHighlightStyle) {
+        buildSearchHighlightedText(displayTitle, highlightQuery, titleHighlightStyle)
     }
     val childCountMeta = file.metadata["childCount"]
     val permissionsMeta = file.metadata["permissions"]
@@ -554,7 +594,7 @@ fun FileItemRow(
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = displayTitle,
+                        text = highlightedTitle,
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = if (file.isDirectory) FontWeight.Medium else FontWeight.Normal,
                         maxLines = 1,
@@ -580,8 +620,21 @@ fun FileItemRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (showParentPath && !file.parentUriOrPath.isNullOrBlank()) {
+                    val formattedParent = remember(file.parentUriOrPath) {
+                        formatParentPathForDisplay(file.parentUriOrPath)
+                    }
+                    val pathHighlightStyle = remember(highlightBg, highlightFg) {
+                        SpanStyle(
+                            fontWeight = FontWeight.SemiBold,
+                            color = highlightFg,
+                            background = highlightBg.copy(alpha = 0.75f)
+                        )
+                    }
+                    val highlightedParent = remember(formattedParent, highlightQuery, pathHighlightStyle) {
+                        buildSearchHighlightedText(formattedParent, highlightQuery, pathHighlightStyle)
+                    }
                     Text(
-                        text = formatParentPathForDisplay(file.parentUriOrPath),
+                        text = highlightedParent,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline,
                         maxLines = 1,
@@ -761,10 +814,24 @@ fun FileItemGridCard(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onProperties: () -> Unit,
+    highlightQuery: String = "",
+    showParentPath: Boolean = false,
     context: android.content.Context = LocalContext.current
 ) {
     val formattedSize = remember(file.isDirectory, file.sizeBytes, file.metadata["childCount"]) {
         file.formattedSize
+    }
+    val highlightBg = MaterialTheme.colorScheme.primaryContainer
+    val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+    val gridHighlightStyle = remember(highlightBg, highlightFg) {
+        SpanStyle(
+            fontWeight = FontWeight.Bold,
+            color = highlightFg,
+            background = highlightBg
+        )
+    }
+    val highlightedName = remember(file.displayName, highlightQuery, gridHighlightStyle) {
+        buildSearchHighlightedText(file.displayName, highlightQuery, gridHighlightStyle)
     }
     Card(
         colors = CardDefaults.cardColors(
@@ -797,12 +864,35 @@ fun FileItemGridCard(
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = file.displayName,
+                text = highlightedName,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (showParentPath && !file.parentUriOrPath.isNullOrBlank()) {
+                val formattedParent = remember(file.parentUriOrPath) {
+                    formatParentPathForDisplay(file.parentUriOrPath)
+                }
+                val pathHighlightStyle = remember(highlightBg, highlightFg) {
+                    SpanStyle(
+                        fontWeight = FontWeight.SemiBold,
+                        color = highlightFg,
+                        background = highlightBg.copy(alpha = 0.75f)
+                    )
+                }
+                val highlightedParent = remember(formattedParent, highlightQuery, pathHighlightStyle) {
+                    buildSearchHighlightedText(formattedParent, highlightQuery, pathHighlightStyle)
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = highlightedParent,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Spacer(modifier = Modifier.height(2.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1113,6 +1203,8 @@ fun FilePreviewScreen(
     onPreviousMedia: (() -> Unit)? = null,
     onNextMedia: (() -> Unit)? = null,
     onSelectMedia: ((FileReference) -> Unit)? = null,
+    isFavorite: Boolean = false,
+    onToggleFavorite: ((FileReference) -> Unit)? = null,
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
     onNavigateToSettings: (() -> Unit)? = null
 ) {
@@ -1272,6 +1364,8 @@ fun FilePreviewScreen(
                             onNext = onNextMedia,
                             hasPrevious = hasPreviousMedia,
                             hasNext = hasNextMedia,
+                            isFavoriteInitial = isFavorite,
+                            onToggleFavorite = onToggleFavorite,
                             onMusicPlayerSettingsChange = onMusicPlayerSettingsChange,
                             onNavigateToSettings = onNavigateToSettings,
                             onDismiss = onDismiss

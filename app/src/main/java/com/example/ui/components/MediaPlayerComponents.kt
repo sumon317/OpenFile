@@ -532,6 +532,8 @@ fun AudioPlayerPreview(
     onNext: (() -> Unit)? = null,
     hasPrevious: Boolean = false,
     hasNext: Boolean = false,
+    isFavoriteInitial: Boolean = false,
+    onToggleFavorite: ((FileReference) -> Unit)? = null,
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
     onNavigateToSettings: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null
@@ -654,7 +656,10 @@ fun AudioPlayerPreview(
         )
     }
     var isShuffleEnabled by rememberSaveable { mutableStateOf(holderShuffle == 1) }
-    var isFavorite by rememberSaveable(file.uriOrPath) { mutableStateOf(false) }
+    var isFavorite by rememberSaveable(file.uriOrPath) { mutableStateOf(isFavoriteInitial) }
+    LaunchedEffect(file.uriOrPath, isFavoriteInitial) {
+        isFavorite = isFavoriteInitial
+    }
 
     LaunchedEffect(holderRepeat) {
         audioRepeatMode = when (holderRepeat) {
@@ -767,7 +772,8 @@ fun AudioPlayerPreview(
         val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri
         val serviceOwnsThisTrack = MediaPlaybackStateHolder.isServiceRunning.value &&
             MediaPlaybackStateHolder.currentFile.value?.matchesMedia(file) == true &&
-            reloadNonce == 0
+            reloadNonce == 0 &&
+            exoPlayer.playbackState != Player.STATE_IDLE
 
         if (currentUri == targetUri && exoPlayer.playbackState != Player.STATE_IDLE && reloadNonce == 0) {
             isPrepared = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
@@ -787,7 +793,11 @@ fun AudioPlayerPreview(
             if (playbackSpeed != 1.0f) {
                 exoPlayer.setPlaybackSpeed(playbackSpeed)
             }
-            exoPlayer.repeatMode = if (audioRepeatMode == AudioRepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            exoPlayer.repeatMode = if (audioRepeatMode == AudioRepeatMode.ONE && sleepTimerMinutes != -1) {
+                Player.REPEAT_MODE_ONE
+            } else {
+                Player.REPEAT_MODE_OFF
+            }
             exoPlayer.prepare()
             exoPlayer.playWhenReady = true
             exoPlayer.play()
@@ -798,10 +808,12 @@ fun AudioPlayerPreview(
             MediaPlaybackStateHolder.updateCurrentPosition(0L)
             MediaPlaybackStateHolder.updatePlaybackError(null)
         } else {
-            // Foreground service already scheduled playback for this track; wait for Player.Listener updates
-            isPrepared = exoPlayer.playbackState == Player.STATE_READY
+            // Foreground service already owns active playback for this track; sync current state immediately
+            isPrepared = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
             isPlaying = exoPlayer.isPlaying || MediaPlaybackStateHolder.isPlaying.value
             currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val d = exoPlayer.duration
+            if (d > 0L) durationMs = d
         }
     }
 
@@ -899,10 +911,16 @@ fun AudioPlayerPreview(
                         }
 
                         if (sleepTimerMinutes == -1) {
+                            exoPlayer.pause()
                             isPlaying = false
                             wasPlaying = false
                             sleepTimerMinutes = 0
                             MediaPlaybackStateHolder.setSleepTimer(0)
+                            exoPlayer.repeatMode = if (audioRepeatMode == AudioRepeatMode.ONE) {
+                                Player.REPEAT_MODE_ONE
+                            } else {
+                                Player.REPEAT_MODE_OFF
+                            }
                             toastMessage = "Sleep timer finished track"
                         } else when (audioRepeatMode) {
                             AudioRepeatMode.ONE -> {
@@ -1017,8 +1035,13 @@ fun AudioPlayerPreview(
             if (dur > 0L) durationMs = dur
             if (isAbLoopActive && abPointA != null && abPointB != null && abPointB!! > abPointA!!) {
                 if (pos >= abPointB!!) {
-                    exoPlayer.seekTo(abPointA!!)
-                    currentPositionMs = abPointA!!
+                    val loopStart = abPointA!!
+                    exoPlayer.seekTo(loopStart)
+                    currentPositionMs = loopStart
+                    MediaPlaybackStateHolder.updateCurrentPosition(loopStart)
+                    sendAudioServiceCommand(context, MediaPlaybackForegroundService.ACTION_SEEK) {
+                        putExtra(MediaPlaybackForegroundService.EXTRA_POSITION, loopStart)
+                    }
                 }
             }
             delay(250)
@@ -1189,12 +1212,15 @@ fun AudioPlayerPreview(
                         HorizontalDivider(color = Color(0xFF333645))
                         DropdownMenuItem(
                             text = {
-                                Text(
-                                    if (sleepTimerMinutes > 0) "Sleep Timer (${sleepTimerRemainingSeconds / 60}m)"
-                                    else if (sleepTimerMinutes == -1) "Sleep Timer (End of song)"
-                                    else "Sleep Timer",
-                                    color = Color.White
-                                )
+                                val sleepLabel = when {
+                                    sleepTimerMinutes > 0 && sleepTimerRemainingSeconds in 1..59 ->
+                                        "Sleep Timer (${sleepTimerRemainingSeconds}s)"
+                                    sleepTimerMinutes > 0 ->
+                                        "Sleep Timer (${((sleepTimerRemainingSeconds + 59) / 60).coerceAtLeast(1)}m)"
+                                    sleepTimerMinutes == -1 -> "Sleep Timer (End of song)"
+                                    else -> "Sleep Timer"
+                                }
+                                Text(sleepLabel, color = Color.White)
                             },
                             leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Color(0xFFB0B0B0)) },
                             onClick = {
@@ -1211,12 +1237,20 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(if (isAbLoopActive) "Disable A-B Loop" else "Enable A-B Repeat Loop", color = Color.White) },
+                            text = { Text(if (isAbLoopActive || abPointA != null || abPointB != null) "Disable A-B Loop" else "Enable A-B Repeat Loop", color = Color.White) },
                             leadingIcon = { Icon(Icons.Filled.Replay, contentDescription = null, tint = Color(0xFFB0B0B0)) },
                             onClick = {
                                 showMoreMenu = false
-                                isAbLoopActive = !isAbLoopActive
-                                toastMessage = if (isAbLoopActive) "A-B Loop Enabled" else "A-B Loop Disabled"
+                                val isCurrentlyVisible = isAbLoopActive || abPointA != null || abPointB != null
+                                if (isCurrentlyVisible) {
+                                    isAbLoopActive = false
+                                    abPointA = null
+                                    abPointB = null
+                                    toastMessage = "A-B Loop Disabled"
+                                } else {
+                                    isAbLoopActive = true
+                                    toastMessage = "A-B Loop Enabled"
+                                }
                             }
                         )
                         DropdownMenuItem(
@@ -1325,8 +1359,10 @@ fun AudioPlayerPreview(
             // Favorite Button (Heart) right aligned with Title & Artist
             IconButton(
                 onClick = {
-                    isFavorite = !isFavorite
-                    toastMessage = if (isFavorite) "Added to Favorites" else "Removed from Favorites"
+                    val nextFav = !isFavorite
+                    isFavorite = nextFav
+                    onToggleFavorite?.invoke(file)
+                    toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
                 },
                 modifier = Modifier.padding(start = 12.dp)
             ) {
@@ -1562,7 +1598,7 @@ fun AudioPlayerPreview(
             // Previous Button
             IconButton(
                 onClick = handleSkipPrevious,
-                enabled = isPrepared,
+                enabled = isPrepared || canGoPrevious,
                 modifier = Modifier.size(54.dp)
             ) {
                 Icon(
@@ -1621,7 +1657,7 @@ fun AudioPlayerPreview(
             // Next Button
             IconButton(
                 onClick = handleSkipNext,
-                enabled = isPrepared,
+                enabled = isPrepared || canGoNext,
                 modifier = Modifier.size(54.dp)
             ) {
                 Icon(
@@ -1649,7 +1685,11 @@ fun AudioPlayerPreview(
                         AudioRepeatMode.ONE -> Player.REPEAT_MODE_ONE
                     }
                     MediaPlaybackStateHolder.updateRepeatMode(media3RepeatMode)
-                    exoPlayer.repeatMode = if (nextMode == AudioRepeatMode.ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    exoPlayer.repeatMode = if (nextMode == AudioRepeatMode.ONE && sleepTimerMinutes != -1) {
+                        Player.REPEAT_MODE_ONE
+                    } else {
+                        Player.REPEAT_MODE_OFF
+                    }
                     sendAudioServiceCommand(context, MediaPlaybackForegroundService.ACTION_SET_REPEAT_MODE) {
                         putExtra(MediaPlaybackForegroundService.EXTRA_REPEAT_MODE, media3RepeatMode)
                     }
@@ -1788,8 +1828,10 @@ fun AudioPlayerPreview(
                                 detectTapGestures(
                                     onTap = { showLyricsSheet = true },
                                     onDoubleTap = {
-                                        isFavorite = !isFavorite
-                                        toastMessage = if (isFavorite) "Added to Favorites" else "Removed from Favorites"
+                                        val nextFav = !isFavorite
+                                        isFavorite = nextFav
+                                        onToggleFavorite?.invoke(file)
+                                        toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
                                     }
                                 )
                             }
@@ -2011,8 +2053,10 @@ fun AudioPlayerPreview(
                                         detectTapGestures(
                                             onTap = { showLyricsSheet = true },
                                             onDoubleTap = {
-                                                isFavorite = !isFavorite
-                                                toastMessage = if (isFavorite) "Added to Favorites" else "Removed from Favorites"
+                                                val nextFav = !isFavorite
+                                                isFavorite = nextFav
+                                                onToggleFavorite?.invoke(file)
+                                                toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
                                             }
                                         )
                                     }
@@ -2147,18 +2191,25 @@ fun AudioPlayerPreview(
                                 if (abPointB != null && abPointB!! <= abPointA!!) {
                                     abPointB = null
                                 }
+                                toastMessage = "Loop point A set at ${formatMediaDuration(currentPositionMs)}"
                             },
                             onSetPointB = {
                                 val cur = currentPositionMs
-                                if (abPointA != null && cur > abPointA!!) {
+                                val startA = abPointA ?: 0L
+                                if (cur > startA) {
+                                    if (abPointA == null) abPointA = startA
                                     abPointB = cur
                                     isAbLoopActive = true
+                                    toastMessage = "Looping ${formatMediaDuration(startA)} – ${formatMediaDuration(cur)}"
+                                } else {
+                                    toastMessage = "Point B must be after Point A"
                                 }
                             },
                             onClearLoop = {
                                 abPointA = null
                                 abPointB = null
                                 isAbLoopActive = false
+                                toastMessage = "A-B Loop Cleared"
                             },
                             modifier = Modifier.padding(horizontal = 24.dp)
                         )
@@ -2426,6 +2477,11 @@ fun AudioPlayerPreview(
                                     sleepTimerMinutes = minutes
                                     sleepTimerRemainingSeconds = if (minutes > 0) minutes * 60 else 0
                                     MediaPlaybackStateHolder.setSleepTimer(minutes)
+                                    exoPlayer.repeatMode = if (audioRepeatMode == AudioRepeatMode.ONE && minutes != -1) {
+                                        Player.REPEAT_MODE_ONE
+                                    } else {
+                                        Player.REPEAT_MODE_OFF
+                                    }
                                     sendAudioServiceCommand(context, MediaPlaybackForegroundService.ACTION_SET_SLEEP_TIMER) {
                                         putExtra(MediaPlaybackForegroundService.EXTRA_SLEEP_TIMER_MINUTES, minutes)
                                     }
@@ -3042,7 +3098,11 @@ object SubtitleManager {
 
                 val subDir = File(context.cacheDir, "subtitles").apply { mkdirs() }
                 val safeBaseName = suggestedName.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-                val targetFile = File(subDir, if (safeBaseName.endsWith(".srt", ignoreCase = true)) safeBaseName else "$safeBaseName.srt")
+                val hasKnownSubExt = safeBaseName.endsWith(".srt", ignoreCase = true) ||
+                    safeBaseName.endsWith(".vtt", ignoreCase = true) ||
+                    safeBaseName.endsWith(".ass", ignoreCase = true) ||
+                    safeBaseName.endsWith(".ssa", ignoreCase = true)
+                var targetFile = File(subDir, if (hasKnownSubExt) safeBaseName else "$safeBaseName.srt")
 
                 if (bytes.size > 2 && (bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte())) {
                     GZIPInputStream(bytes.inputStream()).use { gzipIn ->
@@ -3054,7 +3114,11 @@ object SubtitleManager {
                     ZipInputStream(bytes.inputStream()).use { zipIn ->
                         var entry = zipIn.nextEntry
                         while (entry != null) {
-                            if (!entry.isDirectory && (entry.name.endsWith(".srt", ignoreCase = true) || entry.name.endsWith(".vtt", ignoreCase = true) || entry.name.endsWith(".ass", ignoreCase = true))) {
+                            val lowerEntry = entry.name.lowercase(Locale.ROOT)
+                            if (!entry.isDirectory && (lowerEntry.endsWith(".srt") || lowerEntry.endsWith(".vtt") || lowerEntry.endsWith(".ass") || lowerEntry.endsWith(".ssa"))) {
+                                val entryExt = lowerEntry.substringAfterLast('.', "srt")
+                                val stem = safeBaseName.substringBeforeLast('.')
+                                targetFile = File(subDir, "$stem.$entryExt")
                                 FileOutputStream(targetFile).use { out ->
                                     zipIn.copyTo(out)
                                 }
@@ -3123,10 +3187,11 @@ object SubtitleManager {
         onAttaching: (() -> Unit)? = null
     ) {
         val currentItem = exoPlayer.currentMediaItem ?: return
-        val nameLower = subName.lowercase()
+        val nameLower = subName.lowercase(Locale.ROOT)
+        val uriLower = (subUri.lastPathSegment ?: subUri.toString()).lowercase(Locale.ROOT)
         val mimeType = when {
-            nameLower.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-            nameLower.endsWith(".ass") || nameLower.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            nameLower.endsWith(".vtt") || uriLower.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            nameLower.endsWith(".ass") || nameLower.endsWith(".ssa") || uriLower.endsWith(".ass") || uriLower.endsWith(".ssa") -> MimeTypes.TEXT_SSA
             else -> MimeTypes.APPLICATION_SUBRIP
         }
         val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
@@ -3791,8 +3856,9 @@ fun VideoPlayerPreview(
         }
     }
 
-    // Lifecycle-aware playback pause on app background / screen lock (unless in PiP mode)
+    // Lifecycle-aware playback pause on app background / screen lock (unless in PiP or Audio-Only mode)
     val lifecycleOwner = LocalLifecycleOwner.current
+    val currentAudioOnlyMode by rememberUpdatedState(isAudioOnlyMode)
     DisposableEffect(lifecycleOwner, exoPlayer) {
         val player = exoPlayer
         val observer = LifecycleEventObserver { _, event ->
@@ -3800,7 +3866,7 @@ fun VideoPlayerPreview(
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     val inPip = activity?.isInPictureInPictureMode == true
-                    if (!inPip && player.isPlaying) {
+                    if (!inPip && !currentAudioOnlyMode && player.isPlaying) {
                         pendingAutoPlayOnReady = false
                         wasPlaying = false
                         player.pause()
@@ -3904,6 +3970,25 @@ fun VideoPlayerPreview(
     val currentDurationState by rememberUpdatedState(durationMs)
     val currentDecoderState by rememberUpdatedState(decoderMode)
     val currentAudioSidState by rememberUpdatedState(activeAudioSessionId)
+    val currentIsPlayingState by rememberUpdatedState(isPlaying)
+    var unlockButtonPingNonce by remember { mutableIntStateOf(0) }
+    var isDraggingGesture by remember { mutableStateOf(false) }
+
+    // Single race-free auto-hide timer for the locked-controls Unlock button
+    LaunchedEffect(showUnlockButton, isControlsLocked, unlockButtonPingNonce) {
+        if (isControlsLocked && showUnlockButton) {
+            delay(2800)
+            showUnlockButton = false
+        }
+    }
+
+    // Ensure temporary 2.0x speed boost resets cleanly if playback pauses
+    LaunchedEffect(isPlaying, exoPlayer) {
+        if (!isPlaying && isSpeedBoosting) {
+            isSpeedBoosting = false
+            runCatching { exoPlayer?.setPlaybackSpeed(currentPlaybackSpeedState) }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -4028,10 +4113,7 @@ fun VideoPlayerPreview(
                             detectTapGestures(
                                 onTap = {
                                     showUnlockButton = true
-                                    coroutineScope.launch {
-                                        delay(2800)
-                                        showUnlockButton = false
-                                    }
+                                    unlockButtonPingNonce++
                                 }
                             )
                         } else {
@@ -4039,13 +4121,14 @@ fun VideoPlayerPreview(
                             var touchStartX = 0f
                             var touchStartY = 0f
                             var initialBrightness = 0.5f
-                            var initialVolume = 0
+                            var initialVolumeFraction = 0.5f
                             var initialPosition = 0L
                             var ignoreEdgeDrag = false
 
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     dragDirection = 0
+                                    isDraggingGesture = true
                                     touchStartX = offset.x
                                     touchStartY = offset.y
                                     ignoreEdgeDrag = offset.x < edgeMarginPx ||
@@ -4062,7 +4145,14 @@ fun VideoPlayerPreview(
                                             Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS) / 255f
                                         }.getOrDefault(0.5f).coerceIn(0.05f, 1f)
                                         initialBrightness = winAttrs?.screenBrightness?.takeIf { it in 0.01f..1.0f } ?: sysBright
-                                        initialVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                        val sysVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        val boostFraction = if (currentDecoderState != DecoderMode.HW) {
+                                            (EqualizerEngine.getTemporaryVolumeBoostMb() / 1500f).coerceIn(0f, 1f)
+                                        } else {
+                                            0f
+                                        }
+                                        initialVolumeFraction = (sysVol.toFloat() / maxVol.toFloat()) + boostFraction
                                         initialPosition = player.currentPosition.coerceAtLeast(0L)
                                     }
                                 },
@@ -4075,6 +4165,10 @@ fun VideoPlayerPreview(
                                     if (dragDirection == 0) {
                                         if (abs(totalDx) > 25f || abs(totalDy) > 25f) {
                                             dragDirection = if (abs(totalDx) > abs(totalDy)) 1 else 2
+                                            if (isSpeedBoosting) {
+                                                isSpeedBoosting = false
+                                                runCatching { player.setPlaybackSpeed(currentPlaybackSpeedState) }
+                                            }
                                         }
                                     }
 
@@ -4108,7 +4202,7 @@ fun VideoPlayerPreview(
                                                 val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                                 val isBoostSupported = currentDecoderState != DecoderMode.HW
                                                 val totalScale = if (isBoostSupported) 2.0f else 1.0f
-                                                val currentFraction = (initialVolume.toFloat() / maxVol.toFloat()) + (deltaFraction * totalScale)
+                                                val currentFraction = initialVolumeFraction + (deltaFraction * totalScale)
                                                 val clampedFraction = if (currentFraction.isFinite()) currentFraction.coerceIn(0f, totalScale) else 1.0f
                                                 player.volume = 1.0f
                                                 if (clampedFraction <= 1.0f) {
@@ -4128,6 +4222,7 @@ fun VideoPlayerPreview(
                                     }
                                 },
                                 onDragEnd = {
+                                    isDraggingGesture = false
                                     if (dragDirection == 1 && activeGestureHud == GestureHudType.SEEK) {
                                         runCatching {
                                             player.seekTo(seekTargetMs)
@@ -4137,6 +4232,7 @@ fun VideoPlayerPreview(
                                     activeGestureHud = null
                                 },
                                 onDragCancel = {
+                                    isDraggingGesture = false
                                     activeGestureHud = null
                                 }
                             )
@@ -4150,7 +4246,7 @@ fun VideoPlayerPreview(
                                     var isBoosting = false
                                     val boostJob = coroutineScope.launch {
                                         delay(380)
-                                        if (activeGestureHud == null && !isUserSeeking) {
+                                        if (currentIsPlayingState && !isDraggingGesture && activeGestureHud == null && !isUserSeeking) {
                                             isBoosting = true
                                             isSpeedBoosting = true
                                             runCatching { player.setPlaybackSpeed(2.0f) }
@@ -4160,7 +4256,7 @@ fun VideoPlayerPreview(
                                         tryAwaitRelease()
                                     } finally {
                                         boostJob.cancel()
-                                        if (isBoosting) {
+                                        if (isBoosting || isSpeedBoosting) {
                                             isSpeedBoosting = false
                                             runCatching { player.setPlaybackSpeed(currentPlaybackSpeedState) }
                                         }
@@ -4505,12 +4601,20 @@ fun VideoPlayerPreview(
                     FilledTonalIconButton(
                         onClick = {
                             val player = exoPlayer ?: return@FilledTonalIconButton
-                            if (player.currentPosition > 3000L || !hasPrevious || onPrevious == null) {
+                            val curIdx = playlist.indexOfFirst { it.matchesMedia(file) }
+                            val canStepPrevFromPlaylist = curIdx > 0 && onSelectMedia != null
+                            if (player.currentPosition > 3000L) {
                                 player.seekTo(0L)
                                 currentPositionMs = 0L
                                 player.play()
-                            } else {
+                            } else if (hasPrevious && onPrevious != null) {
                                 onPrevious()
+                            } else if (canStepPrevFromPlaylist) {
+                                onSelectMedia?.invoke(playlist[curIdx - 1])
+                            } else {
+                                player.seekTo(0L)
+                                currentPositionMs = 0L
+                                player.play()
                             }
                         },
                         colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -4564,8 +4668,12 @@ fun VideoPlayerPreview(
                     FilledTonalIconButton(
                         onClick = {
                             val player = exoPlayer ?: return@FilledTonalIconButton
+                            val curIdx = playlist.indexOfFirst { it.matchesMedia(file) }
+                            val canStepNextFromPlaylist = curIdx in 0 until (playlist.size - 1) && onSelectMedia != null
                             if (hasNext && onNext != null) {
                                 onNext()
+                            } else if (canStepNextFromPlaylist) {
+                                onSelectMedia?.invoke(playlist[curIdx + 1])
                             } else {
                                 player.seekTo(0L)
                                 currentPositionMs = 0L
@@ -4751,10 +4859,7 @@ fun VideoPlayerPreview(
                                 isControlsLocked = true
                                 showControls = false
                                 showUnlockButton = true
-                                coroutineScope.launch {
-                                    delay(2500)
-                                    showUnlockButton = false
-                                }
+                                unlockButtonPingNonce++
                             }
                         ) {
                             Icon(
@@ -5592,7 +5697,8 @@ private fun AudioTrackSelectorDialog(
     onDismiss: () -> Unit
 ) {
     val effectiveTracks = if (currentTracks != Tracks.EMPTY) currentTracks else exoPlayer.currentTracks
-    val audioTracks = remember(effectiveTracks) {
+    val isAudioDisabled = exoPlayer.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+    val audioTracks = remember(effectiveTracks, isAudioDisabled) {
         val tracksList = mutableListOf<Triple<String, Boolean, () -> Unit>>()
         val audioGroups = effectiveTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
         for (group in audioGroups) {
@@ -5606,11 +5712,12 @@ private fun AudioTrackSelectorDialog(
                     if (format.channelCount > 0) "${format.channelCount}ch" else null
                 ).joinToString(" • ")
                 val fullText = if (details.isNotBlank()) "$label ($details)" else label
-                val isSelected = group.isTrackSelected(i)
+                val isSelected = !isAudioDisabled && group.isTrackSelected(i)
 
                 tracksList.add(Triple(fullText, isSelected) {
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                         .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
                         .setOverrideForType(TrackSelectionOverride(mg, i))
                         .build()
                 })
@@ -5625,10 +5732,49 @@ private fun AudioTrackSelectorDialog(
             Text("Audio Tracks", fontWeight = FontWeight.Bold, color = Color.White)
         },
         text = {
-            if (audioTracks.isEmpty()) {
-                Text("Default audio stream active.", color = Color.LightGray)
-            } else {
-                Column {
+            Column {
+                TextButton(
+                    onClick = {
+                        exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
+                            .buildUpon()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                            .build()
+                        onDismiss()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.VolumeMute,
+                            contentDescription = null,
+                            tint = if (isAudioDisabled) VideoCoral else Color.LightGray,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            "Disable Audio (Mute)",
+                            color = if (isAudioDisabled) VideoCoral else Color.White,
+                            fontWeight = if (isAudioDisabled) FontWeight.SemiBold else FontWeight.Normal,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (isAudioDisabled) {
+                            Icon(Icons.Filled.Check, contentDescription = "Selected", tint = VideoCoral, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                if (audioTracks.isEmpty()) {
+                    Text(
+                        "Default audio stream active.",
+                        color = Color.LightGray,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                } else {
                     audioTracks.forEach { (label, isSelected, onSelect) ->
                         TextButton(
                             onClick = {

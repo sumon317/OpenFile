@@ -20,6 +20,7 @@ object LrcParser {
     )
     private val OFFSET_PATTERN = Pattern.compile("\\[offset:\\s*([+-]?\\d+)\\]", Pattern.CASE_INSENSITIVE)
     private val META_TAG_PATTERN = Pattern.compile("^\\[[a-zA-Z]{1,10}:.*\\]$")
+    private val ENHANCED_INLINE_TAG_REGEX = Regex("<(?:\\d{1,2}:)?\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>")
 
     fun parse(content: String): List<LrcLine> {
         val cleanContent = content.removePrefix("\uFEFF")
@@ -69,7 +70,10 @@ object LrcParser {
             }
 
             if (timeTags.isNotEmpty()) {
-                val lyricText = trimmed.substring(lastMatchEnd).trim()
+                val lyricText = trimmed.substring(lastMatchEnd)
+                    .replace(ENHANCED_INLINE_TAG_REGEX, "")
+                    .replace(Regex("\\s{2,}"), " ")
+                    .trim()
                 for (t in timeTags) {
                     lines.add(LrcLine(t, lyricText))
                 }
@@ -79,7 +83,7 @@ object LrcParser {
     }
 
     fun findCurrentLineIndex(lines: List<LrcLine>, positionMs: Long): Int {
-        if (lines.isEmpty() || positionMs < 0) return if (lines.isNotEmpty() && positionMs >= 0) 0 else -1
+        if (lines.isEmpty() || positionMs < 0L) return -1
         var low = 0
         var high = lines.size - 1
         var result = -1

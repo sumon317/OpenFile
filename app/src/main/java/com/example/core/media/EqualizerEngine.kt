@@ -242,14 +242,19 @@ object EqualizerEngine {
 
     private fun bindEffectsInternal(audioSessionId: Int) {
         if (audioSessionId <= 0) return
-        if (attachedAudioSessionId == audioSessionId && (equalizer != null || loudnessEnhancer != null)) {
+        val eqEnabled = _state.value.enabled
+        val boostMb = temporaryVolumeBoostMb
+        val hasRequiredEffects = if (eqEnabled) {
+            equalizer != null
+        } else {
+            boostMb > 0 && loudnessEnhancer != null
+        }
+        if (attachedAudioSessionId == audioSessionId && hasRequiredEffects) {
             applyAllEffectsInternal()
             return
         }
         releaseEffectsInternal(clearPending = false)
         attachedAudioSessionId = audioSessionId
-        val eqEnabled = _state.value.enabled
-        val boostMb = temporaryVolumeBoostMb
         if (!eqEnabled && boostMb <= 0) {
             attachedAudioSessionId = 0
             return
@@ -302,6 +307,8 @@ object EqualizerEngine {
      * Applies a temporary software loudness boost (in millibels, 0..1500) for a given audio session
      * (e.g., video player 200% volume boost in HW+/SW mode) without interfering with saved EQ settings.
      */
+    fun getTemporaryVolumeBoostMb(): Int = temporaryVolumeBoostMb
+
     fun setTemporaryVolumeBoostMb(audioSessionId: Int, boostMb: Int) {
         val clamped = boostMb.coerceIn(0, 1500)
         temporaryVolumeBoostMb = clamped
@@ -432,7 +439,9 @@ object EqualizerEngine {
                 applyPending.set(false)
                 val current = _state.value
                 val sid = pendingAudioSessionId
-                if (current.enabled && !current.isHardwareEffectBound && sid > 0) {
+                val needsRebind = (current.enabled && (equalizer == null || attachedAudioSessionId != sid)) ||
+                    (temporaryVolumeBoostMb > 0 && (loudnessEnhancer == null || attachedAudioSessionId != sid))
+                if (needsRebind && sid > 0) {
                     bindEffectsInternal(sid)
                 } else {
                     applyAllEffectsInternal()

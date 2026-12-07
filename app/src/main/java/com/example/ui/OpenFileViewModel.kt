@@ -18,6 +18,7 @@ import com.example.core.database.NetworkProfileEntity
 import com.example.core.database.OpenFileDatabase
 import com.example.core.database.RecentFileEntity
 import com.example.core.database.SafGrantEntity
+import com.example.core.database.SearchHistoryHelper
 import com.example.core.database.SearchQueryEntity
 import com.example.core.database.TransferJobEntity
 import com.example.core.database.TrashItemEntity
@@ -35,6 +36,7 @@ import com.example.core.filesystem.FileSortAndFilterEngine
 import com.example.core.filesystem.NaturalOrderComparator
 import com.example.core.filesystem.LocalFileSystemProvider
 import com.example.core.filesystem.MediaStoreProvider
+import com.example.core.filesystem.RecursiveFileSearchEngine
 import com.example.core.filesystem.SafDocumentProvider
 import com.example.core.filesystem.TransferQueueEngine
 import com.example.core.filesystem.UndoActionRecord
@@ -86,6 +88,9 @@ data class BrowserUiState(
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val searchQuery: String = "",
+    val includeSubfoldersInSearch: Boolean = true,
+    val recursiveSearchResults: List<FileReference>? = null,
+    val isSearchingRecursively: Boolean = false,
     val activeCategoryFilter: FileCategory? = null,
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
     val activeCategoryFolder: FileReference? = null,
@@ -311,6 +316,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         val hashes: FileChecksums?
     )
     private var searchDebounceJob: Job? = null
+    private var recursiveSearchJob: Job? = null
 
     // Preview & Properties modals / windows
     private val _previewState = MutableStateFlow<FilePreviewState?>(null)
@@ -612,6 +618,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
 
         browseDirectoryJob?.cancel()
+        recursiveSearchJob?.cancel()
         val isRemoteOrEmpty = directory.providerType.isRemote || _browserState.value.items.isEmpty()
         val currentSettings = settings.value
         val immediateCrumbs = runCatching { buildBreadcrumbs(directory) }.getOrDefault(listOf(directory))
@@ -620,6 +627,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             breadcrumbs = immediateCrumbs,
             selectedUris = emptySet(),
             searchQuery = "",
+            recursiveSearchResults = null,
+            isSearchingRecursively = false,
             isLoading = isRemoteOrEmpty,
             errorMessage = null,
             activeCategoryFilter = null,
@@ -752,6 +761,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     fun refreshCurrentDirectory() {
         val state = _browserState.value
+        RecursiveFileSearchEngine.invalidateCache(state.currentDirectory?.uriOrPath)
         when {
             state.activeRemoteProfile != null -> {
                 val path = state.currentDirectory?.uriOrPath ?: state.activeRemoteProfile.remoteInitialPath
@@ -861,7 +871,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun navigateUpInBrowser(): Boolean {
         val state = _browserState.value
         if (state.searchQuery.isNotEmpty()) {
-            _browserState.value = state.copy(searchQuery = "")
+            recursiveSearchJob?.cancel()
+            _browserState.value = state.copy(
+                searchQuery = "",
+                recursiveSearchResults = null,
+                isSearchingRecursively = false
+            )
             return true
         }
         if (state.isMultiSelectActive) {
@@ -1046,6 +1061,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
         browseDirectoryJob?.cancel()
+        recursiveSearchJob?.cancel()
         val currentSettings = settings.value
         val (sortField, sortOrder) = if (overrideSortField != null && overrideSortOrder != null) {
             overrideSortField to overrideSortOrder
@@ -1083,6 +1099,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             isLoading = cached == null,
             selectedUris = emptySet(),
             searchQuery = "",
+            recursiveSearchResults = null,
+            isSearchingRecursively = false,
             activeCategoryFilter = category,
             categoryFolderViewMode = mode,
             activeCategoryFolder = initialFolder,
@@ -1250,6 +1268,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         if (state.isMultiSelectActive) {
             toggleSelection(item)
             return
+        }
+        val activeSearch = state.searchQuery
+        if (activeSearch.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { persistSearchQuery(activeSearch) }
+            }
         }
         if (item.isDirectory) {
             if (state.activeCategoryFilter != null && state.categoryFolderViewMode == CategoryFolderViewMode.BY_FOLDER && state.activeCategoryFolder == null) {
@@ -1722,15 +1746,21 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun selectAllItems(explicitUris: Set<String>? = null) {
-        val query = _browserState.value.searchQuery.trim()
-        val all = explicitUris ?: if (query.isNotEmpty()) {
-            _browserState.value.items.filter {
-                it.displayName.contains(query, ignoreCase = true) || it.uriOrPath.contains(query, ignoreCase = true)
+        val state = _browserState.value
+        val query = state.searchQuery.trim()
+        val activeItems = if (query.isNotEmpty() && state.recursiveSearchResults != null) {
+            state.recursiveSearchResults
+        } else {
+            state.items
+        }
+        val all = explicitUris ?: if (query.isNotEmpty() && state.recursiveSearchResults == null) {
+            activeItems.filter {
+                RecursiveFileSearchEngine.matchesQuery(it.displayName, it.parentUriOrPath, query)
             }.map { it.uriOrPath }.toSet()
         } else {
-            _browserState.value.items.map { it.uriOrPath }.toSet()
+            activeItems.map { it.uriOrPath }.toSet()
         }
-        _browserState.value = _browserState.value.copy(selectedUris = all)
+        _browserState.value = state.copy(selectedUris = all)
     }
 
     fun clearSelection() {
@@ -1738,22 +1768,186 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun getSelectedFileReferences(): List<FileReference> {
-        val selected = _browserState.value.selectedUris
-        return _browserState.value.items.filter { it.uriOrPath in selected }
+        val state = _browserState.value
+        val selected = state.selectedUris
+        val pool = state.recursiveSearchResults ?: state.items
+        val matched = pool.filter { it.uriOrPath in selected }
+        if (matched.size == selected.size || state.recursiveSearchResults == null) return matched
+        val matchedSet = matched.map { it.uriOrPath }.toHashSet()
+        return matched + state.items.filter { it.uriOrPath in selected && it.uriOrPath !in matchedSet }
+    }
+
+    fun setIncludeSubfoldersInSearch(enabled: Boolean) {
+        if (_browserState.value.includeSubfoldersInSearch == enabled) return
+        _browserState.value = _browserState.value.copy(includeSubfoldersInSearch = enabled)
+        updateSearchQuery(_browserState.value.searchQuery)
     }
 
     fun updateSearchQuery(query: String) {
-        _browserState.value = _browserState.value.copy(searchQuery = query)
-        searchDebounceJob?.cancel()
+        val currentState = _browserState.value
         val trimmed = query.trim()
-        if (trimmed.length >= 2) {
-            searchDebounceJob = viewModelScope.launch(Dispatchers.IO) {
-                runCatching {
-                    delay(350L)
-                    dao.insertSearchQuery(SearchQueryEntity(query = trimmed))
+        searchDebounceJob?.cancel()
+        recursiveSearchJob?.cancel()
+
+        val targetDir = currentState.currentDirectory
+        val canSearchRecursively = trimmed.isNotEmpty() &&
+            currentState.includeSubfoldersInSearch &&
+            currentState.activeCategoryFilter == null &&
+            currentState.activeRemoteProfile == null &&
+            targetDir != null &&
+            (targetDir.providerType == ProviderType.LOCAL || targetDir.providerType == ProviderType.SAF)
+
+        if (!canSearchRecursively) {
+            _browserState.value = currentState.copy(
+                searchQuery = query,
+                recursiveSearchResults = null,
+                isSearchingRecursively = false
+            )
+        } else {
+            val showHidden = settings.value.showHiddenFiles
+            val tokens = RecursiveFileSearchEngine.tokenizeQuery(trimmed)
+            val fullLower = trimmed.lowercase()
+
+            // 0 ms instant direct-child matches while recursive engine warms/streams
+            val instantDirectHits = currentState.items
+                .asSequence()
+                .filter { showHidden || !it.isHidden }
+                .mapNotNull { item ->
+                    val score = RecursiveFileSearchEngine.scoreMatch(
+                        name = item.displayName,
+                        relativeParentPath = "",
+                        queryTokens = tokens,
+                        fullQueryLower = fullLower,
+                        isDirectChild = true,
+                        isDirectory = item.isDirectory
+                    )
+                    if (score >= 0) item to score else null
+                }
+                .sortedWith(
+                    Comparator { a, b ->
+                        val diff = b.second.compareTo(a.second)
+                        if (diff != 0) diff else NaturalOrderComparator.compare(a.first.displayName, b.first.displayName)
+                    }
+                )
+                .map { it.first }
+                .toList()
+
+            val targetUri = targetDir!!.uriOrPath
+            val directItemsSnapshot = currentState.items
+            val isCacheHot = targetDir.providerType == ProviderType.LOCAL &&
+                RecursiveFileSearchEngine.hasFreshCache(targetUri, showHidden)
+
+            _browserState.value = currentState.copy(
+                searchQuery = query,
+                recursiveSearchResults = instantDirectHits,
+                isSearchingRecursively = true
+            )
+
+            recursiveSearchJob = viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    // Zero delay when the in-memory tree snapshot is hot; tiny debounce when walking disk
+                    if (!isCacheHot) {
+                        delay(70L)
+                    }
+                    val onPartial: (List<FileReference>) -> Unit = { partial ->
+                        val latest = _browserState.value
+                        if (latest.searchQuery == query &&
+                            latest.currentDirectory?.uriOrPath == targetUri &&
+                            latest.includeSubfoldersInSearch
+                        ) {
+                            _browserState.value = latest.copy(
+                                recursiveSearchResults = partial
+                            )
+                        }
+                    }
+
+                    val finalResults = when (targetDir.providerType) {
+                        ProviderType.LOCAL -> RecursiveFileSearchEngine.searchLocalDirectory(
+                            context = context,
+                            localProvider = localProvider,
+                            rootDir = File(targetUri),
+                            query = trimmed,
+                            directChildren = directItemsSnapshot,
+                            showHidden = showHidden,
+                            onPartialResults = onPartial
+                        )
+                        ProviderType.SAF -> RecursiveFileSearchEngine.searchSafDirectory(
+                            safProvider = safProvider,
+                            rootDirectory = targetDir,
+                            query = trimmed,
+                            directChildren = directItemsSnapshot,
+                            showHidden = showHidden,
+                            onPartialResults = onPartial
+                        )
+                        else -> instantDirectHits
+                    }
+
+                    val latest = _browserState.value
+                    if (latest.searchQuery == query &&
+                        latest.currentDirectory?.uriOrPath == targetUri &&
+                        latest.includeSubfoldersInSearch
+                    ) {
+                        _browserState.value = latest.copy(
+                            recursiveSearchResults = finalResults,
+                            isSearchingRecursively = false
+                        )
+                    }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    val latest = _browserState.value
+                    if (latest.searchQuery == query && latest.currentDirectory?.uriOrPath == targetUri) {
+                        _browserState.value = latest.copy(isSearchingRecursively = false)
+                    }
                 }
             }
         }
+
+        if (trimmed.length >= SearchHistoryHelper.MIN_QUERY_LENGTH) {
+            searchDebounceJob = viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    delay(1_200L)
+                    persistSearchQuery(trimmed)
+                }
+            }
+        }
+    }
+
+    fun submitSearchQuery(query: String) {
+        val normalized = query.trim()
+        if (_browserState.value.searchQuery != normalized) {
+            updateSearchQuery(normalized)
+        }
+        searchDebounceJob?.cancel()
+        if (normalized.length >= SearchHistoryHelper.MIN_QUERY_LENGTH) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { persistSearchQuery(normalized) }
+            }
+        }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.deleteSearchQueryIgnoreCase(query) }
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.clearSearchHistory() }
+        }
+    }
+
+    private suspend fun persistSearchQuery(rawQuery: String) {
+        val normalized = SearchHistoryHelper.normalizeForStorage(rawQuery) ?: return
+        dao.deleteSearchQueryIgnoreCase(normalized)
+        dao.insertSearchQuery(
+            SearchQueryEntity(
+                query = normalized,
+                searchedAt = System.currentTimeMillis()
+            )
+        )
+        dao.trimSearchHistory(SearchHistoryHelper.MAX_HISTORY_ENTRIES)
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -2857,6 +3051,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                         activeRemoteProfile = profile,
                         activeCategoryFilter = null,
                         searchQuery = "",
+                        recursiveSearchResults = null,
+                        isSearchingRecursively = false,
                         inspectArchiveFile = null,
                         archiveEntries = emptyList(),
                         currentSortField = currentSettings.defaultSortField,
@@ -3277,6 +3473,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         runCatching { browseDirectoryJob?.cancel() }
         runCatching { propertiesJob?.cancel() }
         runCatching { searchDebounceJob?.cancel() }
+        runCatching { recursiveSearchJob?.cancel() }
         runCatching { analysisJob?.cancel() }
         runCatching { updateDownloadJob?.cancel() }
         runCatching { mediaPlaybackController.release() }
