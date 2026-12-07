@@ -107,21 +107,62 @@ class MainActivity : ComponentActivity() {
 
             // Cache incoming content stream to a local temp file so random-access readers (PDF, ZIP, Video, Office) work reliably
             var localBackingPath: String? = null
-            if (targetUri.scheme == "file") {
-                localBackingPath = targetUri.path
-            } else if (targetUri.scheme == "content") {
+            if (targetUri.scheme.equals("file", ignoreCase = true)) {
+                val rawPath = targetUri.path
+                val privateDirs = listOfNotNull(
+                    applicationInfo?.dataDir?.let { File(it) },
+                    filesDir,
+                    cacheDir,
+                    noBackupFilesDir,
+                    codeCacheDir
+                )
+                if (rawPath.isNullOrBlank() || isPathInsideAppPrivateDir(rawPath, privateDirs)) {
+                    withContext(Dispatchers.Main) {
+                        viewModel.showStatus("Access to protected app-internal files is not permitted.")
+                    }
+                    return@launch
+                }
+                localBackingPath = rawPath
+            } else if (targetUri.scheme.equals("content", ignoreCase = true)) {
                 runCatching {
                     val safeDir = File(cacheDir, "opened_externally").apply { mkdirs() }
-                    val sanitizedName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "opened_file" }
-                    val tempFile = File(safeDir, sanitizedName)
-                    contentResolver.openInputStream(targetUri)?.use { input ->
-                        tempFile.outputStream().use { output ->
-                            input.copyTo(output)
-                        }
+                    pruneStaleExternalCacheFiles(safeDir)
+                    val sanitizedName = sanitizeIncomingCacheFilename(name)
+                    val uniqueName = "${java.util.UUID.randomUUID().toString().take(8)}_$sanitizedName"
+                    val tempFile = File(safeDir, uniqueName)
+                    val canonicalRoot = safeDir.canonicalFile.path.trimEnd(File.separatorChar) + File.separator
+                    if (!tempFile.canonicalFile.path.startsWith(canonicalRoot)) {
+                        throw SecurityException("Invalid incoming file name")
                     }
-                    if (tempFile.exists() && tempFile.length() > 0L) {
-                        localBackingPath = tempFile.absolutePath
-                        if (size == 0L) size = tempFile.length()
+                    var copiedBytes = 0L
+                    var exceededCap = false
+                    try {
+                        contentResolver.openInputStream(targetUri)?.use { input ->
+                            tempFile.outputStream().use { output ->
+                                val buffer = ByteArray(16 * 1024)
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    copiedBytes += read
+                                    if (copiedBytes > MAX_INCOMING_CONTENT_BYTES) {
+                                        exceededCap = true
+                                        break
+                                    }
+                                    output.write(buffer, 0, read)
+                                }
+                            }
+                        }
+                        if (exceededCap) {
+                            tempFile.delete()
+                        } else if (tempFile.exists() && tempFile.length() > 0L) {
+                            localBackingPath = tempFile.absolutePath
+                            if (size == 0L) size = tempFile.length()
+                        } else {
+                            tempFile.delete()
+                        }
+                    } catch (e: Exception) {
+                        tempFile.delete()
+                        throw e
                     }
                 }
             }
@@ -183,7 +224,43 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val MAX_INCOMING_CONTENT_BYTES = 512L * 1024L * 1024L // 512 MB cap for external intent caching
+        private const val MAX_EXTERNAL_CACHE_FILES = 20
+        private const val EXTERNAL_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+
         @Volatile
         private var imageLoaderConfigured = false
+
+        internal fun isPathInsideAppPrivateDir(path: String, privateDirs: List<File>): Boolean {
+            if (path.contains('\u0000')) return true
+            val targetCanonical = runCatching { File(path).canonicalFile.path }.getOrNull() ?: return true
+            for (dir in privateDirs) {
+                val rootCanonical = runCatching { dir.canonicalFile.path }.getOrNull() ?: continue
+                if (targetCanonical == rootCanonical || targetCanonical.startsWith(rootCanonical.trimEnd(File.separatorChar) + File.separator)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        internal fun sanitizeIncomingCacheFilename(rawName: String): String {
+            val baseName = rawName.replace('\\', '/').substringAfterLast('/')
+            val cleaned = baseName
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .replace(Regex("\\.{2,}"), "_")
+                .trimStart('.', '_')
+                .take(120)
+            return if (cleaned.isBlank() || cleaned.none { it.isLetterOrDigit() }) "opened_file" else cleaned
+        }
+
+        private fun pruneStaleExternalCacheFiles(dir: File) {
+            val now = System.currentTimeMillis()
+            val files = dir.listFiles()?.filter { it.isFile }?.sortedByDescending { it.lastModified() } ?: return
+            files.forEachIndexed { idx, file ->
+                if (idx >= MAX_EXTERNAL_CACHE_FILES || now - file.lastModified() > EXTERNAL_CACHE_TTL_MS) {
+                    file.delete()
+                }
+            }
+        }
     }
 }

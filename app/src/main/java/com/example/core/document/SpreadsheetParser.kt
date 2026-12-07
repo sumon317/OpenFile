@@ -47,6 +47,9 @@ object SpreadsheetParser {
         try {
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         } catch (_: Exception) {}
+        try {
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        } catch (_: Exception) {}
         return parser
     }
 

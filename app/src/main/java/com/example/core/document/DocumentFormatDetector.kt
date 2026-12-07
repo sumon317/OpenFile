@@ -140,7 +140,9 @@ object DocumentFormatDetector {
                         name == "EncryptedPackage" -> isEncrypted = true
                         name.equals("mimetype", ignoreCase = true) -> {
                             odfMimeType = try {
-                                zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readLine()?.trim() }
+                                createSafeBoundedStream(zip.getInputStream(entry), 4096L)
+                                    .bufferedReader(Charsets.UTF_8)
+                                    .use { it.readLine()?.trim() }
                             } catch (_: Exception) {
                                 null
                             }
@@ -261,6 +263,30 @@ object DocumentFormatDetector {
                     throw IllegalStateException("Decompressed entry exceeded safe threshold of ${maxBytes / (1024 * 1024)} MB")
                 }
             }
+        }
+    }
+
+    private val ALLOWED_LINK_SCHEMES = setOf("http", "https", "mailto")
+
+    /**
+     * Validates hyperlink URLs extracted from untrusted documents (DOCX, ODT, Markdown)
+     * before dispatching them to external handlers. Only allows http, https, and mailto.
+     */
+    fun isSafeExternalLinkUrl(rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val trimmed = rawUrl.trim()
+        if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return false
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx <= 0) return false
+        val scheme = trimmed.substring(0, colonIdx).lowercase()
+        if (scheme !in ALLOWED_LINK_SCHEMES) return false
+        return when (scheme) {
+            "http", "https" -> {
+                val remainder = trimmed.substring(colonIdx + 1)
+                remainder.startsWith("//") && remainder.length > 2
+            }
+            "mailto" -> trimmed.length > colonIdx + 1
+            else -> false
         }
     }
 }

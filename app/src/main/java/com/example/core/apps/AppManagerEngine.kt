@@ -166,12 +166,7 @@ class AppManagerEngine(
     }
 
     fun shareApkOrFile(file: File, mimeType: String = "application/vnd.android.package-archive"): Result<Unit> = runCatching {
-        val authority = "${context.packageName}.fileprovider"
-        val uri = runCatching {
-            FileProvider.getUriForFile(context, authority, file)
-        }.getOrElse {
-            Uri.fromFile(file)
-        }
+        val uri = resolveShareableUri(context, file)
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
@@ -192,15 +187,9 @@ class AppManagerEngine(
             shareApkOrFile(files.first(), mimeType).getOrThrow()
             return@runCatching
         }
-        val authority = "${context.packageName}.fileprovider"
         val uris = ArrayList<Uri>(files.size)
         for (f in files) {
-            val uri = runCatching {
-                FileProvider.getUriForFile(context, authority, f)
-            }.getOrElse {
-                Uri.fromFile(f)
-            }
-            uris.add(uri)
+            uris.add(resolveShareableUri(context, f))
         }
         val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
             type = mimeType
@@ -339,6 +328,40 @@ class AppManagerEngine(
             return dir
         }
 
+        private fun prepareShareStagingDir(context: Context): File {
+            val dir = File(context.cacheDir, "shared_files").apply { mkdirs() }
+            val cutoffMs = System.currentTimeMillis() - 30L * 60L * 1000L
+            dir.listFiles()?.forEach { child ->
+                if (child.isFile && child.lastModified() < cutoffMs) {
+                    runCatching { child.delete() }
+                }
+            }
+            return dir
+        }
+
+        /**
+         * Resolves a safe `content://` FileProvider URI for sharing or opening [file] with external apps.
+         * Never falls back to `Uri.fromFile`, which throws `FileUriExposedException` on Android 7.0+.
+         */
+        fun resolveShareableUri(context: Context, file: File): Uri {
+            val authority = "${context.packageName}.fileprovider"
+            return runCatching {
+                FileProvider.getUriForFile(context, authority, file)
+            }.getOrElse {
+                val stagingDir = prepareShareStagingDir(context)
+                val safeName = file.name
+                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .trimStart('.')
+                    .take(100)
+                    .ifBlank { "shared_file" }
+                val staged = File(stagingDir, "${System.currentTimeMillis()}_$safeName")
+                if (staged.canonicalFile != file.canonicalFile) {
+                    file.copyTo(staged, overwrite = true)
+                }
+                FileProvider.getUriForFile(context, authority, staged)
+            }
+        }
+
         fun resolveApkUriForSystemInstaller(context: Context, apkFile: File): Uri {
             val authority = "${context.packageName}.fileprovider"
             return runCatching {
@@ -346,6 +369,7 @@ class AppManagerEngine(
             }.getOrElse {
                 val stagingDir = prepareApkStagingDir(context)
                 val safeName = apkFile.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .trimStart('.')
                     .ifBlank { "staged_install.apk" }
                 val staged = File(stagingDir, safeName)
                 if (staged.absolutePath != apkFile.absolutePath) {

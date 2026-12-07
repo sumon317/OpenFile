@@ -31,6 +31,9 @@ object PresentationParser {
         try {
             parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
         } catch (_: Exception) {}
+        try {
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        } catch (_: Exception) {}
         return parser
     }
 
@@ -1019,7 +1022,7 @@ object PresentationParser {
                     ((pptBytes[offset + 7].toLong() and 0xFF) shl 24)
 
             val isContainer = (recVer == 0x0F)
-            val nextOffset = (offset + 8 + recLen).toInt()
+            val nextOffsetLong = offset.toLong() + 8L + recLen
 
             if (recType == 0x03EE) { // SlideContainer
                 finalizeSlide()
@@ -1045,10 +1048,10 @@ object PresentationParser {
                 // Step inside container
                 offset += 8
             } else {
-                if (nextOffset <= offset || nextOffset > pptBytes.size) {
+                if (nextOffsetLong <= offset.toLong() || nextOffsetLong > pptBytes.size.toLong()) {
                     offset += 8
                 } else {
-                    offset = nextOffset
+                    offset = nextOffsetLong.toInt()
                 }
             }
         }

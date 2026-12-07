@@ -77,8 +77,10 @@ class KeystoreCredentialVault(context: Context) {
             val encoded = props.getProperty(secretAlias) ?: return null.also { retrievedSecretCache[secretAlias] = null }
             return try {
                 val combined = Base64.decode(encoded, Base64.NO_WRAP)
-                if (combined.size < 2 + GCM_IV_LENGTH_BYTES) return null
+                val gcmTagBytes = GCM_TAG_LENGTH_BITS / 8
+                if (combined.size < 1 + GCM_IV_LENGTH_BYTES + gcmTagBytes) return null
                 val ivLength = combined[0].toInt() and 0xFF
+                if (ivLength != GCM_IV_LENGTH_BYTES || combined.size < 1 + ivLength + gcmTagBytes) return null
                 val iv = combined.copyOfRange(1, 1 + ivLength)
                 val cipherBytes = combined.copyOfRange(1 + ivLength, combined.size)
 
@@ -137,46 +139,65 @@ class KeystoreCredentialVault(context: Context) {
 
     private fun getOrCreateSecretKey(): SecretKey {
         cachedSecretKey?.let { return it }
-        return try {
-            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            val existingEntry = keyStore.getEntry(MASTER_KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
-            if (existingEntry != null) {
-                cachedSecretKey = existingEntry.secretKey
-                existingEntry.secretKey
-            } else {
-                val keyGenerator = KeyGenerator.getInstance(
-                    KeyProperties.KEY_ALGORITHM_AES,
-                    ANDROID_KEYSTORE
-                )
-                val spec = KeyGenParameterSpec.Builder(
-                    MASTER_KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setKeySize(256)
-                    .build()
-                keyGenerator.init(spec)
-                val generated = keyGenerator.generateKey()
-                cachedSecretKey = generated
-                generated
+        val keyStore = try {
+            KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        } catch (_: java.security.KeyStoreException) {
+            // AndroidKeyStore provider is absent (local JVM / Robolectric unit tests only)
+            return getOrCreateJvmTestFallbackKey()
+        } catch (_: java.security.NoSuchProviderException) {
+            return getOrCreateJvmTestFallbackKey()
+        }
+
+        val existingEntry = keyStore.getEntry(MASTER_KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
+        if (existingEntry != null) {
+            cachedSecretKey = existingEntry.secretKey
+            return existingEntry.secretKey
+        }
+        val keyGenerator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES,
+            ANDROID_KEYSTORE
+        )
+        val spec = KeyGenParameterSpec.Builder(
+            MASTER_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        keyGenerator.init(spec)
+        val generated = keyGenerator.generateKey()
+        cachedSecretKey = generated
+        return generated
+    }
+
+    private fun getOrCreateJvmTestFallbackKey(): SecretKey {
+        if (fallbackKeyFile.exists()) {
+            val keyBytes = fallbackKeyFile.readBytes()
+            if (keyBytes.size == 32) {
+                val key = SecretKeySpec(keyBytes, "AES")
+                keyBytes.fill(0)
+                cachedSecretKey = key
+                return key
             }
-        } catch (_: Exception) {
-            // Fallback for local JVM / Robolectric test environments where AndroidKeyStore provider is absent
-            if (fallbackKeyFile.exists()) {
-                val keyBytes = fallbackKeyFile.readBytes()
-                if (keyBytes.size == 32) {
-                    val key = SecretKeySpec(keyBytes, "AES")
-                    cachedSecretKey = key
-                    return key
-                }
-            }
-            val randomBytes = ByteArray(32)
-            SecureRandom().nextBytes(randomBytes)
-            fallbackKeyFile.writeBytes(randomBytes)
-            val key = SecretKeySpec(randomBytes, "AES")
-            cachedSecretKey = key
-            key
+        }
+        val randomBytes = ByteArray(32)
+        SecureRandom().nextBytes(randomBytes)
+        fallbackKeyFile.writeBytes(randomBytes)
+        applyOwnerOnlyPermissions(fallbackKeyFile)
+        val key = SecretKeySpec(randomBytes, "AES")
+        randomBytes.fill(0)
+        cachedSecretKey = key
+        return key
+    }
+
+    private fun applyOwnerOnlyPermissions(file: File) {
+        runCatching {
+            file.setReadable(false, false)
+            file.setWritable(false, false)
+            file.setExecutable(false, false)
+            file.setReadable(true, true)
+            file.setWritable(true, true)
         }
     }
 
@@ -192,6 +213,13 @@ class KeystoreCredentialVault(context: Context) {
 
     private fun saveProperties(props: Properties) {
         cachedProperties = props
-        vaultFile.outputStream().use { props.store(it, "OpenFile Encrypted Credential Vault") }
+        val tempFile = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
+        tempFile.outputStream().use { props.store(it, "OpenFile Encrypted Credential Vault") }
+        applyOwnerOnlyPermissions(tempFile)
+        if (!tempFile.renameTo(vaultFile)) {
+            tempFile.copyTo(vaultFile, overwrite = true)
+            tempFile.delete()
+        }
+        applyOwnerOnlyPermissions(vaultFile)
     }
 }

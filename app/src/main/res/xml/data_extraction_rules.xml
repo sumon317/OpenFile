@@ -5,15 +5,21 @@
 -->
 <data-extraction-rules>
     <cloud-backup>
-        <!-- TODO: Use <include> and <exclude> to control what is backed up.
-        <include .../>
-        <exclude .../>
-        -->
+        <exclude domain="file" path="openfile_credential_vault.properties" />
+        <exclude domain="file" path="openfile_credential_vault.properties.tmp" />
+        <exclude domain="file" path=".openfile_vault_fallback.key" />
+        <exclude domain="file" path="openfile_trash" />
+        <exclude domain="database" path="openfile_metadata.db" />
+        <exclude domain="database" path="openfile_metadata.db-wal" />
+        <exclude domain="database" path="openfile_metadata.db-shm" />
     </cloud-backup>
-    <!--
     <device-transfer>
-        <include .../>
-        <exclude .../>
+        <exclude domain="file" path="openfile_credential_vault.properties" />
+        <exclude domain="file" path="openfile_credential_vault.properties.tmp" />
+        <exclude domain="file" path=".openfile_vault_fallback.key" />
+        <exclude domain="file" path="openfile_trash" />
+        <exclude domain="database" path="openfile_metadata.db" />
+        <exclude domain="database" path="openfile_metadata.db-wal" />
+        <exclude domain="database" path="openfile_metadata.db-shm" />
     </device-transfer>
-    -->
 </data-extraction-rules>

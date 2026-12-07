@@ -44,6 +44,9 @@ class StorageAnalyzerEngine(
             var lastProgressEmitMs = 0L
 
             val stack = ArrayDeque<File>()
+            val visitedCanonicalDirs = HashSet<String>()
+            val rootCanonical = runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath)
+            visitedCanonicalDirs.add(rootCanonical)
             stack.add(rootDir)
 
             while (stack.isNotEmpty()) {
@@ -57,7 +60,10 @@ class StorageAnalyzerEngine(
                     coroutineContext.ensureActive()
                     if (child.isDirectory) {
                         if (!localProvider.isRestrictedAndroidDirectory(child)) {
-                            stack.add(child)
+                            val childCanonical = runCatching { child.canonicalPath }.getOrNull()
+                            if (childCanonical != null && visitedCanonicalDirs.add(childCanonical)) {
+                                stack.add(child)
+                            }
                         }
                     } else {
                         val ref = localProvider.toFileReference(child)

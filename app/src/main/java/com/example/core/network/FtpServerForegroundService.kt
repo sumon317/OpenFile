@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -72,7 +73,15 @@ class FtpServerForegroundService : Service() {
 
                 createNotificationChannel()
                 val notification = buildNotification(lanIp, port, allowWrite)
-                startForeground(NOTIFICATION_ID, notification)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
 
                 val localProvider = LocalFileSystemProvider(applicationContext)
                 val (resolvedRootDir, virtualMounts) = localProvider.resolveFtpServerRootAndMounts(rootPath)

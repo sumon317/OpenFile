@@ -309,9 +309,10 @@ class SettingsDataStore(private val context: Context) {
         rootPath: String
     ) {
         context.openFileDataStore.edit {
+            val safePasvStart = passiveStart.coerceIn(1025, 65500)
             it[Keys.FTP_PORT] = port.coerceIn(1024, 65535)
-            it[Keys.FTP_PASV_START] = passiveStart.coerceIn(1025, 65500)
-            it[Keys.FTP_PASV_END] = passiveEnd.coerceIn(passiveStart + 1, 65535)
+            it[Keys.FTP_PASV_START] = safePasvStart
+            it[Keys.FTP_PASV_END] = passiveEnd.coerceIn(safePasvStart + 1, 65535)
             it[Keys.FTP_USERNAME] = username.ifBlank { "openfile" }
             it[Keys.FTP_SECRET_ALIAS] = secretAlias
             it[Keys.FTP_ANONYMOUS] = anonymousAllowed

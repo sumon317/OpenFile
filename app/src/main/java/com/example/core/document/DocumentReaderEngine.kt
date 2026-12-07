@@ -177,11 +177,15 @@ object DocumentReaderEngine {
     }
 
     private fun createXmlPullParser(): XmlPullParser {
-        return try {
+        val parser = try {
             android.util.Xml.newPullParser()
         } catch (e: Throwable) {
             XmlPullParserFactory.newInstance().newPullParser()
         }
+        try {
+            parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+        } catch (_: Exception) {}
+        return parser
     }
 
     // =============================================================================================
@@ -194,7 +198,7 @@ object DocumentReaderEngine {
             ZipFile(file).use { zip ->
                 val entry = zip.getEntry("word/document.xml")
                 if (entry != null) {
-                    zip.getInputStream(entry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(entry)).use { stream ->
                         parseDocxXml(stream, blocks)
                     }
                 }
@@ -344,7 +348,7 @@ object DocumentReaderEngine {
             ZipFile(file).use { zip ->
                 val entry = zip.getEntry("content.xml")
                 if (entry != null) {
-                    zip.getInputStream(entry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(entry)).use { stream ->
                         parseOdtXml(stream, blocks)
                     }
                 }
@@ -478,7 +482,7 @@ object DocumentReaderEngine {
                     .toList()
 
                 slideEntries.forEachIndexed { index, entry ->
-                    zip.getInputStream(entry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(entry)).use { stream ->
                         val paragraphs = parsePptSlideXml(stream)
                         val title = paragraphs.firstOrNull()
                         val items = if (paragraphs.size > 1) paragraphs.drop(1) else emptyList()
@@ -512,7 +516,7 @@ object DocumentReaderEngine {
             ZipFile(file).use { zip ->
                 val entry = zip.getEntry("content.xml")
                 if (entry != null) {
-                    zip.getInputStream(entry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(entry)).use { stream ->
                         parseOdpXml(stream, slides)
                     }
                 }
@@ -639,7 +643,7 @@ object DocumentReaderEngine {
                 val sharedStrings = mutableListOf<String>()
                 val sstEntry = zip.getEntry("xl/sharedStrings.xml")
                 if (sstEntry != null) {
-                    zip.getInputStream(sstEntry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(sstEntry)).use { stream ->
                         parseSharedStrings(stream, sharedStrings)
                     }
                 }
@@ -648,7 +652,7 @@ object DocumentReaderEngine {
                 val sheetInfoList = mutableListOf<Pair<String, String>>() // Name to RelPath
                 val workbookEntry = zip.getEntry("xl/workbook.xml")
                 if (workbookEntry != null) {
-                    zip.getInputStream(workbookEntry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(workbookEntry)).use { stream ->
                         parseWorkbook(stream, sheetInfoList)
                     }
                 }
@@ -661,7 +665,7 @@ object DocumentReaderEngine {
 
                 sheetEntries.forEachIndexed { index, entry ->
                     val sheetName = sheetInfoList.getOrNull(index)?.first ?: "Sheet ${index + 1}"
-                    zip.getInputStream(entry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(entry)).use { stream ->
                         val sheet = parseWorksheet(stream, sheetName, sharedStrings)
                         sheets.add(sheet)
                     }
@@ -813,7 +817,7 @@ object DocumentReaderEngine {
             ZipFile(file).use { zip ->
                 val entry = zip.getEntry("content.xml")
                 if (entry != null) {
-                    zip.getInputStream(entry).use { stream ->
+                    DocumentFormatDetector.createSafeBoundedStream(zip.getInputStream(entry)).use { stream ->
                         parseOdsXml(stream, sheets)
                     }
                 }
@@ -966,14 +970,18 @@ object DocumentReaderEngine {
     }
 
     fun extractCbzPage(zipFile: File, page: CbzPage, cacheDir: File): File? {
+        if (DocumentFormatDetector.isZipSlipAttempt(page.entryName)) return null
+        val destFile = File(cacheDir, "cbz_${zipFile.name.hashCode()}_page_${page.pageIndex}.jpg")
         return try {
-            val destFile = File(cacheDir, "cbz_${zipFile.name.hashCode()}_page_${page.pageIndex}.jpg")
             if (destFile.exists() && destFile.length() > 0L) {
                 return destFile
             }
             ZipFile(zipFile).use { zip ->
                 val entry = zip.getEntry(page.entryName) ?: return null
-                zip.getInputStream(entry).use { input ->
+                DocumentFormatDetector.createSafeBoundedStream(
+                    zip.getInputStream(entry),
+                    DocumentFormatDetector.MAX_MEDIA_ENTRY_BYTES
+                ).use { input ->
                     destFile.outputStream().use { output ->
                         input.copyTo(output)
                     }
@@ -981,6 +989,7 @@ object DocumentReaderEngine {
             }
             destFile
         } catch (e: Exception) {
+            runCatching { destFile.delete() }
             null
         }
     }

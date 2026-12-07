@@ -51,12 +51,14 @@ object Ole2DocumentReader {
                 val bb = ByteBuffer.wrap(headerBuf).order(ByteOrder.LITTLE_ENDIAN)
 
                 val sectorShift = bb.getShort(30).toInt()
+                if (sectorShift !in 9..12) return null
                 val sectorSize = 1 shl sectorShift
                 val numFatSectors = bb.getInt(44)
                 val firstDirSector = bb.getInt(48)
                 val numDifatSectors = bb.getInt(80)
 
-                val maxPossibleSectors = (raf.length() / sectorSize + 1).toInt()
+                val fileLength = raf.length()
+                val maxPossibleSectors = (fileLength / sectorSize + 1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                 if (sectorSize !in 512..4096 || numFatSectors <= 0 || numFatSectors > maxPossibleSectors || numFatSectors > 65536) return null
                 if (numDifatSectors < 0 || numDifatSectors > maxPossibleSectors) return null
 
@@ -69,13 +71,17 @@ object Ole2DocumentReader {
                     if (sec >= 0) fatSectors.add(sec)
                 }
 
-                // If more DIFAT sectors exist, read them
+                // If more DIFAT sectors exist, read them with cycle and bounds protection
                 var nextDifatSector = bb.getInt(76 + 109 * 4)
                 var difatCount = 0
+                val visitedDifat = HashSet<Int>()
                 while (nextDifatSector >= 0 && difatCount < numDifatSectors && fatSectors.size < numFatSectors) {
+                    if (!visitedDifat.add(nextDifatSector)) break
+                    val difatOffset = (nextDifatSector.toLong() + 1L) * sectorSize
+                    if (difatOffset < 0L || difatOffset + sectorSize > fileLength) break
                     difatCount++
                     val difatBuf = ByteArray(sectorSize)
-                    raf.seek((nextDifatSector + 1L) * sectorSize)
+                    raf.seek(difatOffset)
                     raf.readFully(difatBuf)
                     val dbb = ByteBuffer.wrap(difatBuf).order(ByteOrder.LITTLE_ENDIAN)
                     val entriesInDifat = (sectorSize / 4) - 1
@@ -90,12 +96,14 @@ object Ole2DocumentReader {
                 // 2. Read full FAT
                 val intsPerSector = sectorSize / 4
                 val totalFatEntries = fatSectors.size * intsPerSector
-                val fat = IntArray(totalFatEntries)
+                val fat = IntArray(totalFatEntries) { ENDOFCHAIN }
                 val sectorBytes = ByteArray(sectorSize)
 
                 for ((idx, fatSec) in fatSectors.withIndex()) {
                     if (fatSec < 0) continue
-                    raf.seek((fatSec + 1L) * sectorSize)
+                    val fatOffset = (fatSec.toLong() + 1L) * sectorSize
+                    if (fatOffset < 0L || fatOffset + sectorSize > fileLength) continue
+                    raf.seek(fatOffset)
                     raf.readFully(sectorBytes)
                     val sbb = ByteBuffer.wrap(sectorBytes).order(ByteOrder.LITTLE_ENDIAN)
                     for (i in 0 until intsPerSector) {
@@ -162,8 +170,8 @@ object Ole2DocumentReader {
 
         while (currentSector >= 0 && currentSector != ENDOFCHAIN && bytesRead < maxBytes) {
             if (!visited.add(currentSector)) break // Cycle prevention
-            val fileOffset = (currentSector + 1L) * sectorSize
-            if (fileOffset + sectorSize > raf.length()) break
+            val fileOffset = (currentSector.toLong() + 1L) * sectorSize
+            if (fileOffset < 0L || fileOffset + sectorSize > raf.length()) break
 
             raf.seek(fileOffset)
             val toRead = (maxBytes - bytesRead).coerceAtMost(sectorSize)

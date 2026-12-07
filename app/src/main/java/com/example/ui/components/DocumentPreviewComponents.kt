@@ -144,10 +144,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
+import com.example.core.apps.AppManagerEngine
 import com.example.core.document.CellRange
 import com.example.core.document.CbzDocument
 import com.example.core.document.CbzPage
 import com.example.core.document.DocBlock
+import com.example.core.document.DocumentFormatDetector
 import com.example.core.document.DocxDocument
 import com.example.core.document.DocumentReaderEngine
 import com.example.core.document.MarkdownDocument
@@ -204,19 +206,43 @@ fun resolveOrCacheLocalFile(file: FileReference, context: Context): File? {
     }
     return try {
         val uri = Uri.parse(file.uriOrPath)
-        val safeName = file.displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+        val safeName = file.displayName
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.')
+            .ifBlank { "document" }
+            .take(80)
         val keyHash = "${file.uriOrPath}|${file.sizeBytes}|${file.lastModifiedEpochMs}".hashCode()
         val cacheFile = File(context.cacheDir, "preview_${keyHash}_$safeName")
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             return cacheFile
         }
+        val maxPreviewCacheBytes = 256L * 1024L * 1024L
+        var totalCopied = 0L
         context.contentResolver.openInputStream(uri)?.use { input ->
             cacheFile.outputStream().use { output ->
-                input.copyTo(output)
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    totalCopied += read
+                    if (totalCopied > maxPreviewCacheBytes) {
+                        throw IllegalStateException("Preview file exceeds safe cache limit")
+                    }
+                    output.write(buffer, 0, read)
+                }
             }
         }
         if (cacheFile.exists() && cacheFile.length() > 0L) cacheFile else null
     } catch (_: Exception) {
+        runCatching {
+            val safeName = file.displayName
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trimStart('.')
+                .ifBlank { "document" }
+                .take(80)
+            val keyHash = "${file.uriOrPath}|${file.sizeBytes}|${file.lastModifiedEpochMs}".hashCode()
+            File(context.cacheDir, "preview_${keyHash}_$safeName").delete()
+        }
         null
     }
 }
@@ -326,9 +352,13 @@ fun SpreadsheetPreview(file: FileReference) {
                         OutlinedButton(
                             onClick = {
                                 try {
-                                    val uri = Uri.parse(file.uriOrPath)
+                                    val resolvedUri = resolveOrCacheLocalFile(file, context)?.let {
+                                        AppManagerEngine.resolveShareableUri(context, it)
+                                    } ?: file.uriOrPath.takeIf { it.startsWith("content://", ignoreCase = true) }?.let {
+                                        Uri.parse(it)
+                                    } ?: return@OutlinedButton
                                     val shareIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, file.mimeType.ifBlank { "application/vnd.ms-excel" })
+                                        setDataAndType(resolvedUri, file.mimeType.ifBlank { "application/vnd.ms-excel" })
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(shareIntent, "Open with"))
@@ -1211,7 +1241,9 @@ fun MarkdownInlinesText(
                         LinkAnnotation.Url(
                             url = inline.linkUrl,
                             linkInteractionListener = {
-                                runCatching { uriHandler.openUri(inline.linkUrl) }
+                                if (DocumentFormatDetector.isSafeExternalLinkUrl(inline.linkUrl)) {
+                                    runCatching { uriHandler.openUri(inline.linkUrl.trim()) }
+                                }
                             }
                         ),
                         start,

@@ -23,11 +23,13 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.io.PrintWriter
+import java.io.RandomAccessFile
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -103,11 +105,14 @@ object FtpServerEngine {
     private val _state = MutableStateFlow(FtpServerRuntimeState())
     val state: StateFlow<FtpServerRuntimeState> = _state.asStateFlow()
 
+    private val lifecycleLock = Any()
     private var serverScope: CoroutineScope? = null
     private var serverSocket: ServerSocket? = null
     private var idleWatchdogJob: Job? = null
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
     private val nextPassivePortIndex = AtomicInteger(0)
+    private const val MAX_FAILED_AUTH_ATTEMPTS = 5
+    private const val DATA_SOCKET_TIMEOUT_MS = 15_000
 
     /**
      * Resolves the device's active local Wi-Fi (`wlan0`), hotspot (`ap0`/`rndis0`), or emulator (`eth0`)
@@ -224,70 +229,72 @@ object FtpServerEngine {
     }
 
     fun startServer(config: FtpServerConfig, onIdleTimeoutStop: () -> Unit = {}): Result<Unit> {
-        stopServer()
-        return runCatching {
-            if (config.virtualMounts.isEmpty() && !config.rootDirectory.exists()) {
-                config.rootDirectory.mkdirs()
-            }
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            serverScope = scope
-
-            val wildcard = InetAddress.getByName("0.0.0.0")
-            val listener = ServerSocket(config.port, 50, wildcard)
-            serverSocket = listener
-
-            val mountsSummary = if (config.virtualMounts.isNotEmpty()) {
-                config.virtualMounts.entries.joinToString(" • ") { (name, dir) ->
-                    "/$name → ${dir.absolutePath}"
+        synchronized(lifecycleLock) {
+            stopServer()
+            return runCatching {
+                if (config.virtualMounts.isEmpty() && !config.rootDirectory.exists()) {
+                    config.rootDirectory.mkdirs()
                 }
-            } else {
-                "/ → ${config.rootDirectory.absolutePath}"
-            }
+                val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                serverScope = scope
 
-            _state.value = FtpServerRuntimeState(
-                isRunning = true,
-                boundIpAddress = config.bindAddress,
-                port = config.port,
-                passivePortRange = "${config.passivePortStart}-${config.passivePortEnd}",
-                rootPath = if (config.virtualMounts.isNotEmpty()) "ALL" else config.rootDirectory.absolutePath,
-                mountedVolumesSummary = mountsSummary,
-                activeClientsCount = 0,
-                bytesTransferred = 0L,
-                allowWrite = config.allowWrite,
-                allowAnonymous = config.allowAnonymous,
-                useExplicitTls = config.useExplicitTls,
-                lastActivityEpochMs = System.currentTimeMillis(),
-                logs = listOf(
-                    FtpLogEntry(
-                        clientAddress = config.bindAddress,
-                        message = "FTP Server started on ${config.bindAddress}:${config.port} ($mountsSummary)"
+                val wildcard = InetAddress.getByName("0.0.0.0")
+                val listener = ServerSocket(config.port, 50, wildcard)
+                serverSocket = listener
+
+                val mountsSummary = if (config.virtualMounts.isNotEmpty()) {
+                    config.virtualMounts.entries.joinToString(" • ") { (name, dir) ->
+                        "/$name → ${dir.absolutePath}"
+                    }
+                } else {
+                    "/ → ${config.rootDirectory.absolutePath}"
+                }
+
+                _state.value = FtpServerRuntimeState(
+                    isRunning = true,
+                    boundIpAddress = config.bindAddress,
+                    port = config.port,
+                    passivePortRange = "${config.passivePortStart}-${config.passivePortEnd}",
+                    rootPath = if (config.virtualMounts.isNotEmpty()) "ALL" else config.rootDirectory.absolutePath,
+                    mountedVolumesSummary = mountsSummary,
+                    activeClientsCount = 0,
+                    bytesTransferred = 0L,
+                    allowWrite = config.allowWrite,
+                    allowAnonymous = config.allowAnonymous,
+                    useExplicitTls = config.useExplicitTls,
+                    lastActivityEpochMs = System.currentTimeMillis(),
+                    logs = listOf(
+                        FtpLogEntry(
+                            clientAddress = config.bindAddress,
+                            message = "FTP Server started on ${config.bindAddress}:${config.port} ($mountsSummary)"
+                        )
                     )
                 )
-            )
 
-            // Accept loop
-            scope.launch {
-                while (isActive && !listener.isClosed) {
-                    val client = runCatching { listener.accept() }.getOrNull() ?: break
-                    activeClientSockets.add(client)
-                    updateClientCount()
-                    launch {
-                        handleClientSession(client, config)
+                // Accept loop
+                scope.launch {
+                    while (isActive && !listener.isClosed) {
+                        val client = runCatching { listener.accept() }.getOrNull() ?: break
+                        activeClientSockets.add(client)
+                        updateClientCount()
+                        launch {
+                            handleClientSession(client, config)
+                        }
                     }
                 }
-            }
 
-            // Idle watchdog loop
-            idleWatchdogJob = scope.launch {
-                val timeoutMs = config.idleTimeoutMinutes.coerceAtLeast(1) * 60_000L
-                while (isActive) {
-                    delay(15_000L)
-                    val idleElapsed = System.currentTimeMillis() - _state.value.lastActivityEpochMs
-                    if (activeClientSockets.isEmpty() && idleElapsed >= timeoutMs) {
-                        appendLog("Server", "Auto-stopping FTP server after ${config.idleTimeoutMinutes} min of inactivity.", isWarning = true)
-                        stopServer()
-                        onIdleTimeoutStop()
-                        break
+                // Idle watchdog loop
+                idleWatchdogJob = scope.launch {
+                    val timeoutMs = config.idleTimeoutMinutes.coerceAtLeast(1) * 60_000L
+                    while (isActive) {
+                        delay(15_000L)
+                        val idleElapsed = System.currentTimeMillis() - _state.value.lastActivityEpochMs
+                        if (activeClientSockets.isEmpty() && idleElapsed >= timeoutMs) {
+                            appendLog("Server", "Auto-stopping FTP server after ${config.idleTimeoutMinutes} min of inactivity.", isWarning = true)
+                            stopServer()
+                            onIdleTimeoutStop()
+                            break
+                        }
                     }
                 }
             }
@@ -295,17 +302,48 @@ object FtpServerEngine {
     }
 
     fun stopServer() {
-        runCatching { idleWatchdogJob?.cancel() }
-        activeClientSockets.forEach { runCatching { it.close() } }
-        activeClientSockets.clear()
-        runCatching { serverSocket?.close() }
-        serverSocket = null
-        serverScope?.cancel()
-        serverScope = null
-        _state.value = _state.value.copy(
-            isRunning = false,
-            activeClientsCount = 0
-        )
+        synchronized(lifecycleLock) {
+            runCatching { idleWatchdogJob?.cancel() }
+            idleWatchdogJob = null
+            activeClientSockets.forEach { runCatching { it.close() } }
+            activeClientSockets.clear()
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            serverScope?.cancel()
+            serverScope = null
+            _state.update {
+                it.copy(
+                    isRunning = false,
+                    activeClientsCount = 0
+                )
+            }
+        }
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        return MessageDigest.isEqual(a.toByteArray(Charsets.UTF_8), b.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun isProtectedRootOrMount(config: FtpServerConfig, target: File): Boolean {
+        val canonicalTarget = runCatching { target.canonicalFile }.getOrNull() ?: return true
+        val canonicalRoot = runCatching { config.rootDirectory.canonicalFile }.getOrNull()
+        if (canonicalRoot != null && canonicalTarget == canonicalRoot) return true
+        return config.virtualMounts.values.any { mountDir ->
+            runCatching { mountDir.canonicalFile }.getOrNull() == canonicalTarget
+        }
+    }
+
+    private fun acceptAuthorizedDataSocket(pasv: ServerSocket, controlSocket: Socket): Socket {
+        pasv.soTimeout = DATA_SOCKET_TIMEOUT_MS
+        val dataSocket = pasv.accept()
+        val expectedPeer = controlSocket.inetAddress
+        val actualPeer = dataSocket.inetAddress
+        if (expectedPeer != null && actualPeer != null && expectedPeer != actualPeer) {
+            runCatching { dataSocket.close() }
+            throw IOException("Rejected data connection from mismatched peer ${actualPeer.hostAddress}")
+        }
+        dataSocket.soTimeout = DATA_SOCKET_TIMEOUT_MS
+        return dataSocket
     }
 
     private fun allocatePassiveServerSocket(config: FtpServerConfig): ServerSocket {
@@ -348,6 +386,7 @@ object FtpServerEngine {
 
             var pendingUser = ""
             var isAuthenticated = false
+            var failedAuthAttempts = 0
             var currentVirtualDir = "/"
             var renameFromFile: File? = null
             var restartByteOffset = 0L
@@ -372,9 +411,14 @@ object FtpServerEngine {
                     "MODE" -> reply(200, "Mode set")
                     "STRU" -> reply(200, "Structure set")
                     "USER" -> {
+                        // Reset authentication & transient state on every USER command
+                        isAuthenticated = false
+                        renameFromFile = null
+                        restartByteOffset = 0L
                         pendingUser = arg
                         if (config.allowAnonymous && (arg.equals("anonymous", true) || arg.equals("ftp", true))) {
                             isAuthenticated = true
+                            failedAuthAttempts = 0
                             appendLog(clientAddr, "Anonymous login accepted")
                             reply(230, "Anonymous login granted")
                         } else {
@@ -384,13 +428,22 @@ object FtpServerEngine {
                     "PASS" -> {
                         if (config.allowAnonymous && (pendingUser.equals("anonymous", true) || pendingUser.equals("ftp", true))) {
                             isAuthenticated = true
+                            failedAuthAttempts = 0
                             reply(230, "Anonymous login granted")
-                        } else if (pendingUser == config.username && arg == config.password) {
+                        } else if (constantTimeEquals(pendingUser, config.username) && constantTimeEquals(arg, config.password)) {
                             isAuthenticated = true
+                            failedAuthAttempts = 0
                             appendLog(clientAddr, "User '$pendingUser' authenticated")
                             reply(230, "User logged in, proceed")
                         } else {
+                            isAuthenticated = false
+                            failedAuthAttempts++
                             appendLog(clientAddr, "Authentication failed for '$pendingUser'", isWarning = true)
+                            if (failedAuthAttempts >= MAX_FAILED_AUTH_ATTEMPTS) {
+                                reply(421, "Too many failed login attempts")
+                                break
+                            }
+                            runCatching { Thread.sleep(200L) }
                             reply(530, "Authentication failed")
                         }
                     }
@@ -486,8 +539,7 @@ object FtpServerEngine {
                                 when (resolved) {
                                     is ResolvedFtpTarget.VirtualRoot -> {
                                         reply(150, "Opening data connection for directory listing")
-                                        pasv.soTimeout = 15_000
-                                        pasv.accept().use { dataSocket ->
+                                        acceptAuthorizedDataSocket(pasv, controlSocket).use { dataSocket ->
                                             val dataWriter = PrintWriter(OutputStreamWriter(dataSocket.getOutputStream(), Charsets.UTF_8), false)
                                             val dateFmt = SimpleDateFormat("MMM dd HH:mm", Locale.US)
                                             for ((mountName, mountDir) in config.virtualMounts) {
@@ -513,8 +565,7 @@ object FtpServerEngine {
                                             continue
                                         }
                                         reply(150, "Opening data connection for directory listing")
-                                        pasv.soTimeout = 15_000
-                                        pasv.accept().use { dataSocket ->
+                                        acceptAuthorizedDataSocket(pasv, controlSocket).use { dataSocket ->
                                             val dataWriter = PrintWriter(OutputStreamWriter(dataSocket.getOutputStream(), Charsets.UTF_8), false)
                                             val children = if (dir.isDirectory) dir.listFiles().orEmpty() else arrayOf(dir)
                                             val dateFmt = SimpleDateFormat("MMM dd HH:mm", Locale.US)
@@ -588,24 +639,26 @@ object FtpServerEngine {
                                 }
                                 reply(150, "Opening binary mode data connection for ${target.name} (${target.length()} bytes)")
                                 var sentBytes = 0L
-                                pasv.accept().use { dataSocket ->
+                                acceptAuthorizedDataSocket(pasv, controlSocket).use { dataSocket ->
                                     dataSocket.tcpNoDelay = true
                                     dataSocket.sendBufferSize = 512 * 1024
                                     dataSocket.receiveBufferSize = 512 * 1024
                                     dataSocket.setPerformancePreferences(0, 1, 2)
-                                    BufferedInputStream(FileInputStream(target), 256 * 1024).use { fis ->
+                                    FileInputStream(target).use { rawFis ->
                                         if (restartByteOffset > 0L) {
-                                            fis.skip(restartByteOffset)
+                                            rawFis.channel.position(restartByteOffset.coerceAtMost(target.length()))
                                         }
-                                        BufferedOutputStream(dataSocket.getOutputStream(), 256 * 1024).use { out ->
-                                            val buf = ByteArray(256 * 1024)
-                                            var r = fis.read(buf)
-                                            while (r > 0) {
-                                                out.write(buf, 0, r)
-                                                sentBytes += r
-                                                r = fis.read(buf)
+                                        BufferedInputStream(rawFis, 256 * 1024).use { fis ->
+                                            BufferedOutputStream(dataSocket.getOutputStream(), 256 * 1024).use { out ->
+                                                val buf = ByteArray(256 * 1024)
+                                                var r = fis.read(buf)
+                                                while (r > 0) {
+                                                    out.write(buf, 0, r)
+                                                    sentBytes += r
+                                                    r = fis.read(buf)
+                                                }
+                                                out.flush()
                                             }
-                                            out.flush()
                                         }
                                     }
                                 }
@@ -629,29 +682,44 @@ object FtpServerEngine {
                                 val target = (runCatching {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget)?.file
-                                if (target == null) {
+                                if (target == null || isProtectedRootOrMount(config, target)) {
                                     reply(550, "Select a storage folder (/device or /sdcard) before uploading")
                                     continue
                                 }
                                 target.parentFile?.mkdirs()
                                 reply(150, "Ok to send data")
                                 var receivedBytes = 0L
-                                pasv.accept().use { dataSocket ->
+                                acceptAuthorizedDataSocket(pasv, controlSocket).use { dataSocket ->
                                     dataSocket.tcpNoDelay = true
                                     dataSocket.sendBufferSize = 512 * 1024
                                     dataSocket.receiveBufferSize = 512 * 1024
                                     dataSocket.setPerformancePreferences(0, 1, 2)
-                                    val append = restartByteOffset > 0L
-                                    BufferedOutputStream(FileOutputStream(target, append), 256 * 1024).use { fos ->
-                                        BufferedInputStream(dataSocket.getInputStream(), 256 * 1024).use { input ->
-                                            val buf = ByteArray(256 * 1024)
-                                            var r = input.read(buf)
-                                            while (r > 0) {
-                                                fos.write(buf, 0, r)
-                                                receivedBytes += r
-                                                r = input.read(buf)
+                                    val offset = restartByteOffset
+                                    if (offset > 0L) {
+                                        RandomAccessFile(target, "rw").use { raf ->
+                                            raf.seek(offset.coerceAtMost(raf.length()))
+                                            BufferedInputStream(dataSocket.getInputStream(), 256 * 1024).use { input ->
+                                                val buf = ByteArray(256 * 1024)
+                                                var r = input.read(buf)
+                                                while (r > 0) {
+                                                    raf.write(buf, 0, r)
+                                                    receivedBytes += r
+                                                    r = input.read(buf)
+                                                }
                                             }
-                                            fos.flush()
+                                        }
+                                    } else {
+                                        BufferedOutputStream(FileOutputStream(target, false), 256 * 1024).use { fos ->
+                                            BufferedInputStream(dataSocket.getInputStream(), 256 * 1024).use { input ->
+                                                val buf = ByteArray(256 * 1024)
+                                                var r = input.read(buf)
+                                                while (r > 0) {
+                                                    fos.write(buf, 0, r)
+                                                    receivedBytes += r
+                                                    r = input.read(buf)
+                                                }
+                                                fos.flush()
+                                            }
                                         }
                                     }
                                 }
@@ -671,7 +739,7 @@ object FtpServerEngine {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget
                                 val dir = resolved?.file
-                                if (dir != null && dir.mkdirs()) {
+                                if (dir != null && !isProtectedRootOrMount(config, dir) && dir.mkdirs()) {
                                     appendLog(clientAddr, "Created directory ${dir.name}")
                                     reply(257, "\"${resolved.virtualPath}\" created")
                                 } else {
@@ -686,7 +754,7 @@ object FtpServerEngine {
                                 val target = (runCatching {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget)?.file
-                                if (target != null && target.isFile && target.delete()) {
+                                if (target != null && !isProtectedRootOrMount(config, target) && target.isFile && target.delete()) {
                                     appendLog(clientAddr, "Deleted file ${target.name}")
                                     reply(250, "Delete operation successful")
                                 } else {
@@ -701,7 +769,7 @@ object FtpServerEngine {
                                 val target = (runCatching {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget)?.file
-                                if (target != null && target.isDirectory && target.delete()) {
+                                if (target != null && !isProtectedRootOrMount(config, target) && target.isDirectory && target.delete()) {
                                     appendLog(clientAddr, "Removed directory ${target.name}")
                                     reply(250, "Remove directory operation successful")
                                 } else {
@@ -716,7 +784,7 @@ object FtpServerEngine {
                                 val target = (runCatching {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget)?.file
-                                if (target != null && target.exists()) {
+                                if (target != null && !isProtectedRootOrMount(config, target) && target.exists()) {
                                     renameFromFile = target
                                     reply(350, "Ready for RNTO")
                                 } else {
@@ -726,10 +794,14 @@ object FtpServerEngine {
                             "RNTO" -> {
                                 val src = renameFromFile
                                 renameFromFile = null
+                                if (!config.allowWrite) {
+                                    reply(550, "Read-only mode")
+                                    continue
+                                }
                                 val dst = (runCatching {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget)?.file
-                                if (src != null && dst != null && src.renameTo(dst)) {
+                                if (src != null && dst != null && !isProtectedRootOrMount(config, src) && !isProtectedRootOrMount(config, dst) && src.renameTo(dst)) {
                                     appendLog(clientAddr, "Renamed ${src.name} -> ${dst.name}")
                                     reply(250, "Rename successful")
                                 } else {

@@ -259,10 +259,14 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
 
     private fun tryListViaRoot(dir: File, showHidden: Boolean): List<FileReference>? {
         return runCatching {
+            val rawPath = dir.absolutePath
+            if (!rawPath.startsWith("/") || rawPath.any { it.code < 0x20 || it.code == 0x7F }) {
+                return null
+            }
             val suBinary = listOf("/system/bin/su", "/system/xbin/su", "/sbin/su", "/debug_ramdisk/su")
                 .firstOrNull { File(it).exists() } ?: return null
-            val escapedPath = dir.absolutePath.replace("'", "'\\''")
-            val process = ProcessBuilder(suBinary, "-c", "ls -1Ap '$escapedPath'")
+            val escapedPath = rawPath.replace("'", "'\\''")
+            val process = ProcessBuilder(suBinary, "-c", "ls -1Ap -- '$escapedPath'")
                 .redirectErrorStream(true)
                 .start()
             var lines: List<String>? = null
@@ -274,7 +278,7 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             workerThread.start()
             workerThread.join(3000L)
             if (workerThread.isAlive) {
-                process.destroy()
+                runCatching { process.destroyForcibly() }
                 workerThread.interrupt()
                 return null
             }
@@ -285,7 +289,7 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
                 if (trimmed.isEmpty()) return@mapNotNull null
                 val isDir = trimmed.endsWith("/")
                 val name = trimmed.trimEnd('/')
-                if (name.isEmpty() || name == "." || name == "..") return@mapNotNull null
+                if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) return@mapNotNull null
                 if (!showHidden && name.startsWith(".")) return@mapNotNull null
                 val childFile = File(dir, name)
                 FileReference(

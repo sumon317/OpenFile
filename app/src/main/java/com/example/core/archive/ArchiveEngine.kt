@@ -59,6 +59,8 @@ object ArchiveEngine {
 
     private const val BUFFER_SIZE = 64 * 1024
     const val DEFAULT_MAX_EXTRACT_BYTES = 2L * 1024 * 1024 * 1024 // 2 GB safety ceiling per extraction
+    const val DEFAULT_MAX_SINGLE_ENTRY_CACHE_BYTES = 256L * 1024 * 1024 // 256 MB safety ceiling for preview cache
+    private const val MAX_THUMBNAIL_RAW_BYTES = 25L * 1024 * 1024 // 25 MB hard decompression cap for thumbnails
 
     /**
      * Validates that extracting [entryName] inside [destinationRoot] will never escape
@@ -220,12 +222,17 @@ object ArchiveEngine {
                 val targetName = archiveFile.name.removeSuffix(".gz").removeSuffix(".GZ")
                 val safeTarget = validateSafeTargetFile(destinationDir, targetName)
                 safeTarget.parentFile?.mkdirs()
-                FileInputStream(archiveFile).buffered().use { bis ->
-                    GzipCompressorInputStream(bis).use { gis ->
-                        BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
-                            copyLimited(gis, out, maxAllowedBytes)
+                try {
+                    FileInputStream(archiveFile).buffered().use { bis ->
+                        GzipCompressorInputStream(bis).use { gis ->
+                            BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
+                                copyLimited(gis, out, maxAllowedBytes)
+                            }
                         }
                     }
+                } catch (t: Throwable) {
+                    runCatching { safeTarget.delete() }
+                    throw t
                 }
                 onProgress(1, safeTarget.length(), targetName)
                 return@runCatching 1
@@ -234,12 +241,17 @@ object ArchiveEngine {
                 val targetName = archiveFile.name.removeSuffix(".xz").removeSuffix(".XZ")
                 val safeTarget = validateSafeTargetFile(destinationDir, targetName)
                 safeTarget.parentFile?.mkdirs()
-                FileInputStream(archiveFile).buffered().use { bis ->
-                    XZCompressorInputStream(bis).use { xis ->
-                        BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
-                            copyLimited(xis, out, maxAllowedBytes)
+                try {
+                    FileInputStream(archiveFile).buffered().use { bis ->
+                        XZCompressorInputStream(bis).use { xis ->
+                            BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
+                                copyLimited(xis, out, maxAllowedBytes)
+                            }
                         }
                     }
+                } catch (t: Throwable) {
+                    runCatching { safeTarget.delete() }
+                    throw t
                 }
                 onProgress(1, safeTarget.length(), targetName)
                 return@runCatching 1
@@ -254,23 +266,32 @@ object ArchiveEngine {
                 while (entry != null) {
                     coroutineContext.ensureActive()
                     val currentEntry = entry
+                    if (currentEntry is TarArchiveEntry && (currentEntry.isSymbolicLink || currentEntry.isLink)) {
+                        entry = ais.nextEntry
+                        continue
+                    }
                     if (selectedEntryPaths == null || currentEntry.name in selectedEntryPaths) {
                         val safeTarget = validateSafeTargetFile(destinationDir, currentEntry.name)
                         if (currentEntry.isDirectory) {
                             safeTarget.mkdirs()
                         } else {
                             safeTarget.parentFile?.mkdirs()
-                            BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
-                                var read = ais.read(buffer)
-                                while (read > 0) {
-                                    coroutineContext.ensureActive()
-                                    totalBytesWritten += read
-                                    if (totalBytesWritten > maxAllowedBytes) {
-                                        throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size (${maxAllowedBytes / (1024 * 1024)} MB).")
+                            try {
+                                BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
+                                    var read = ais.read(buffer)
+                                    while (read > 0) {
+                                        coroutineContext.ensureActive()
+                                        totalBytesWritten += read
+                                        if (totalBytesWritten > maxAllowedBytes) {
+                                            throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size (${maxAllowedBytes / (1024 * 1024)} MB).")
+                                        }
+                                        out.write(buffer, 0, read)
+                                        read = ais.read(buffer)
                                     }
-                                    out.write(buffer, 0, read)
-                                    read = ais.read(buffer)
                                 }
+                            } catch (t: Throwable) {
+                                runCatching { safeTarget.delete() }
+                                throw t
                             }
                             extractedCount++
                             onProgress(extractedCount, totalBytesWritten, currentEntry.name)
@@ -289,77 +310,102 @@ object ArchiveEngine {
     suspend fun extractSingleEntryToCache(
         archiveFile: File,
         entryPath: String,
-        cacheDir: File
+        cacheDir: File,
+        maxAllowedBytes: Long = DEFAULT_MAX_SINGLE_ENTRY_CACHE_BYTES
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val sanitizedName = entryPath.trimEnd('/').substringAfterLast('/')
+            if (isSuspiciousEntryName(entryPath)) {
+                throw SecurityException("Blocked unsafe archive entry path: '$entryPath'")
+            }
+            val rawBase = entryPath.replace('\\', '/').trimEnd('/').substringAfterLast('/')
+            val sanitizedName = rawBase
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trimStart('.')
+                .take(100)
+                .ifBlank { "entry" }
             val previewDir = File(cacheDir, "zip_entry_preview").apply { mkdirs() }
             val ext = if (sanitizedName.contains('.')) ".${sanitizedName.substringAfterLast('.')}" else ""
-            val baseName = sanitizedName.substringBeforeLast('.')
+            val baseName = sanitizedName.substringBeforeLast('.').ifBlank { "entry" }
             val targetFile = File(previewDir, "${baseName}_${UUID.randomUUID().toString().take(8)}$ext")
+            val rootPrefix = previewDir.canonicalFile.path.trimEnd(File.separatorChar) + File.separator
+            if (!targetFile.canonicalFile.path.startsWith(rootPrefix)) {
+                throw SecurityException("Blocked path escape during cache extraction")
+            }
 
             val lowerName = archiveFile.name.lowercase()
-            if (lowerName.endsWith(".7z")) {
-                SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
-                    var entry = sevenZ.nextEntry
+            try {
+                if (lowerName.endsWith(".7z")) {
+                    SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                        var entry = sevenZ.nextEntry
+                        while (entry != null) {
+                            coroutineContext.ensureActive()
+                            if (entry.name == entryPath && !entry.isDirectory) {
+                                targetFile.outputStream().use { out ->
+                                    val buf = ByteArray(BUFFER_SIZE)
+                                    var total = 0L
+                                    var read = sevenZ.read(buf)
+                                    while (read > 0) {
+                                        coroutineContext.ensureActive()
+                                        total += read
+                                        if (total > maxAllowedBytes) {
+                                            throw SecurityException("Preview extraction aborted: entry exceeded safe size limit.")
+                                        }
+                                        out.write(buf, 0, read)
+                                        read = sevenZ.read(buf)
+                                    }
+                                }
+                                return@runCatching targetFile
+                            }
+                            entry = sevenZ.nextEntry
+                        }
+                    }
+                    throw NoSuchElementException("Entry '$entryPath' not found in 7z archive")
+                }
+
+                if (lowerName.endsWith(".gz") && !lowerName.endsWith(".tar.gz") && !lowerName.endsWith(".tgz")) {
+                    FileInputStream(archiveFile).buffered().use { bis ->
+                        GzipCompressorInputStream(bis).use { gis ->
+                            targetFile.outputStream().use { out ->
+                                copyLimited(gis, out, maxAllowedBytes)
+                            }
+                        }
+                    }
+                    return@runCatching targetFile
+                }
+
+                if (lowerName.endsWith(".xz") && !lowerName.endsWith(".tar.xz") && !lowerName.endsWith(".txz")) {
+                    FileInputStream(archiveFile).buffered().use { bis ->
+                        XZCompressorInputStream(bis).use { xis ->
+                            targetFile.outputStream().use { out ->
+                                copyLimited(xis, out, maxAllowedBytes)
+                            }
+                        }
+                    }
+                    return@runCatching targetFile
+                }
+
+                openArchiveInputStream(archiveFile).use { ais ->
+                    var entry: ArchiveEntry? = ais.nextEntry
                     while (entry != null) {
+                        coroutineContext.ensureActive()
+                        if (entry is TarArchiveEntry && (entry.isSymbolicLink || entry.isLink)) {
+                            entry = ais.nextEntry
+                            continue
+                        }
                         if (entry.name == entryPath && !entry.isDirectory) {
                             targetFile.outputStream().use { out ->
-                                val buf = ByteArray(BUFFER_SIZE)
-                                var read = sevenZ.read(buf)
-                                while (read > 0) {
-                                    out.write(buf, 0, read)
-                                    read = sevenZ.read(buf)
-                                }
+                                copyLimited(ais, out, maxAllowedBytes)
                             }
                             return@runCatching targetFile
                         }
-                        entry = sevenZ.nextEntry
+                        entry = ais.nextEntry
                     }
                 }
-                throw NoSuchElementException("Entry '$entryPath' not found in 7z archive")
+                throw NoSuchElementException("Entry '$entryPath' not found in archive")
+            } catch (t: Throwable) {
+                runCatching { if (targetFile.exists()) targetFile.delete() }
+                throw t
             }
-
-            if (lowerName.endsWith(".gz") && !lowerName.endsWith(".tar.gz") && !lowerName.endsWith(".tgz")) {
-                FileInputStream(archiveFile).buffered().use { bis ->
-                    GzipCompressorInputStream(bis).use { gis ->
-                        targetFile.outputStream().use { out ->
-                            gis.copyTo(out, BUFFER_SIZE)
-                        }
-                    }
-                }
-                return@runCatching targetFile
-            }
-
-            if (lowerName.endsWith(".xz") && !lowerName.endsWith(".tar.xz") && !lowerName.endsWith(".txz")) {
-                FileInputStream(archiveFile).buffered().use { bis ->
-                    XZCompressorInputStream(bis).use { xis ->
-                        targetFile.outputStream().use { out ->
-                            xis.copyTo(out, BUFFER_SIZE)
-                        }
-                    }
-                }
-                return@runCatching targetFile
-            }
-
-            openArchiveInputStream(archiveFile).use { ais ->
-                var entry: ArchiveEntry? = ais.nextEntry
-                while (entry != null) {
-                    if (entry.name == entryPath && !entry.isDirectory) {
-                        targetFile.outputStream().use { out ->
-                            val buf = ByteArray(BUFFER_SIZE)
-                            var read = ais.read(buf)
-                            while (read > 0) {
-                                out.write(buf, 0, read)
-                                read = ais.read(buf)
-                            }
-                        }
-                        return@runCatching targetFile
-                    }
-                    entry = ais.nextEntry
-                }
-            }
-            throw NoSuchElementException("Entry '$entryPath' not found in archive")
         }
     }
 
@@ -375,6 +421,7 @@ object ArchiveEngine {
         maxDim: Int = 180
     ): File? {
         if (!archiveFile.exists() || !archiveFile.canRead()) return null
+        if (isSuspiciousEntryName(entryPath)) return null
         val ext = entryPath.substringAfterLast('.', "").lowercase()
         if (ext !in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")) return null
 
@@ -392,9 +439,9 @@ object ArchiveEngine {
                 lower.endsWith(".zip") || lower.endsWith(".apk") || lower.endsWith(".jar") -> {
                     java.util.zip.ZipFile(archiveFile).use { zf ->
                         val entry = zf.getEntry(entryPath) ?: return@runCatching null
-                        if (entry.size > 25L * 1024 * 1024) return@runCatching null
-                        zf.getInputStream(entry).use { it.readBytes() }
-                    }
+                        if (entry.size > MAX_THUMBNAIL_RAW_BYTES) return@runCatching null
+                        zf.getInputStream(entry).use { readLimitedBytes(it, MAX_THUMBNAIL_RAW_BYTES) }
+                    } ?: return@runCatching null
                 }
                 lower.endsWith(".7z") -> {
                     SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
@@ -402,15 +449,24 @@ object ArchiveEngine {
                         var matched: ByteArray? = null
                         while (entry != null) {
                             if (entry.name == entryPath && !entry.isDirectory) {
-                                if (entry.size <= 25L * 1024 * 1024) {
+                                if (entry.size <= MAX_THUMBNAIL_RAW_BYTES) {
                                     val buffer = java.io.ByteArrayOutputStream()
                                     val buf = ByteArray(BUFFER_SIZE)
+                                    var total = 0L
+                                    var exceeded = false
                                     var read = sevenZ.read(buf)
                                     while (read > 0) {
+                                        total += read
+                                        if (total > MAX_THUMBNAIL_RAW_BYTES) {
+                                            exceeded = true
+                                            break
+                                        }
                                         buffer.write(buf, 0, read)
                                         read = sevenZ.read(buf)
                                     }
-                                    matched = buffer.toByteArray()
+                                    if (!exceeded) {
+                                        matched = buffer.toByteArray()
+                                    }
                                 }
                                 break
                             }
@@ -425,15 +481,8 @@ object ArchiveEngine {
                         var matched: ByteArray? = null
                         while (entry != null) {
                             if (entry.name == entryPath && !entry.isDirectory) {
-                                if (entry.size <= 25L * 1024 * 1024) {
-                                    val buffer = java.io.ByteArrayOutputStream()
-                                    val buf = ByteArray(BUFFER_SIZE)
-                                    var read = ais.read(buf)
-                                    while (read > 0) {
-                                        buffer.write(buf, 0, read)
-                                        read = ais.read(buf)
-                                    }
-                                    matched = buffer.toByteArray()
+                                if (entry.size <= MAX_THUMBNAIL_RAW_BYTES) {
+                                    matched = readLimitedBytes(ais, MAX_THUMBNAIL_RAW_BYTES)
                                 }
                                 break
                             }
@@ -493,17 +542,22 @@ object ArchiveEngine {
                         safeTarget.mkdirs()
                     } else {
                         safeTarget.parentFile?.mkdirs()
-                        BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
-                            var read = sevenZ.read(buffer)
-                            while (read > 0) {
-                                coroutineContext.ensureActive()
-                                totalBytesWritten += read
-                                if (totalBytesWritten > maxAllowedBytes) {
-                                    throw SecurityException("7Z extraction aborted: Exceeded safe uncompressed limit.")
+                        try {
+                            BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
+                                var read = sevenZ.read(buffer)
+                                while (read > 0) {
+                                    coroutineContext.ensureActive()
+                                    totalBytesWritten += read
+                                    if (totalBytesWritten > maxAllowedBytes) {
+                                        throw SecurityException("7Z extraction aborted: Exceeded safe uncompressed limit.")
+                                    }
+                                    out.write(buffer, 0, read)
+                                    read = sevenZ.read(buffer)
                                 }
-                                out.write(buffer, 0, read)
-                                read = sevenZ.read(buffer)
                             }
+                        } catch (t: Throwable) {
+                            runCatching { safeTarget.delete() }
+                            throw t
                         }
                         extractedCount++
                         onProgress(extractedCount, totalBytesWritten, entryName)
@@ -686,5 +740,21 @@ object ArchiveEngine {
             output.write(buf, 0, read)
             read = input.read(buf)
         }
+    }
+
+    private fun readLimitedBytes(input: java.io.InputStream, maxBytes: Long): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(BUFFER_SIZE)
+        var total = 0L
+        var read = input.read(buf)
+        while (read > 0) {
+            total += read
+            if (total > maxBytes) {
+                return null
+            }
+            out.write(buf, 0, read)
+            read = input.read(buf)
+        }
+        return out.toByteArray()
     }
 }

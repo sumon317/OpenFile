@@ -107,7 +107,9 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.example.core.apps.AppManagerEngine
 import com.example.core.document.CellHorizontalAlignment
+import com.example.core.document.DocumentFormatDetector
 import com.example.core.document.DocxBlock
 import com.example.core.document.DocxDocumentModel
 import com.example.core.document.DocxParser
@@ -340,9 +342,13 @@ fun DocxViewer(
                         Button(
                             onClick = {
                                 try {
-                                    val uri = Uri.parse(file.uriOrPath)
+                                    val resolvedUri = localFileRef?.let {
+                                        AppManagerEngine.resolveShareableUri(context, it)
+                                    } ?: file.uriOrPath.takeIf { it.startsWith("content://", ignoreCase = true) }?.let {
+                                        Uri.parse(it)
+                                    } ?: return@Button
                                     val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(uri, "application/msword")
+                                        setDataAndType(resolvedUri, file.mimeType.ifBlank { "application/msword" })
                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                     }
                                     context.startActivity(Intent.createChooser(intent, "Open with..."))
@@ -502,10 +508,16 @@ fun DocxViewer(
                     IconButton(
                         onClick = {
                             try {
-                                val uri = Uri.parse(file.uriOrPath)
+                                val resolvedUri = localFileRef?.let {
+                                    AppManagerEngine.resolveShareableUri(context, it)
+                                } ?: file.uriOrPath.takeIf { it.startsWith("content://", ignoreCase = true) }?.let {
+                                    Uri.parse(it)
+                                } ?: return@IconButton
                                 val intent = Intent(Intent.ACTION_SEND).apply {
-                                    putExtra(Intent.EXTRA_STREAM, uri)
-                                    type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    putExtra(Intent.EXTRA_STREAM, resolvedUri)
+                                    type = file.mimeType.ifBlank {
+                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    }
                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 }
                                 context.startActivity(Intent.createChooser(intent, "Share Document"))
@@ -920,7 +932,9 @@ private fun DocxParagraphView(
                                 linkInteractionListener = { link ->
                                     try {
                                         val targetUrl = (link as? LinkAnnotation.Url)?.url ?: run.linkUrl
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                        if (DocumentFormatDetector.isSafeExternalLinkUrl(targetUrl)) {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl.trim())))
+                                        }
                                     } catch (_: Exception) {}
                                 }
                             ),

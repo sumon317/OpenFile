@@ -84,6 +84,17 @@ object RemoteNetworkClients {
     const val REMOTE_PROFILE_ID_KEY = "remoteProfileId"
 
     /**
+     * Rejects remote entry names containing path separators, null bytes, or dot-traversal tokens
+     * so a malicious FTP/SFTP/SMB server cannot trick the app into writing outside its target folder.
+     */
+    fun isSafeRemoteEntryName(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        if (name == "." || name == "..") return false
+        if (name.contains('/') || name.contains('\\') || name.contains('\u0000')) return false
+        return true
+    }
+
+    /**
      * Lists a remote directory on an FTP, FTPS, SFTP, or SMB2/3 server using [profile] and [decryptedSecret].
      */
     suspend fun listRemoteDirectory(
@@ -109,11 +120,16 @@ object RemoteNetworkClients {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             localDestinationFile.parentFile?.mkdirs()
-            when (profile.protocol.uppercase()) {
-                "FTP", "FTPS" -> downloadFtpFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
-                "SFTP" -> downloadSftpFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
-                "SMB" -> downloadSmbFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
-                else -> throw IllegalArgumentException("Unsupported protocol: ${profile.protocol}")
+            try {
+                when (profile.protocol.uppercase()) {
+                    "FTP", "FTPS" -> downloadFtpFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
+                    "SFTP" -> downloadSftpFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
+                    "SMB" -> downloadSmbFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
+                    else -> throw IllegalArgumentException("Unsupported protocol: ${profile.protocol}")
+                }
+            } catch (e: Exception) {
+                runCatching { if (localDestinationFile.exists()) localDestinationFile.delete() }
+                throw e
             }
             localDestinationFile
         }
@@ -236,6 +252,9 @@ object RemoteNetworkClients {
         newName: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!isSafeRemoteEntryName(newName)) {
+                throw IllegalArgumentException("Invalid target filename: '$newName'")
+            }
             val parent = remoteItem.parentUriOrPath ?: "/"
             val newPath = if (parent.endsWith("/")) "$parent$newName" else "$parent/$newName"
             when (profile.protocol.uppercase()) {
@@ -410,7 +429,7 @@ object RemoteNetworkClients {
             throw IllegalStateException("FTP cannot list '$normalized': ${client.replyString.trim()}")
         }
         val provider = if (profile.protocol.equals("FTPS", true)) ProviderType.FTPS else ProviderType.FTP
-        files.filter { it.name != "." && it.name != ".." }.map { ftpFile ->
+        files.filter { isSafeRemoteEntryName(it.name) }.map { ftpFile ->
             val fullPath = if (normalized.endsWith("/")) "$normalized${ftpFile.name}" else "$normalized/${ftpFile.name}"
             FileReference(
                 providerType = provider,
@@ -516,9 +535,14 @@ object RemoteNetworkClients {
         }
         session.setConfig(config)
         session.connect(12_000)
-        val channel = session.openChannel("sftp") as ChannelSftp
-        channel.connect(12_000)
-        return session to channel
+        try {
+            val channel = session.openChannel("sftp") as ChannelSftp
+            channel.connect(12_000)
+            return session to channel
+        } catch (e: Exception) {
+            runCatching { session.disconnect() }
+            throw e
+        }
     }
 
     private fun <T> withSftpChannel(
@@ -611,7 +635,7 @@ object RemoteNetworkClients {
         val normalized = remotePath.ifBlank { runCatching { channel.home }.getOrNull() ?: "/" }
         @Suppress("UNCHECKED_CAST")
         val rawVector = channel.ls(normalized) as Vector<ChannelSftp.LsEntry>
-        rawVector.filter { it.filename != "." && it.filename != ".." }.map { entry ->
+        rawVector.filter { isSafeRemoteEntryName(it.filename) }.map { entry ->
             val attrs = entry.attrs
             val fullPath = if (normalized.endsWith("/")) "$normalized${entry.filename}" else "$normalized/${entry.filename}"
             // Symlinked folders report isDir=false; resolve the target so they stay browsable.
@@ -685,8 +709,10 @@ object RemoteNetworkClients {
             .withSoTimeout(30, TimeUnit.SECONDS)
             .build()
         val client = SMBClient(smbConfig)
+        var connection: com.hierynomus.smbj.connection.Connection? = null
+        var session: com.hierynomus.smbj.session.Session? = null
         try {
-            val connection = client.connect(profile.host, profile.port)
+            connection = client.connect(profile.host, profile.port)
             val authContext = if (profile.isAnonymous) {
                 AuthenticationContext.anonymous()
             } else {
@@ -694,11 +720,13 @@ object RemoteNetworkClients {
                 val user = profile.username.substringAfter('\\')
                 AuthenticationContext(user, decryptedSecret.toCharArray(), domain.ifBlank { null })
             }
-            val session = connection.authenticate(authContext)
+            session = connection.authenticate(authContext)
             val share = session.connectShare(shareName) as? DiskShare
                 ?: throw IllegalStateException("SMB share '$shareName' is not a DiskShare.")
             return SmbResourceHolder(client, connection, session, share)
         } catch (e: Exception) {
+            runCatching { session?.close() }
+            runCatching { connection?.close() }
             runCatching { client.close() }
             throw e
         }
@@ -802,7 +830,7 @@ object RemoteNetworkClients {
     ): List<FileReference> = withSmbDiskShare(profile, decryptedSecret) { share ->
         val smbDir = remotePath.trim('/').replace('/', '\\')
         val entries = share.list(smbDir)
-        entries.filter { it.fileName != "." && it.fileName != ".." }.map { info ->
+        entries.filter { isSafeRemoteEntryName(it.fileName) }.map { info ->
             val isDir = (info.fileAttributes and 0x10L) != 0L // FILE_ATTRIBUTE_DIRECTORY
             val childPath = if (remotePath.isBlank() || remotePath == "/") {
                 "/${info.fileName}"

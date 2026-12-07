@@ -280,21 +280,19 @@ class TransferQueueEngine(
                             stickyResolution ?: conflictMutex.withLock {
                                 stickyResolution ?: run {
                                     val deferred = CompletableDeferred<Pair<ConflictResolution, Boolean>>()
-                                    _conflictPrompt.value = ConflictPromptRequest(
+                                    val prompt = ConflictPromptRequest(
                                         sourceFile = sourceItem,
                                         destinationDirectory = destinationDir,
                                         conflictingName = targetName,
                                         responseDeferred = deferred
                                     )
+                                    _conflictPrompt.value = prompt
                                     try {
                                         val (choice, applyToAll) = deferred.await()
                                         if (applyToAll) stickyResolution = choice
                                         choice
                                     } finally {
-                                        _conflictPrompt.compareAndSet(
-                                            _conflictPrompt.value,
-                                            null
-                                        )
+                                        _conflictPrompt.compareAndSet(prompt, null)
                                     }
                                 }
                             }
@@ -421,7 +419,6 @@ class TransferQueueEngine(
                 )
                 onComplete(Result.failure(e))
             } finally {
-                _conflictPrompt.value = null
                 activeJobs.remove(jobId)
                 pausedJobIds.remove(jobId)
             }
@@ -478,14 +475,29 @@ class TransferQueueEngine(
                 bytes += item.sizeBytes.coerceAtLeast(0L)
                 files++
             } else if (item.providerType == ProviderType.LOCAL) {
-                // Local directory: fast recursive walk
+                // Local directory: symlink-safe recursive walk
                 val dir = File(item.uriOrPath)
                 var dirFileCount = 0
-                dir.walkTopDown().forEach { f ->
-                    if (f.isFile) {
-                        bytes += f.length()
-                        files++
-                        dirFileCount++
+                val visited = HashSet<String>()
+                val stack = ArrayDeque<File>()
+                val rootCanon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+                visited.add(rootCanon)
+                stack.add(dir)
+                while (stack.isNotEmpty()) {
+                    coroutineContext.ensureActive()
+                    val current = stack.removeLast()
+                    val children = current.listFiles() ?: continue
+                    for (child in children) {
+                        if (child.isDirectory) {
+                            val canon = runCatching { child.canonicalPath }.getOrNull()
+                            if (canon != null && visited.add(canon)) {
+                                stack.add(child)
+                            }
+                        } else if (child.isFile) {
+                            bytes += child.length()
+                            files++
+                            dirFileCount++
+                        }
                     }
                 }
                 if (dirFileCount == 0) {
@@ -720,11 +732,17 @@ class TransferQueueEngine(
             for (item in items) {
                 coroutineContext.ensureActive()
                 val isSecondaryStorage = item.providerType == ProviderType.LOCAL && localProvider.isSecondaryStoragePath(item.uriOrPath)
-                // Items on secondary storage (SD card, USB OTG) or remote storage bypass Trash and delete directly (instant, no copying)
-                val canTrash = moveToTrash && !isSecondaryStorage && (item.providerType == ProviderType.LOCAL || item.providerType == ProviderType.SAF)
+                // Items on secondary storage (SD card, USB OTG), SAF directories, or remote storage bypass Trash and delete directly
+                val canTrash = moveToTrash && !isSecondaryStorage &&
+                    (item.providerType == ProviderType.LOCAL || (item.providerType == ProviderType.SAF && !item.isDirectory))
                 if (canTrash) {
                     val trashDir = getTrashDirectoryForPath(item.uriOrPath)
-                    val trashFile = File(trashDir, "${UUID.randomUUID()}_${item.displayName}")
+                    val safeTrashLeaf = item.displayName
+                        .replace('\\', '/')
+                        .substringAfterLast('/')
+                        .replace(Regex("[\\u0000/\\\\]"), "_")
+                        .let { if (it.isBlank() || it == "." || it == "..") "trashed_item" else it }
+                    val trashFile = File(trashDir, "${UUID.randomUUID()}_$safeTrashLeaf")
                     val originalParent = item.parentUriOrPath ?: localProvider.getPrimaryRootDirectory().absolutePath
 
                     val movedOk = if (item.providerType == ProviderType.LOCAL) {
@@ -746,7 +764,7 @@ class TransferQueueEngine(
                         safProvider.openInputStream(item).getOrThrow().buffered(256 * 1024).use { input ->
                             trashFile.outputStream().buffered(256 * 1024).use { out -> input.copyTo(out, bufferSize = 256 * 1024) }
                         }
-                        if (trashFile.length() == item.sizeBytes) {
+                        if (item.sizeBytes <= 0L || trashFile.length() == item.sizeBytes) {
                             safProvider.delete(item).getOrDefault(false)
                         } else {
                             trashFile.delete()
@@ -816,12 +834,17 @@ class TransferQueueEngine(
                 val targetParentDir = File(entity.originalParentUriOrPath).let {
                     if (it.exists() && it.canWrite()) it else localProvider.getPrimaryRootDirectory()
                 }
-                var restoreTarget = File(targetParentDir, entity.displayName)
+                val safeRestoreName = entity.displayName
+                    .replace('\\', '/')
+                    .substringAfterLast('/')
+                    .replace(Regex("[\\u0000/\\\\]"), "_")
+                    .let { if (it.isBlank() || it == "." || it == "..") "restored_item" else it }
+                var restoreTarget = File(targetParentDir, safeRestoreName)
                 if (restoreTarget.exists()) {
                     val newName = generateAutoRenamedName(
                         provider = localProvider,
                         parent = localProvider.toFileReference(targetParentDir),
-                        originalName = entity.displayName,
+                        originalName = safeRestoreName,
                         isDirectory = entity.isDirectory
                     )
                     restoreTarget = File(targetParentDir, newName)

@@ -53,6 +53,18 @@ class RemoteFileSystemProvider(
     private fun newTempDir(): File =
         File(context.cacheDir, "remote_xfer/${UUID.randomUUID()}").apply { mkdirs() }
 
+    private fun safeTempFile(tempDir: File, rawName: String): File {
+        if (!RemoteNetworkClients.isSafeRemoteEntryName(rawName)) {
+            throw SecurityException("Unsafe remote filename rejected: '$rawName'")
+        }
+        val candidate = File(tempDir, rawName)
+        val rootPrefix = tempDir.canonicalFile.path.trimEnd(File.separatorChar) + File.separator
+        if (!candidate.canonicalFile.path.startsWith(rootPrefix)) {
+            throw SecurityException("Temp file path escaped staging directory")
+        }
+        return candidate
+    }
+
     private fun childRef(parent: FileReference, name: String, isDirectory: Boolean, size: Long = 0L) = FileReference(
         providerType = providerType,
         uriOrPath = join(parent.uriOrPath, name),
@@ -84,9 +96,11 @@ class RemoteFileSystemProvider(
         withContext(Dispatchers.IO) {
             val tempDir = newTempDir()
             try {
-                val temp = File(tempDir, name).apply { writeText(content) }
+                val temp = safeTempFile(tempDir, name).apply { writeText(content) }
                 RemoteNetworkClients.uploadLocalFile(profile, secret, temp, parent.uriOrPath)
                     .map { childRef(parent, name, isDirectory = false, size = temp.length()) }
+            } catch (e: SecurityException) {
+                Result.failure(e)
             } finally {
                 tempDir.deleteRecursively()
             }
@@ -122,7 +136,7 @@ class RemoteFileSystemProvider(
             // Graceful fallback to temp-file download if streaming is unsupported by remote host
             val tempDir = newTempDir()
             try {
-                val temp = File(tempDir, target.displayName)
+                val temp = safeTempFile(tempDir, target.displayName)
                 RemoteNetworkClients.downloadRemoteFile(profile, secret, target, temp).getOrThrow()
                 object : FileInputStream(temp) {
                     override fun close() {
@@ -154,7 +168,7 @@ class RemoteFileSystemProvider(
             // Graceful fallback to temp-file upload if streaming is unsupported
             val tempDir = newTempDir()
             try {
-                val temp = File(tempDir, fileName)
+                val temp = safeTempFile(tempDir, fileName)
                 val stream = object : FileOutputStream(temp) {
                     private var closed = false
                     override fun close() {

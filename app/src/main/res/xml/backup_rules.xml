@@ -6,8 +6,11 @@
    See https://developer.android.com/about/versions/12/backup-restore
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <exclude domain="file" path="openfile_credential_vault.properties" />
+    <exclude domain="file" path="openfile_credential_vault.properties.tmp" />
+    <exclude domain="file" path=".openfile_vault_fallback.key" />
+    <exclude domain="file" path="openfile_trash" />
+    <exclude domain="database" path="openfile_metadata.db" />
+    <exclude domain="database" path="openfile_metadata.db-wal" />
+    <exclude domain="database" path="openfile_metadata.db-shm" />
 </full-backup-content>

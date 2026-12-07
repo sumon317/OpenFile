@@ -1602,15 +1602,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             val localBacking = item.metadata["localBackingPath"]?.let { File(it) }
                 ?: if (item.providerType == ProviderType.LOCAL) File(item.uriOrPath) else null
             val uri = if (localBacking != null) {
-                try {
-                    FileProvider.getUriForFile(
-                        context,
-                        "${context.packageName}.fileprovider",
-                        localBacking
-                    )
-                } catch (_: Exception) {
-                    Uri.fromFile(localBacking)
-                }
+                AppManagerEngine.resolveShareableUri(context, localBacking)
             } else {
                 Uri.parse(item.uriOrPath)
             }
@@ -2919,10 +2911,20 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             val downloadsDir = File(localProvider.getPrimaryRootDirectory(), "Download").apply {
                 if (!exists()) mkdirs()
             }
-            val destFile = File(downloadsDir, item.displayName)
+            val safeFileName = item.displayName.trim()
+            if (!RemoteNetworkClients.isSafeRemoteEntryName(safeFileName)) {
+                showStatus("Download blocked: unsafe remote file name")
+                return@launch
+            }
+            val destFile = File(downloadsDir, safeFileName)
+            val canonicalDownloads = downloadsDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            if (!destFile.canonicalPath.startsWith(canonicalDownloads)) {
+                showStatus("Download blocked: invalid destination path")
+                return@launch
+            }
             if (profile != null) {
                 val secret = credentialVault.retrieveSecret(profile.secretAlias).orEmpty()
-                showStatus("Downloading ${item.displayName}...")
+                showStatus("Downloading $safeFileName...")
                 RemoteNetworkClients.downloadRemoteFile(profile, secret, item, destFile)
                     .onSuccess { showStatus("Downloaded to Download/${it.name}") }
                     .onFailure { showStatus("Download failed: ${it.message}") }

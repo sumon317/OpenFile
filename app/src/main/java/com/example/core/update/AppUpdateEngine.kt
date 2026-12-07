@@ -130,16 +130,23 @@ class AppUpdateEngine(private val context: Context) {
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val updatesDir = File(
-                context.getExternalFilesDir("updates") ?: File(context.cacheDir, "updates"),
-                release.tagName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-            ).apply { mkdirs() }
-
-            val safeApkName = release.apkAssetName
-                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            if (!isTrustedReleaseDownloadUrl(release.apkDownloadUrl)) {
+                throw SecurityException("Blocked untrusted update download URL: ${release.apkDownloadUrl}")
+            }
+            val updatesRoot = (context.getExternalFilesDir("updates") ?: File(context.cacheDir, "updates")).apply {
+                mkdirs()
+            }
+            val safeTagDirName = sanitizeUpdatePathSegment(release.tagName, fallback = "release")
+            val updatesDir = File(updatesRoot, safeTagDirName).apply { mkdirs() }
+            val safeApkName = sanitizeUpdatePathSegment(release.apkAssetName, fallback = "update.apk")
                 .let { if (it.endsWith(".apk", ignoreCase = true)) it else "$it.apk" }
 
             val targetApkFile = File(updatesDir, safeApkName)
+            val rootPrefix = updatesRoot.canonicalFile.path.trimEnd(File.separatorChar) + File.separator
+            if (!targetApkFile.canonicalFile.path.startsWith(rootPrefix)) {
+                throw SecurityException("Blocked update file path escape")
+            }
+
             if (targetApkFile.exists() && release.apkSizeBytes > 0L && targetApkFile.length() == release.apkSizeBytes) {
                 onProgress(release.apkSizeBytes, release.apkSizeBytes)
                 return@runCatching targetApkFile
@@ -155,38 +162,59 @@ class AppUpdateEngine(private val context: Context) {
                 .get()
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw IllegalStateException("Failed to download APK (HTTP ${response.code})")
-                }
-                val body = response.body ?: throw IllegalStateException("Empty APK response body")
-                val expectedTotal = body.contentLength().takeIf { it > 0L } ?: release.apkSizeBytes
+            var serverContentLength = -1L
+            try {
+                httpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        throw IllegalStateException("Failed to download APK (HTTP ${response.code})")
+                    }
+                    val finalUrl = response.request.url.toString()
+                    if (!isTrustedReleaseDownloadUrl(finalUrl)) {
+                        throw SecurityException("Blocked redirect to untrusted update host: $finalUrl")
+                    }
+                    val body = response.body ?: throw IllegalStateException("Empty APK response body")
+                    serverContentLength = body.contentLength()
+                    val expectedTotal = serverContentLength.takeIf { it > 0L } ?: release.apkSizeBytes
 
-                body.byteStream().use { input ->
-                    FileOutputStream(partFile).use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var downloaded = 0L
-                        var lastReportedMs = 0L
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val read = input.read(buffer)
-                            if (read <= 0) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val now = System.currentTimeMillis()
-                            if (now - lastReportedMs >= 80L || downloaded == expectedTotal) {
-                                lastReportedMs = now
-                                onProgress(downloaded, expectedTotal)
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var downloaded = 0L
+                            var lastReportedMs = 0L
+                            while (true) {
+                                coroutineContext.ensureActive()
+                                val read = input.read(buffer)
+                                if (read <= 0) break
+                                output.write(buffer, 0, read)
+                                downloaded += read
+                                val now = System.currentTimeMillis()
+                                if (now - lastReportedMs >= 80L || downloaded == expectedTotal) {
+                                    lastReportedMs = now
+                                    onProgress(downloaded, expectedTotal)
+                                }
                             }
+                            output.fd.sync()
                         }
-                        output.fd.sync()
                     }
                 }
+            } catch (t: Throwable) {
+                runCatching { if (partFile.exists()) partFile.delete() }
+                throw t
             }
 
-            if (partFile.length() <= 0L) {
+            val actualLen = partFile.length()
+            if (actualLen <= 0L) {
                 partFile.delete()
                 throw IllegalStateException("Downloaded APK file is empty.")
+            }
+            val expectedBytes = when {
+                release.apkSizeBytes > 0L -> release.apkSizeBytes
+                serverContentLength > 0L -> serverContentLength
+                else -> -1L
+            }
+            if (expectedBytes > 0L && actualLen != expectedBytes) {
+                partFile.delete()
+                throw IllegalStateException("Downloaded APK is incomplete (expected $expectedBytes bytes, got $actualLen bytes).")
             }
             if (targetApkFile.exists()) targetApkFile.delete()
             if (!partFile.renameTo(targetApkFile)) {
@@ -249,6 +277,32 @@ class AppUpdateEngine(private val context: Context) {
         const val RELEASES_PAGE_URL = "https://github.com/sumon317/OpenFile/releases"
         const val LATEST_RELEASE_API_URL = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
         const val ALL_RELEASES_API_URL = "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases?per_page=10"
+
+        private val TRUSTED_RELEASE_DOWNLOAD_HOSTS = setOf(
+            "github.com",
+            "api.github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com"
+        )
+
+        fun isTrustedReleaseDownloadUrl(rawUrl: String): Boolean {
+            if (rawUrl.isBlank()) return false
+            val parsed = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+            if (!parsed.userInfo.isNullOrBlank()) return false
+            val host = parsed.host?.lowercase() ?: return false
+            return host in TRUSTED_RELEASE_DOWNLOAD_HOSTS
+        }
+
+        fun sanitizeUpdatePathSegment(raw: String, fallback: String): String {
+            val cleaned = raw
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .replace(Regex("\\.{2,}"), "_")
+                .trimStart('.', '_')
+                .take(100)
+            return if (cleaned.isBlank() || cleaned.none { it.isLetterOrDigit() }) fallback else cleaned
+        }
 
         fun normalizeVersionString(rawTag: String): String {
             return rawTag.trim()
@@ -343,7 +397,7 @@ class AppUpdateEngine(private val context: Context) {
                     continue
                 }
 
-                if (name.endsWith(".apk", ignoreCase = true) && downloadUrl.isNotBlank()) {
+                if (name.endsWith(".apk", ignoreCase = true) && isTrustedReleaseDownloadUrl(downloadUrl)) {
                     val isPreferredReleaseApk = name.contains("release", ignoreCase = true) ||
                         chosenUrl.isEmpty()
                     if (isPreferredReleaseApk) {
@@ -360,7 +414,8 @@ class AppUpdateEngine(private val context: Context) {
             val title = (obj["name"] as? String).orEmpty().ifBlank { "OpenFile $tagName" }
             val body = (obj["body"] as? String).orEmpty().ifBlank { "New release $tagName available on GitHub." }
             val publishedAt = (obj["published_at"] as? String).orEmpty()
-            val htmlUrl = (obj["html_url"] as? String).orEmpty().ifBlank { RELEASES_PAGE_URL }
+            val rawHtmlUrl = (obj["html_url"] as? String).orEmpty()
+            val htmlUrl = if (isTrustedReleaseDownloadUrl(rawHtmlUrl)) rawHtmlUrl else RELEASES_PAGE_URL
             val isPrerelease = obj["prerelease"] as? Boolean ?: false
 
             return GitHubReleaseInfo(
