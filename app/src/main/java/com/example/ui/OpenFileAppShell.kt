@@ -169,19 +169,6 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         viewModel.closePreviewDialog()
     }
 
-    // Sync preview dialog if background service changes track while preview is open
-    LaunchedEffect(mediaCurrentFile) {
-        val currentMedia = mediaCurrentFile
-        val preview = previewState
-        if (currentMedia != null && preview != null && preview.siblingMedia.isNotEmpty()) {
-            val isAudio = preview.currentFile.extension.lowercase() in com.example.core.model.FileCategory.AUDIO.extensions ||
-                preview.currentFile.mimeType.startsWith("audio/")
-            if (isAudio && preview.currentFile.uriOrPath != currentMedia.uriOrPath) {
-                viewModel.previewMediaAt(currentMedia)
-            }
-        }
-    }
-
     // Hardware Back navigation handling for browser stack & sub-destinations (only when no preview is open)
     BackHandler(
         enabled = previewState == null && (
@@ -523,8 +510,14 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             apkInfo = propertiesApkInfo,
             onDismiss = { viewModel.closePropertiesSheet() },
             onInstallApk = { apkFile ->
-                viewModel.appManager.installApkWithSystemInstaller(apkFile)
-                    .onFailure { viewModel.showStatus("Install failed: ${it.message}") }
+                val propRef = propertiesFile
+                if (apkFile.exists() && apkFile.isFile) {
+                    viewModel.installApkFile(apkFile, fallbackItem = propRef)
+                } else if (propRef != null) {
+                    viewModel.installApkItem(propRef)
+                } else {
+                    viewModel.showStatus("Install failed: APK file not found")
+                }
             },
             onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) }
         )
@@ -540,9 +533,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 val archiveExts = FileCategory.ARCHIVES.extensions + setOf("zip", "jar", "7z", "tar", "gz", "xz", "tgz", "txz")
                 if (item.extension.lowercase() in archiveExts) {
                     viewModel.inspectArchive(item)
-                } else if (item.extension.lowercase() == "apk" && item.providerType == ProviderType.LOCAL) {
-                    viewModel.appManager.installApkWithSystemInstaller(File(item.uriOrPath))
-                        .onFailure { viewModel.openPropertiesSheet(item) }
+                } else if (viewModel.isApkFile(item)) {
+                    viewModel.installApkItem(item, openPropertiesOnFailure = true)
                 } else {
                     viewModel.openBuiltInPreview(item)
                 }

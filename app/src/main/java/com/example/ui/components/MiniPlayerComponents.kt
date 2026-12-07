@@ -75,20 +75,16 @@ fun MiniPlayer(
     val currentPosition by controller.currentPositionState.collectAsStateWithLifecycle()
     val duration by controller.durationState.collectAsStateWithLifecycle()
     val currentFile by controller.currentFileState.collectAsStateWithLifecycle()
+    val playbackError by controller.playbackErrorState.collectAsStateWithLifecycle()
 
     var artworkBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var artistName by remember { mutableStateOf<String?>("Unknown Artist") }
-    var showMiniPlayer by remember { mutableStateOf(false) }
+    val showMiniPlayer = currentFile != null
 
     val progress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
-    // Show mini player when there's an active track
-    LaunchedEffect(currentFile, isPlaying, currentPosition) {
-        showMiniPlayer = currentFile != null && (isPlaying || currentPosition > 0L)
-    }
-
     // Load artwork and artist metadata asynchronously
-    LaunchedEffect(currentFile) {
+    LaunchedEffect(currentFile?.uriOrPath) {
         val file = currentFile
         if (file != null) {
             val (bitmap, artist) = withContext(Dispatchers.IO) {
@@ -188,9 +184,9 @@ fun MiniPlayer(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = artistName ?: "Unknown Artist",
+                            text = playbackError ?: artistName ?: "Unknown Artist",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (playbackError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -267,10 +263,12 @@ private fun extractArtworkAndArtist(context: Context, file: FileReference): Pair
     var retriever: MediaMetadataRetriever? = null
     return try {
         retriever = MediaMetadataRetriever()
-        val rawPath = file.metadata["localBackingPath"] ?: file.uriOrPath
-        val cleanPath = rawPath.removePrefix("file://")
+        val rawPath = file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: file.uriOrPath
+        val cleanPath = if (rawPath.startsWith("file://", ignoreCase = true)) {
+            Uri.parse(rawPath).path ?: rawPath.removePrefix("file://")
+        } else rawPath
         val localBacking = File(cleanPath)
-        if (localBacking.exists()) {
+        if (localBacking.exists() && localBacking.isFile) {
             retriever.setDataSource(localBacking.absolutePath)
         } else {
             retriever.setDataSource(context, Uri.parse(file.uriOrPath))

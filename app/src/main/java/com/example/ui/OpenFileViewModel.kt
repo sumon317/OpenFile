@@ -8,6 +8,7 @@ import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.apps.ApkInstallSessionReceiver
 import com.example.core.apps.AppManagerEngine
 import com.example.core.archive.ArchiveCreationFormat
 import com.example.core.archive.ArchiveEngine
@@ -378,6 +379,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     private val _propertiesApkInfo = MutableStateFlow<ApkArchiveInfo?>(null)
     val propertiesApkInfo: StateFlow<ApkArchiveInfo?> = _propertiesApkInfo.asStateFlow()
 
+    @Volatile
+    private var pendingBrowserApkInstall: FileReference? = null
+
     // Storage Analyzer state
     private val _analysisReport = MutableStateFlow<StorageAnalysisReport?>(null)
     /** The storage root (internal, SD card, USB OTG...) the analyzer is currently targeting. */
@@ -441,6 +445,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             kotlinx.coroutines.delay(1200L)
             runCatching {
                 refreshCategoryCountsAndPrewarm()
+            }
+        }
+        // Observe PackageInstaller session broadcasts so cancellation/failure surfaces to user
+        viewModelScope.launch {
+            ApkInstallSessionReceiver.statusMessages.collect { msg ->
+                showStatus(msg)
             }
         }
         // Clean up any old downloaded update APKs from previous updates so app cache & storage stays minimal
@@ -750,7 +760,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 openCategoryOrSpecialFolder(
                     state.activeCategoryFilter,
                     state.currentSortField,
-                    state.currentSortOrder
+                    state.currentSortOrder,
+                    preserveCategoryFolder = state.activeCategoryFolder
                 )
             }
             state.currentDirectory != null -> {
@@ -1017,7 +1028,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun openCategoryOrSpecialFolder(
         category: FileCategory,
         overrideSortField: SortField? = null,
-        overrideSortOrder: SortOrder? = null
+        overrideSortOrder: SortOrder? = null,
+        preserveCategoryFolder: FileReference? = null
     ) {
         if (category == FileCategory.DOWNLOADS) {
             _currentDestination.value = OpenFileDestination.DOWNLOADS
@@ -1046,8 +1058,16 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             ?.let { list ->
                 if (currentSettings.showHiddenFiles) list else list.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
             }
+        val initialFolder = if (mode == CategoryFolderViewMode.BY_FOLDER) preserveCategoryFolder else null
         val initialItems = if (cached != null) {
-            if (mode == CategoryFolderViewMode.BY_FOLDER) {
+            if (initialFolder != null) {
+                val folderFiles = cached.filter { itemBelongsToFolder(it, initialFolder) }
+                if (folderFiles.isNotEmpty()) {
+                    runCatching { FileSortAndFilterEngine.sortFiles(folderFiles, sortField, sortOrder) }.getOrDefault(folderFiles)
+                } else {
+                    groupCategoryItemsByFolder(cached, category, sortField, sortOrder)
+                }
+            } else if (mode == CategoryFolderViewMode.BY_FOLDER) {
                 groupCategoryItemsByFolder(cached, category, sortField, sortOrder)
             } else {
                 runCatching { FileSortAndFilterEngine.sortFiles(cached, sortField, sortOrder) }.getOrDefault(cached)
@@ -1064,7 +1084,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             searchQuery = "",
             activeCategoryFilter = category,
             categoryFolderViewMode = mode,
-            activeCategoryFolder = null,
+            activeCategoryFolder = initialFolder,
             inspectArchiveFile = null,
             activeRemoteProfile = null,
             errorMessage = null,
@@ -1077,8 +1097,6 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 val indexedItems = withContext(Dispatchers.IO) {
                     runCatching { mediaStoreProvider.queryByCategory(category, thresholdBytes) }.getOrDefault(emptyList())
                 }
-                categoryCache[category] = indexedItems
-                categoryCacheAt[category] = System.currentTimeMillis()
                 val combinedItems = if (category == FileCategory.RECENT_FILES) {
                     withContext(Dispatchers.IO) {
                         runCatching {
@@ -1092,8 +1110,21 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     indexedItems
                 }
+                categoryCache[category] = combinedItems
+                categoryCacheAt[category] = System.currentTimeMillis()
                 val visibleItems = if (currentSettings.showHiddenFiles) combinedItems else combinedItems.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
-                val displayItems = if (mode == CategoryFolderViewMode.BY_FOLDER) {
+                var resolvedFolder = if (mode == CategoryFolderViewMode.BY_FOLDER) preserveCategoryFolder else null
+                val displayItems = if (resolvedFolder != null) {
+                    val folderFiles = visibleItems.filter { itemBelongsToFolder(it, resolvedFolder!!) }
+                    if (folderFiles.isNotEmpty()) {
+                        withContext(Dispatchers.Default) {
+                            runCatching { FileSortAndFilterEngine.sortFiles(folderFiles, sortField, sortOrder) }.getOrDefault(folderFiles)
+                        }
+                    } else {
+                        resolvedFolder = null
+                        groupCategoryItemsByFolder(visibleItems, category, sortField, sortOrder)
+                    }
+                } else if (mode == CategoryFolderViewMode.BY_FOLDER) {
                     groupCategoryItemsByFolder(visibleItems, category, sortField, sortOrder)
                 } else {
                     withContext(Dispatchers.Default) {
@@ -1114,7 +1145,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     currentSortField = sortField,
                     currentSortOrder = sortOrder,
                     categoryFolderViewMode = mode,
-                    activeCategoryFolder = null
+                    activeCategoryFolder = resolvedFolder
                 )
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
@@ -1138,8 +1169,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             _browserState.value = state.copy(categoryFolderViewMode = mode)
             return
         }
+        val rawList = categoryCache[category]
+        if (rawList == null) {
+            openCategoryOrSpecialFolder(category, state.currentSortField, state.currentSortOrder)
+            return
+        }
         val currentSettings = _settings.value
-        val rawList = categoryCache[category] ?: emptyList()
         val visibleItems = if (currentSettings.showHiddenFiles) rawList else rawList.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
 
         val newItems = if (mode == CategoryFolderViewMode.BY_FOLDER) {
@@ -1182,8 +1217,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun closeCategoryFolder() {
         val state = _browserState.value
         val category = state.activeCategoryFilter ?: return
+        val rawList = categoryCache[category]
+        if (rawList == null) {
+            openCategoryOrSpecialFolder(category, state.currentSortField, state.currentSortOrder)
+            return
+        }
         val currentSettings = _settings.value
-        val rawList = categoryCache[category] ?: emptyList()
         val visibleItems = if (currentSettings.showHiddenFiles) rawList else rawList.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
 
         val folderItems = groupCategoryItemsByFolder(
@@ -1258,10 +1297,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // 2. Check if APK -> trigger Android's native PackageInstaller directly
-        if (item.extension.lowercase() == "apk" && item.providerType == ProviderType.LOCAL) {
-            appManager.installApkWithSystemInstaller(File(item.uriOrPath))
-                .onFailure { openPropertiesSheet(item) }
+        // 2. Check if APK -> trigger Android's native System Package Installer directly
+        if (isApkFile(item)) {
+            installApkItem(item, openPropertiesOnFailure = true)
             return
         }
 
@@ -1306,8 +1344,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     fun openBuiltInPreview(item: FileReference) {
         val ext = item.extension.lowercase()
-        val isAudio = ext in FileCategory.AUDIO.extensions
-        val isVideo = ext in FileCategory.VIDEOS.extensions
+        val isAudio = ext in FileCategory.AUDIO.extensions || item.mimeType.startsWith("audio/")
+        val isVideo = ext in FileCategory.VIDEOS.extensions || item.mimeType.startsWith("video/")
         if (ext in FileCategory.IMAGES.extensions) {
             val currentItems = _browserState.value.items
             val images = currentItems.filter { it.extension.lowercase() in FileCategory.IMAGES.extensions }
@@ -1318,95 +1356,93 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 initialImageIndex = idx
             )
         } else if (isVideo) {
-            mediaPlaybackController.pause()
-            val targetCategory = FileCategory.VIDEOS
-            val currentItems = _browserState.value.items
-            var mediaList = currentItems.filter { it.extension.lowercase() in targetCategory.extensions }
-            if (mediaList.isEmpty() || mediaList.none { it.uriOrPath == item.uriOrPath }) {
-                val localBacking = item.metadata["localBackingPath"] ?: if (item.providerType == ProviderType.LOCAL) item.uriOrPath else null
-                if (localBacking != null) {
-                    val parent = File(localBacking).parentFile
-                    val siblingFiles = parent?.listFiles()?.filter {
-                        !it.isDirectory && it.extension.lowercase() in targetCategory.extensions
-                    }?.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
-                    if (!siblingFiles.isNullOrEmpty()) {
-                        mediaList = siblingFiles.map { f ->
-                            FileReference(
-                                providerType = ProviderType.LOCAL,
-                                uriOrPath = f.absolutePath,
-                                displayName = f.name,
-                                parentUriOrPath = parent.absolutePath,
-                                isDirectory = false,
-                                sizeBytes = f.length(),
-                                lastModifiedEpochMs = f.lastModified(),
-                                mimeType = "video/*"
-                            )
-                        }
-                    }
-                }
+            if (mediaPlaybackController.isPlaying.value) {
+                mediaPlaybackController.pause()
             }
-            if (mediaList.isEmpty()) {
-                mediaList = listOf(item)
-            }
-            val idx = mediaList.indexOfFirst { it.uriOrPath == item.uriOrPath }.coerceAtLeast(0)
+            val (mediaList, idx) = resolveSiblingMediaPlaylist(item, FileCategory.VIDEOS, "video/")
             _previewState.value = FilePreviewState(
                 currentFile = item,
                 siblingMedia = mediaList,
                 initialMediaIndex = idx
             )
         } else if (isAudio) {
-            val targetCategory = FileCategory.AUDIO
-            val currentItems = _browserState.value.items
-            var mediaList = currentItems.filter { it.extension.lowercase() in targetCategory.extensions }
-            if (mediaList.isEmpty() || mediaList.none { it.uriOrPath == item.uriOrPath }) {
-                val localBacking = item.metadata["localBackingPath"] ?: if (item.providerType == ProviderType.LOCAL) item.uriOrPath else null
-                if (localBacking != null) {
-                    val parent = File(localBacking).parentFile
-                    val siblingFiles = parent?.listFiles()?.filter {
-                        !it.isDirectory && it.extension.lowercase() in targetCategory.extensions
-                    }?.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
-                    if (!siblingFiles.isNullOrEmpty()) {
-                        mediaList = siblingFiles.map { f ->
-                            FileReference(
-                                providerType = ProviderType.LOCAL,
-                                uriOrPath = f.absolutePath,
-                                displayName = f.name,
-                                parentUriOrPath = parent.absolutePath,
-                                isDirectory = false,
-                                sizeBytes = f.length(),
-                                lastModifiedEpochMs = f.lastModified(),
-                                mimeType = "audio/*"
-                            )
-                        }
-                    }
-                }
+            val isRemoteUnbacked = item.providerType !in setOf(
+                ProviderType.LOCAL,
+                ProviderType.MEDIA_STORE,
+                ProviderType.SAF
+            ) && item.metadata["localBackingPath"].isNullOrBlank() && !item.uriOrPath.startsWith("content://")
+            if (isRemoteUnbacked) {
+                openMediaPreview(item)
+                return
             }
-            if (mediaList.isEmpty()) {
-                mediaList = listOf(item)
-            }
-            val idx = mediaList.indexOfFirst { it.uriOrPath == item.uriOrPath }.coerceAtLeast(0)
-            _previewState.value = FilePreviewState(
-                currentFile = item,
-                siblingMedia = mediaList,
-                initialMediaIndex = idx
-            )
-            // Start media playback service for background audio
+            val (mediaList, idx) = resolveSiblingMediaPlaylist(item, FileCategory.AUDIO, "audio/")
+            // Start audio playback directly in the Mini Player instead of opening full screen;
+            // tapping the Mini Player expands full-screen AudioPlayerPreview via openMediaPreview().
             mediaPlaybackController.play(item, mediaList, idx)
+            return
         } else {
             _previewState.value = FilePreviewState(currentFile = item)
         }
         _previewFile.value = item
     }
 
+    private fun resolveSiblingMediaPlaylist(
+        item: FileReference,
+        targetCategory: FileCategory,
+        mimePrefix: String
+    ): Pair<List<FileReference>, Int> {
+        val currentItems = _browserState.value.items
+        var mediaList = currentItems.filter {
+            it.extension.lowercase() in targetCategory.extensions || it.mimeType.startsWith(mimePrefix)
+        }
+        if (mediaList.isEmpty() || mediaList.none { it.matchesMedia(item) }) {
+            val localBacking = item.metadata["localBackingPath"]
+                ?: if (item.providerType == ProviderType.LOCAL) item.uriOrPath else null
+            if (localBacking != null) {
+                val parent = File(localBacking).parentFile
+                val siblingFiles = parent?.listFiles()?.filter {
+                    !it.isDirectory && it.extension.lowercase() in targetCategory.extensions
+                }?.sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
+                if (!siblingFiles.isNullOrEmpty()) {
+                    mediaList = siblingFiles.map { f ->
+                        FileReference(
+                            providerType = ProviderType.LOCAL,
+                            uriOrPath = f.absolutePath,
+                            displayName = f.name,
+                            parentUriOrPath = parent.absolutePath,
+                            isDirectory = false,
+                            sizeBytes = f.length(),
+                            lastModifiedEpochMs = f.lastModified(),
+                            mimeType = "$mimePrefix*"
+                        )
+                    }
+                }
+            }
+        }
+        if (mediaList.isEmpty()) {
+            mediaList = listOf(item)
+        }
+        val idx = mediaList.indexOfFirst { it.matchesMedia(item) }.coerceAtLeast(0)
+        return mediaList to idx
+    }
+
     fun openMediaPreview(file: FileReference) {
         val isAudio = file.extension.lowercase() in FileCategory.AUDIO.extensions || file.mimeType.startsWith("audio/")
         val targetCategory = if (isAudio) FileCategory.AUDIO else FileCategory.VIDEOS
-        val currentItems = _browserState.value.items
-        var mediaList = currentItems.filter { it.extension.lowercase() in targetCategory.extensions }
-        if (mediaList.isEmpty() || mediaList.none { it.uriOrPath == file.uriOrPath }) {
+        val activeServicePlaylist = if (isAudio) com.example.core.media.MediaPlaybackStateHolder.playlist.value else emptyList()
+        var mediaList = if (activeServicePlaylist.any { it.matchesMedia(file) }) {
+            activeServicePlaylist
+        } else {
+            _browserState.value.items.filter {
+                it.extension.lowercase() in targetCategory.extensions ||
+                    (isAudio && it.mimeType.startsWith("audio/")) ||
+                    (!isAudio && it.mimeType.startsWith("video/"))
+            }
+        }
+        if (mediaList.isEmpty() || mediaList.none { it.matchesMedia(file) }) {
             mediaList = listOf(file)
         }
-        val idx = mediaList.indexOfFirst { it.uriOrPath == file.uriOrPath }.coerceAtLeast(0)
+        val idx = mediaList.indexOfFirst { it.matchesMedia(file) }.coerceAtLeast(0)
         _previewState.value = FilePreviewState(
             currentFile = file,
             siblingMedia = mediaList,
@@ -1492,11 +1528,75 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun isApkFile(item: FileReference): Boolean {
+        return item.extension.equals("apk", ignoreCase = true) ||
+            item.mimeType.equals(AppManagerEngine.APK_MIME_TYPE, ignoreCase = true)
+    }
+
+    fun installApkItem(item: FileReference, openPropertiesOnFailure: Boolean = false) {
+        viewModelScope.launch {
+            val result = appManager.installApkReference(item)
+            handleApkInstallOutcome(
+                result = result,
+                pendingItem = item,
+                onFailureAction = {
+                    if (openPropertiesOnFailure) {
+                        openPropertiesSheet(item)
+                    }
+                }
+            )
+        }
+    }
+
+    fun installApkFile(apkFile: File, fallbackItem: FileReference? = null) {
+        val result = appManager.installApkFile(apkFile)
+        handleApkInstallOutcome(
+            result = result,
+            pendingItem = fallbackItem ?: FileReference(
+                providerType = ProviderType.LOCAL,
+                uriOrPath = apkFile.absolutePath,
+                displayName = apkFile.name,
+                parentUriOrPath = apkFile.parent,
+                isDirectory = false,
+                sizeBytes = apkFile.length(),
+                mimeType = AppManagerEngine.APK_MIME_TYPE
+            )
+        )
+    }
+
+    private fun handleApkInstallOutcome(
+        result: Result<AppManagerEngine.ApkInstallLaunchOutcome>,
+        pendingItem: FileReference,
+        onFailureAction: (() -> Unit)? = null
+    ) {
+        result.onSuccess { outcome ->
+            when (outcome) {
+                AppManagerEngine.ApkInstallLaunchOutcome.PermissionRequired -> {
+                    pendingBrowserApkInstall = pendingItem
+                    showStatus("Allow 'Install unknown apps' for OpenFile to install ${pendingItem.displayName}")
+                }
+                is AppManagerEngine.ApkInstallLaunchOutcome.Launched -> {
+                    if (pendingBrowserApkInstall?.uriOrPath == pendingItem.uriOrPath) {
+                        pendingBrowserApkInstall = null
+                    }
+                }
+            }
+        }.onFailure { err ->
+            pendingBrowserApkInstall = null
+            showStatus("Install failed: ${err.message}")
+            onFailureAction?.invoke()
+        }
+    }
+
     fun openWithExternalApp(
         item: FileReference,
         forceChooser: Boolean = false,
         fallbackToBuiltInPreview: Boolean = false
     ) {
+        if (isApkFile(item)) {
+            installApkItem(item, openPropertiesOnFailure = false)
+            return
+        }
         runCatching {
             val resolvedMime = resolveMimeType(item)
             val localBacking = item.metadata["localBackingPath"]?.let { File(it) }
@@ -2004,6 +2104,24 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 }
                 _propertiesApkInfo.value = apk
                 _propertiesChecksums.value = hashes
+            } else if (!item.isDirectory && isApkFile(item)) {
+                val stagedResult = withContext(Dispatchers.IO) {
+                    runCatching { appManager.stageApkFromReference(item) }.getOrNull()
+                }
+                if (stagedResult != null) {
+                    val (apk, hashes) = withContext(Dispatchers.IO) {
+                        val a = appManager.inspectApkFile(stagedResult).getOrNull()
+                        val h = if (stagedResult.length() <= 250L * 1024 * 1024) runCatching {
+                            stagedResult.inputStream().use { ChecksumAndDuplicateEngine.computeChecksums(it) }
+                        }.getOrNull() else null
+                        a to h
+                    }
+                    _propertiesFile.value = item.copy(
+                        metadata = item.metadata + ("localBackingPath" to stagedResult.absolutePath)
+                    )
+                    _propertiesApkInfo.value = apk
+                    _propertiesChecksums.value = hashes
+                }
             }
         }
     }
@@ -3072,6 +3190,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onResumeCheckPendingUpdateInstall() {
+        val pendingApk = pendingBrowserApkInstall
+        if (pendingApk != null && AppManagerEngine.canRequestPackageInstalls(context)) {
+            pendingBrowserApkInstall = null
+            showStatus("Permission granted! Launching package installer...")
+            installApkItem(pendingApk, openPropertiesOnFailure = false)
+        }
+
         val state = _appUpdateState.value
         val apkFile = state.downloadedApkFile
         if (state.waitingForInstallPermission && apkFile != null && apkFile.exists() && appUpdateEngine.canRequestPackageInstalls()) {
@@ -3079,7 +3204,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 waitingForInstallPermission = false,
                 statusMessage = "Permission granted! Launching package installer..."
             )
-            appUpdateEngine.launchPackageInstaller(apkFile)
+            appUpdateEngine.launchPackageInstaller(apkFile).onFailure { err ->
+                showStatus("Failed to launch installer: ${err.message}")
+            }
             return
         }
 

@@ -1242,7 +1242,8 @@ fun FilePreviewScreen(
                         PdfDocumentViewer(
                             file = file,
                             isBarsVisible = !isPdfImmersive,
-                            onToggleImmersive = { isPdfImmersive = !isPdfImmersive }
+                            onToggleImmersive = { isPdfImmersive = !isPdfImmersive },
+                            onOpenExternal = { onOpenExternal(file) }
                         )
                     }
                     ext in setOf("docx", "doc", "odt", "odf") -> {

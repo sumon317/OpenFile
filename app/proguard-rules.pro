@@ -73,3 +73,8 @@
 # ---- Google Play Services Auth ----
 -dontwarn com.google.android.gms.**
 -keep class com.google.android.gms.** { *; }
+
+# ---- NextLib Media3 FFmpeg Decoders ----
+-keep class io.github.anilbeesetti.nextlib.** { *; }
+-keep class androidx.media3.decoder.** { *; }
+-dontwarn io.github.anilbeesetti.nextlib.**

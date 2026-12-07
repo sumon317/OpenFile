@@ -2145,6 +2145,13 @@ class ExampleRobolectricTest {
         )
 
         vm.openBuiltInPreview(song1)
+        // Clicking an audio file starts playback directly in the Mini Player without opening full screen
+        assertNull(vm.previewState.value)
+        assertEquals(song1, vm.mediaCurrentFile.value)
+        assertTrue(vm.mediaIsPlaying.value)
+
+        // Expanding Mini Player opens full-screen AudioPlayerPreview
+        vm.openMediaPreview(song1)
         val currentPreview = vm.previewState.value
         assertNotNull(currentPreview)
 
@@ -2154,6 +2161,7 @@ class ExampleRobolectricTest {
         assertEquals(song2, vm.mediaCurrentFile.value)
 
         vm.mediaPlaybackController.stop()
+        com.example.core.media.MediaPlaybackStateHolder.releasePlayer()
     }
 
     @Test

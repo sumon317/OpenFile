@@ -1,9 +1,12 @@
 package com.example.core.apps
 
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -11,7 +14,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.example.core.filesystem.LocalFileSystemProvider
 import com.example.core.model.ApkArchiveInfo
+import com.example.core.model.FileReference
 import com.example.core.model.InstalledAppInfo
+import com.example.core.model.ProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -209,25 +214,303 @@ class AppManagerEngine(
     }
 
     /**
+     * Stages a local readable [File] for any APK [FileReference] (local path, local backing file,
+     * SAF document URI, or MediaStore URI) so native package inspection and the system installer
+     * always receive a clean, seekable local file.
+     */
+    suspend fun stageApkFromReference(item: FileReference): File = withContext(Dispatchers.IO) {
+        val localBacking = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let(::File)
+        if (localBacking != null && localBacking.exists() && localBacking.isFile && localBacking.length() > 0L) {
+            return@withContext localBacking
+        }
+        if (item.providerType == ProviderType.LOCAL) {
+            val directFile = File(item.uriOrPath)
+            if (directFile.exists() && directFile.isFile && directFile.length() > 0L) {
+                return@withContext directFile
+            }
+        }
+        val uri = Uri.parse(item.uriOrPath)
+        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
+            val schemeFile = File(uri.path!!)
+            if (schemeFile.exists() && schemeFile.isFile && schemeFile.length() > 0L) {
+                return@withContext schemeFile
+            }
+        }
+        val cacheDir = prepareApkStagingDir(context)
+        val safeName = item.displayName
+            .ifBlank { "staged_package.apk" }
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .let { if (it.lowercase().endsWith(".apk")) it else "$it.apk" }
+        val stagedFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Cannot open APK stream for ${item.displayName}")
+        inputStream.use { input ->
+            stagedFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        require(stagedFile.exists() && stagedFile.length() > 0L) {
+            "Staged APK file is empty for ${item.displayName}"
+        }
+        stagedFile
+    }
+
+    /**
+     * Resolves and launches Android's normal System Package Installer for [item],
+     * staging SAF/MediaStore content URIs locally when required.
+     */
+    suspend fun installApkReference(item: FileReference): Result<ApkInstallLaunchOutcome> = runCatching {
+        val stagedFile = stageApkFromReference(item)
+        launchSystemInstallerForFile(context, stagedFile).getOrThrow()
+    }
+
+    /**
      * Triggers Android's native PackageInstaller for [apkFile]. Never attempts silent installation.
      */
-    fun installApkWithSystemInstaller(apkFile: File): Result<Unit> = runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
-            val settingsIntent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
+    fun installApkFile(apkFile: File): Result<ApkInstallLaunchOutcome> =
+        launchSystemInstallerForFile(context, apkFile)
+
+    /**
+     * Triggers Android's native PackageInstaller for [apkFile]. Never attempts silent installation.
+     */
+    fun installApkWithSystemInstaller(apkFile: File): Result<Unit> =
+        installApkFile(apkFile).map { Unit }
+
+    sealed class ApkInstallLaunchOutcome {
+        data class Launched(val method: String) : ApkInstallLaunchOutcome()
+        data object PermissionRequired : ApkInstallLaunchOutcome()
+    }
+
+    data class ResolvedApkInstallerCandidate(
+        val action: String,
+        val component: ComponentName,
+        val isSystemApp: Boolean,
+        val score: Int
+    )
+
+    companion object {
+        const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+        private val KNOWN_SYSTEM_INSTALLER_PACKAGES = setOf(
+            "com.google.android.packageinstaller",
+            "com.android.packageinstaller",
+            "com.samsung.android.packageinstaller",
+            "com.miui.packageinstaller",
+            "com.miui.global.packageinstaller",
+            "com.oplus.appdetail",
+            "com.coloros.appdetail",
+            "com.vivo.appdetail",
+            "com.huawei.appmarket"
+        )
+
+        fun canRequestPackageInstalls(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+            } else {
+                true
+            }
+        }
+
+        fun openInstallUnknownAppsSettings(context: Context) {
+            val packageUri = Uri.parse("package:${context.packageName}")
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, packageUri)
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+            }.apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(settingsIntent)
-            return@runCatching
+            runCatching { context.startActivity(intent) }.onFailure {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(fallback)
+            }
         }
-        val authority = "${context.packageName}.fileprovider"
-        val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+
+        private fun prepareApkStagingDir(context: Context): File {
+            val dir = File(context.cacheDir, "apk_install").apply { mkdirs() }
+            val cutoffMs = System.currentTimeMillis() - 15L * 60L * 1000L
+            dir.listFiles()?.forEach { child ->
+                if (child.isFile && child.lastModified() < cutoffMs) {
+                    runCatching { child.delete() }
+                }
+            }
+            return dir
         }
-        context.startActivity(installIntent)
+
+        fun resolveApkUriForSystemInstaller(context: Context, apkFile: File): Uri {
+            val authority = "${context.packageName}.fileprovider"
+            return runCatching {
+                FileProvider.getUriForFile(context, authority, apkFile)
+            }.getOrElse {
+                val stagingDir = prepareApkStagingDir(context)
+                val safeName = apkFile.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    .ifBlank { "staged_install.apk" }
+                val staged = File(stagingDir, safeName)
+                if (staged.absolutePath != apkFile.absolutePath) {
+                    apkFile.copyTo(staged, overwrite = true)
+                }
+                FileProvider.getUriForFile(context, authority, staged)
+            }
+        }
+
+        fun resolveSystemInstallerCandidates(
+            context: Context,
+            apkUri: Uri
+        ): List<ResolvedApkInstallerCandidate> {
+            val pm = context.packageManager
+            val seen = HashSet<String>()
+            val results = mutableListOf<ResolvedApkInstallerCandidate>()
+
+            @Suppress("DEPRECATION")
+            val actions = listOf(Intent.ACTION_VIEW, Intent.ACTION_INSTALL_PACKAGE)
+            for (action in actions) {
+                val probe = Intent(action).apply {
+                    setDataAndType(apkUri, APK_MIME_TYPE)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                @Suppress("DEPRECATION")
+                val matches = runCatching {
+                    pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+                }.getOrDefault(emptyList()).ifEmpty {
+                    runCatching { pm.queryIntentActivities(probe, 0) }.getOrDefault(emptyList())
+                }
+
+                for (resolveInfo in matches) {
+                    val activityInfo = resolveInfo.activityInfo ?: continue
+                    val pkg = activityInfo.packageName ?: continue
+                    val cls = activityInfo.name ?: continue
+                    if (pkg == context.packageName) continue
+                    if (!activityInfo.enabled) continue
+
+                    val key = "$action|$pkg|$cls"
+                    if (!seen.add(key)) continue
+
+                    val appFlags = activityInfo.applicationInfo?.flags ?: 0
+                    val isSystem = (appFlags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                    var score = 0
+                    if (pkg in KNOWN_SYSTEM_INSTALLER_PACKAGES) score += 1000
+                    if (isSystem) score += 500
+                    if (action == Intent.ACTION_VIEW) score += 100
+
+                    results += ResolvedApkInstallerCandidate(
+                        action = action,
+                        component = ComponentName(pkg, cls),
+                        isSystemApp = isSystem,
+                        score = score
+                    )
+                }
+            }
+
+            return results.sortedByDescending { it.score }
+        }
+
+        fun buildTargetedInstallIntent(
+            action: String,
+            apkUri: Uri,
+            component: ComponentName?
+        ): Intent {
+            return Intent(action).apply {
+                setDataAndType(apkUri, APK_MIME_TYPE)
+                if (component != null) {
+                    this.component = component
+                }
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                @Suppress("DEPRECATION")
+                if (action == Intent.ACTION_INSTALL_PACKAGE) {
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                }
+            }
+        }
+
+        fun commitPackageInstallerSession(context: Context, apkFile: File): Int {
+            val packageInstaller = context.packageManager.packageInstaller
+            val sizeBytes = apkFile.length().takeIf { it > 0L } ?: -1L
+            val params = PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL
+            ).apply {
+                if (sizeBytes > 0L) setSize(sizeBytes)
+            }
+            val sessionId = packageInstaller.createSession(params)
+            val session = packageInstaller.openSession(sessionId)
+            try {
+                session.openWrite("base.apk", 0L, sizeBytes).use { out ->
+                    apkFile.inputStream().use { input ->
+                        input.copyTo(out)
+                    }
+                    session.fsync(out)
+                }
+                val callbackIntent = Intent(context, ApkInstallSessionReceiver::class.java)
+                val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+                val statusIntent = PendingIntent.getBroadcast(
+                    context,
+                    sessionId,
+                    callbackIntent,
+                    piFlags
+                )
+                session.commit(statusIntent.intentSender)
+                return sessionId
+            } catch (t: Throwable) {
+                runCatching { session.abandon() }
+                throw t
+            } finally {
+                runCatching { session.close() }
+            }
+        }
+
+        fun launchSystemInstallerForFile(
+            context: Context,
+            apkFile: File,
+            apkUriProvider: (Context, File) -> Uri = ::resolveApkUriForSystemInstaller
+        ): Result<ApkInstallLaunchOutcome> = runCatching {
+            require(apkFile.exists() && apkFile.isFile && apkFile.length() > 0L) {
+                "APK file not found or empty: ${apkFile.absolutePath}"
+            }
+            if (!canRequestPackageInstalls(context)) {
+                openInstallUnknownAppsSettings(context)
+                return@runCatching ApkInstallLaunchOutcome.PermissionRequired
+            }
+
+            var lastLaunchError: Throwable? = null
+            val apkUriAttempt = runCatching { apkUriProvider(context, apkFile) }
+            apkUriAttempt.onFailure { lastLaunchError = it }
+
+            apkUriAttempt.getOrNull()?.let { apkUri ->
+                val candidates = resolveSystemInstallerCandidates(context, apkUri)
+                for (candidate in candidates) {
+                    val attempt = runCatching {
+                        runCatching {
+                            context.grantUriPermission(
+                                candidate.component.packageName,
+                                apkUri,
+                                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            )
+                        }
+                        val installIntent = buildTargetedInstallIntent(
+                            action = candidate.action,
+                            apkUri = apkUri,
+                            component = candidate.component
+                        )
+                        context.startActivity(installIntent)
+                    }
+                    if (attempt.isSuccess) {
+                        return@runCatching ApkInstallLaunchOutcome.Launched(
+                            "activity:${candidate.component.packageName}"
+                        )
+                    }
+                    lastLaunchError = attempt.exceptionOrNull()
+                }
+            }
+
+            val sessionAttempt = runCatching {
+                val sessionId = commitPackageInstallerSession(context, apkFile)
+                ApkInstallLaunchOutcome.Launched("session:$sessionId")
+            }
+            sessionAttempt.getOrElse { sessionErr ->
+                throw (lastLaunchError ?: sessionErr)
+            }
+        }
     }
 }

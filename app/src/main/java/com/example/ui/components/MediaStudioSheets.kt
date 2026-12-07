@@ -64,6 +64,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -564,6 +565,7 @@ fun SynchronizedLyricsSheet(
                             textAlign = TextAlign.Center,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer(scaleX = scale, scaleY = scale)
                                 .clickable { onSeekTo(line.timeMs) }
                                 .padding(vertical = 4.dp, horizontal = 12.dp)
                         )

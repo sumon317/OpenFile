@@ -877,6 +877,7 @@ class ExampleUnitTest {
         assertEquals(24, defaultSettings.albumArtCornerRadiusDp)
         assertFalse(defaultSettings.isAlbumArtCircle)
         assertFalse(defaultSettings.rotateIfCircle)
+        assertFalse(defaultSettings.isVinylMode)
         assertTrue(defaultSettings.songTitleMarquee)
         assertEquals(com.example.core.datastore.ProgressBarPreset.STANDARD, defaultSettings.progressBarStyle)
         assertEquals(com.example.core.datastore.PlayButtonShape.CIRCLE, defaultSettings.playButtonShape)

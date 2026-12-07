@@ -4,9 +4,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import com.example.BuildConfig
+import com.example.core.apps.AppManagerEngine
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
@@ -199,36 +198,17 @@ class AppUpdateEngine(private val context: Context) {
     }
 
     fun canRequestPackageInstalls(): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
+        return AppManagerEngine.canRequestPackageInstalls(context)
     }
 
     fun openInstallUnknownAppsSettings(): Result<Unit> = runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            ).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+            AppManagerEngine.openInstallUnknownAppsSettings(context)
         }
     }
 
-    fun launchPackageInstaller(apkFile: File): Result<Unit> = runCatching {
-        require(apkFile.exists() && apkFile.length() > 0L) {
-            "Downloaded APK not found at ${apkFile.absolutePath}"
-        }
-        val authority = "${context.packageName}.fileprovider"
-        val apkUri = FileProvider.getUriForFile(context, authority, apkFile)
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(installIntent)
+    fun launchPackageInstaller(apkFile: File): Result<Unit> {
+        return AppManagerEngine.launchSystemInstallerForFile(context, apkFile).map { Unit }
     }
 
     fun openReleasesPageInBrowser(): Result<Unit> = runCatching {

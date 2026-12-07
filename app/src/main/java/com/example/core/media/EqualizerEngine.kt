@@ -148,6 +148,10 @@ object EqualizerEngine {
     private var loudnessEnhancer: LoudnessEnhancer? = null
     @Volatile
     private var attachedAudioSessionId: Int = 0
+    @Volatile
+    private var pendingAudioSessionId: Int = 0
+    @Volatile
+    private var temporaryVolumeBoostMb: Int = 0
 
     private val _state = MutableStateFlow(EqualizerUiState())
     val state: StateFlow<EqualizerUiState> = _state.asStateFlow()
@@ -220,12 +224,38 @@ object EqualizerEngine {
     }
 
     fun attachAudioSession(audioSessionId: Int) {
-        if (audioSessionId <= 0 || audioSessionId == attachedAudioSessionId) return
-        attachedAudioSessionId = audioSessionId
+        if (audioSessionId <= 0) return
+        pendingAudioSessionId = audioSessionId
+        val needsBinding = _state.value.enabled || temporaryVolumeBoostMb > 0
+        if (!needsBinding) {
+            if (attachedAudioSessionId != 0 && attachedAudioSessionId != audioSessionId) {
+                effectExecutor.execute { releaseEffectsInternal(clearPending = false) }
+            }
+            return
+        }
+        if (audioSessionId == attachedAudioSessionId && _state.value.isHardwareEffectBound) return
 
         effectExecutor.execute {
-            releaseEffectsInternal()
-            runCatching {
+            bindEffectsInternal(audioSessionId)
+        }
+    }
+
+    private fun bindEffectsInternal(audioSessionId: Int) {
+        if (audioSessionId <= 0) return
+        if (attachedAudioSessionId == audioSessionId && (equalizer != null || loudnessEnhancer != null)) {
+            applyAllEffectsInternal()
+            return
+        }
+        releaseEffectsInternal(clearPending = false)
+        attachedAudioSessionId = audioSessionId
+        val eqEnabled = _state.value.enabled
+        val boostMb = temporaryVolumeBoostMb
+        if (!eqEnabled && boostMb <= 0) {
+            attachedAudioSessionId = 0
+            return
+        }
+        runCatching {
+            if (eqEnabled) {
                 val eq = Equalizer(0, audioSessionId)
                 val numBands = runCatching { eq.numberOfBands.toInt() }.getOrDefault(0)
                 val range = runCatching { eq.bandLevelRange }.getOrNull()
@@ -257,23 +287,64 @@ object EqualizerEngine {
                         isHardwareEffectBound = true
                     )
                 }
-                applyAllEffectsInternal()
-            }.onFailure {
-                attachedAudioSessionId = 0
-                _state.update { s -> s.copy(isHardwareEffectBound = false) }
+            } else {
+                // Only temporary loudness boost needed while Equalizer EQ/Bass/Virtualizer stay unallocated
+                loudnessEnhancer = runCatching { LoudnessEnhancer(audioSessionId) }.getOrNull()
             }
+            applyAllEffectsInternal()
+        }.onFailure {
+            attachedAudioSessionId = 0
+            _state.update { s -> s.copy(isHardwareEffectBound = false) }
+        }
+    }
+
+    /**
+     * Applies a temporary software loudness boost (in millibels, 0..1500) for a given audio session
+     * (e.g., video player 200% volume boost in HW+/SW mode) without interfering with saved EQ settings.
+     */
+    fun setTemporaryVolumeBoostMb(audioSessionId: Int, boostMb: Int) {
+        val clamped = boostMb.coerceIn(0, 1500)
+        temporaryVolumeBoostMb = clamped
+        if (audioSessionId > 0) {
+            pendingAudioSessionId = audioSessionId
+        }
+        val targetSid = if (audioSessionId > 0) audioSessionId else pendingAudioSessionId
+        if (clamped > 0 && targetSid > 0) {
+            effectExecutor.execute {
+                bindEffectsInternal(targetSid)
+            }
+        } else if (!_state.value.enabled) {
+            effectExecutor.execute {
+                releaseEffectsInternal(clearPending = false)
+            }
+        } else {
+            scheduleApplyAllEffects()
         }
     }
 
     fun detachAudioSession(audioSessionId: Int) {
-        if (audioSessionId > 0 && audioSessionId == attachedAudioSessionId) {
+        if (audioSessionId <= 0) return
+        if (audioSessionId == pendingAudioSessionId) {
+            pendingAudioSessionId = 0
+            temporaryVolumeBoostMb = 0
+        }
+        if (audioSessionId == attachedAudioSessionId) {
             releaseEffects()
         }
     }
 
     fun setEnabled(enabled: Boolean) {
         _state.update { it.copy(enabled = enabled) }
-        scheduleApplyAllEffects()
+        if (enabled) {
+            val sid = pendingAudioSessionId
+            if (sid > 0) {
+                effectExecutor.execute { bindEffectsInternal(sid) }
+            }
+        } else if (temporaryVolumeBoostMb <= 0) {
+            effectExecutor.execute { releaseEffectsInternal(clearPending = false) }
+        } else {
+            scheduleApplyAllEffects()
+        }
         persistSettings()
     }
 
@@ -359,7 +430,13 @@ object EqualizerEngine {
         if (applyPending.compareAndSet(false, true)) {
             effectExecutor.execute {
                 applyPending.set(false)
-                applyAllEffectsInternal()
+                val current = _state.value
+                val sid = pendingAudioSessionId
+                if (current.enabled && !current.isHardwareEffectBound && sid > 0) {
+                    bindEffectsInternal(sid)
+                } else {
+                    applyAllEffectsInternal()
+                }
             }
         }
     }
@@ -407,10 +484,11 @@ object EqualizerEngine {
         }
         runCatching {
             loudnessEnhancer?.let { le ->
-                val gain = current.loudnessGainMb.coerceIn(0, 1500)
-                le.enabled = current.enabled && gain > 0
-                if (current.enabled && gain > 0) {
-                    le.setTargetGain(gain)
+                val eqGain = if (current.enabled) current.loudnessGainMb.coerceIn(0, 1500) else 0
+                val effectiveGain = maxOf(eqGain, temporaryVolumeBoostMb.coerceIn(0, 1500))
+                le.enabled = effectiveGain > 0
+                if (effectiveGain > 0) {
+                    le.setTargetGain(effectiveGain)
                 }
             }
         }
@@ -418,11 +496,11 @@ object EqualizerEngine {
 
     fun releaseEffects() {
         effectExecutor.execute {
-            releaseEffectsInternal()
+            releaseEffectsInternal(clearPending = true)
         }
     }
 
-    private fun releaseEffectsInternal() {
+    private fun releaseEffectsInternal(clearPending: Boolean = true) {
         runCatching {
             equalizer?.enabled = false
             equalizer?.release()
@@ -444,6 +522,10 @@ object EqualizerEngine {
         virtualizer = null
         loudnessEnhancer = null
         attachedAudioSessionId = 0
+        if (clearPending) {
+            pendingAudioSessionId = 0
+            temporaryVolumeBoostMb = 0
+        }
         _state.update { it.copy(isHardwareEffectBound = false) }
     }
 }
