@@ -54,6 +54,7 @@ import com.example.core.media.MediaPlaybackController
 import com.example.core.network.FtpServerEngine
 import com.example.core.network.FtpServerForegroundService
 import com.example.core.network.FtpServerRuntimeState
+import com.example.core.network.LanMdnsDiscovery
 import com.example.core.network.RemoteNetworkClients
 import com.example.core.network.SshHostKeyVerificationRequiredException
 import com.example.core.network.isAuthenticationFailureMessage
@@ -2935,11 +2936,52 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun scanLanForServers() {
         viewModelScope.launch {
             _isScanningLan.value = true
-            val lanIp = withContext(Dispatchers.IO) { FtpServerEngine.resolveLocalLanIpAddress() }
-            val found = RemoteNetworkClients.scanLocalNetworkForFileServers(lanIp)
-            _discoveredLanHosts.value = found
-            _isScanningLan.value = false
-            showStatus("LAN scan finished: ${found.size} service(s) found")
+            _discoveredLanHosts.value = emptyList()
+            val mergedByKey = java.util.concurrent.ConcurrentHashMap<String, DiscoveredLanHost>()
+
+            fun publishHost(host: DiscoveredLanHost) {
+                synchronized(mergedByKey) {
+                    val key = "${host.ipAddress}:${host.port}"
+                    val existing = mergedByKey[key]
+                    // Prefer richer mDNS/banner label over generic "FTP Server"
+                    val shouldReplace = existing == null ||
+                        (existing.bannerOrName.startsWith("FTP Server") && !host.bannerOrName.startsWith("FTP Server"))
+                    if (shouldReplace) {
+                        mergedByKey[key] = host
+                        _discoveredLanHosts.value = mergedByKey.values
+                            .sortedWith(compareBy<DiscoveredLanHost>({ it.ipAddress }, { it.port }))
+                    }
+                }
+            }
+
+            try {
+                val lanIps = withContext(Dispatchers.IO) {
+                    FtpServerEngine.resolveAllLocalLanIpAddresses()
+                }
+                kotlinx.coroutines.coroutineScope {
+                    val mdnsJob = launch {
+                        LanMdnsDiscovery.discoverServices(
+                            context = context,
+                            durationMs = 3_000L,
+                            onHostFound = ::publishHost
+                        )
+                    }
+                    val subnetJob = launch {
+                        RemoteNetworkClients.scanLocalNetworkForFileServers(
+                            localIps = lanIps,
+                            onHostFound = ::publishHost
+                        )
+                    }
+                    mdnsJob.join()
+                    subnetJob.join()
+                }
+                val finalList = mergedByKey.values
+                    .sortedWith(compareBy<DiscoveredLanHost>({ it.ipAddress }, { it.port }))
+                _discoveredLanHosts.value = finalList
+                showStatus("LAN scan finished: ${finalList.size} service(s) found")
+            } finally {
+                _isScanningLan.value = false
+            }
         }
     }
 

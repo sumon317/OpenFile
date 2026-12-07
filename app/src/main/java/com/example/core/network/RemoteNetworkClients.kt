@@ -37,6 +37,7 @@ import java.security.MessageDigest
 import java.util.EnumSet
 import java.util.Properties
 import java.util.Vector
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -896,121 +897,360 @@ object RemoteNetworkClients {
         }
     }
 
+    data class LanScanPortSpec(
+        val port: Int,
+        val protocolLabel: String,
+        val protocol: String,
+        val defaultFriendlyName: String,
+        /**
+         * When true, a connected socket must present a matching protocol greeting banner
+         * (e.g., `220` for FTP or `SSH-` for SFTP) so unrelated high-port services are ignored.
+         */
+        val requireBanner: Boolean = false
+    )
+
+    val DEFAULT_LAN_SCAN_PORTS: List<LanScanPortSpec> = listOf(
+        // Standard & widely used FTP servers (desktop, NAS, router, OpenFile, File Manager+, MiXplorer, WiFi FTP, Xiaomi, Cx, Primitive FTPd)
+        LanScanPortSpec(21, "FTP", "FTP", "FTP Server", requireBanner = false),
+        LanScanPortSpec(2121, "FTP (OpenFile / File Manager+ / Alt)", "FTP", "FTP Server", requireBanner = false),
+        LanScanPortSpec(2221, "FTP (WiFi FTP / File Manager+ / Solid)", "FTP", "FTP Server", requireBanner = false),
+        LanScanPortSpec(3721, "FTP (File Manager+ / Xiaomi / Cx / ES)", "FTP", "FTP Server", requireBanner = false),
+        LanScanPortSpec(4721, "FTP (File Manager+ / Alt)", "FTP", "FTP Server", requireBanner = true),
+        LanScanPortSpec(2120, "FTP (File Manager+ / Alt)", "FTP", "FTP Server", requireBanner = true),
+        LanScanPortSpec(2122, "FTP (Alt Android)", "FTP", "FTP Server", requireBanner = true),
+        LanScanPortSpec(5234, "FTP (File Manager+ / Alt)", "FTP", "FTP Server", requireBanner = true),
+        LanScanPortSpec(8021, "FTP (Termux / Alt)", "FTP", "FTP Server", requireBanner = true),
+        LanScanPortSpec(8888, "FTP (Alt Android)", "FTP", "FTP Server", requireBanner = true),
+        LanScanPortSpec(12345, "FTP (Primitive FTPd)", "FTP", "Primitive FTPd", requireBanner = true),
+        LanScanPortSpec(990, "FTPS (Implicit TLS)", "FTPS", "FTPS Server", requireBanner = false),
+        // SMB & SFTP/SSH
+        LanScanPortSpec(445, "SMB2/3 Share", "SMB", "SMB Share", requireBanner = false),
+        LanScanPortSpec(22, "SFTP / SSH", "SFTP", "SFTP Server", requireBanner = false),
+        LanScanPortSpec(2222, "SFTP / SSH (Alt)", "SFTP", "SFTP Server", requireBanner = true),
+        LanScanPortSpec(8022, "SFTP / SSH (Termux)", "SFTP", "SFTP Server", requireBanner = true)
+    )
+
     /**
-     * Scans the local /24 subnet for responsive FTP (21, 2121), SFTP/SSH (22, 8022), and SMB (445) hosts.
-     * Throttles network sockets using a Semaphore to prevent socket exhaustion (`EMFILE`) on older devices,
-     * checks high-priority targets (gateways, Android hotspot hosts, localhost) first, and falls back to
-     * known mobile tethering subnets (192.168.43.x, 192.168.49.x) even when offline or on 127.0.0.1.
+     * Scans the local /24 subnet for responsive FTP, FTPS, SFTP/SSH, and SMB servers.
      */
-    suspend fun scanLocalNetworkForFileServers(localIp: String): List<DiscoveredLanHost> = withContext(Dispatchers.IO) {
-        val results = mutableListOf<DiscoveredLanHost>()
-        val seen = HashSet<String>()
+    suspend fun scanLocalNetworkForFileServers(
+        localIp: String,
+        onHostFound: (DiscoveredLanHost) -> Unit = {}
+    ): List<DiscoveredLanHost> = scanLocalNetworkForFileServers(
+        localIps = listOf(localIp),
+        onHostFound = onHostFound
+    )
+
+    /**
+     * Scans all active local /24 subnets concurrently for responsive FTP (including OpenFile,
+     * File Manager+, FileZilla, vsFTPd, WiFi FTP Server, Xiaomi/Cx/ES, Solid Explorer, MiXplorer,
+     * Primitive FTPd, and standard port 21), FTPS, SFTP/SSH, and SMB hosts.
+     *
+     * Never aborts remaining ports on a host due to `SocketTimeoutException` (which occurs on
+     * firewalled desktop/mobile hosts that silently drop closed ports); only skips a host when
+     * the kernel reports `NoRouteToHostException`.
+     */
+    suspend fun scanLocalNetworkForFileServers(
+        localIps: List<String>,
+        onHostFound: (DiscoveredLanHost) -> Unit = {},
+        ports: List<LanScanPortSpec> = DEFAULT_LAN_SCAN_PORTS
+    ): List<DiscoveredLanHost> = withContext(Dispatchers.IO) {
+        val discoveredByKey = ConcurrentHashMap<String, DiscoveredLanHost>()
+        val unreachableHosts = ConcurrentHashMap.newKeySet<String>()
 
         fun addResult(host: DiscoveredLanHost) {
             val key = "${host.ipAddress}:${host.port}"
-            if (seen.add(key)) {
-                results.add(host)
+            if (discoveredByKey.putIfAbsent(key, host) == null) {
+                onHostFound(host)
             }
         }
 
-        val primaryPrefix = localIp.substringBeforeLast('.', "").takeIf { it.isNotBlank() && it != "127.0.0" }
+        val validLocalIps = localIps
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it != "127.0.0.1" && it.count { ch -> ch == '.' } == 3 }
+            .distinct()
 
-        // 1. High-priority instant targets (Gateway, Hotspot Host, and Localhost)
-        val priorityIps = linkedSetOf<String>()
-        if (primaryPrefix != null) {
-            priorityIps.add("$primaryPrefix.1")
-        }
-        priorityIps.add("192.168.43.1") // Standard Android hotspot host
-        priorityIps.add("192.168.49.1") // Standard Android Wi-Fi Direct host
-        if (localIp.isNotBlank() && localIp != "127.0.0.1") {
-            priorityIps.add(localIp)
-        }
-        priorityIps.add("127.0.0.1")
-
-        for (ip in priorityIps) {
-            probeHostPorts(ip, timeoutMs = 600).forEach(::addResult)
-        }
-
-        // 2. Determine subnet prefixes to sweep
         val prefixesToScan = linkedSetOf<String>()
-        if (primaryPrefix != null) {
-            prefixesToScan.add(primaryPrefix)
-        } else {
-            // When localIp is 127.0.0.1 or offline/hotspot fallback
+        for (ip in validLocalIps) {
+            val prefix = ip.substringBeforeLast('.', "")
+            if (prefix.isNotBlank() && prefix != "127.0.0") {
+                prefixesToScan.add(prefix)
+            }
+        }
+        if (prefixesToScan.isEmpty()) {
+            // Offline or hotspot fallback when no active private LAN IP was detected
             prefixesToScan.add("192.168.43")
             prefixesToScan.add("192.168.1")
             prefixesToScan.add("192.168.0")
         }
 
-        // 3. Sweep subnet with Semaphore throttle to prevent EMFILE socket exhaustion on older phones
-        val semaphore = Semaphore(24)
+        // 1. High-priority targets: gateways, hotspot hosts, ARP cache neighbors, local IPs, localhost
+        val priorityIps = linkedSetOf<String>()
+        for (prefix in prefixesToScan) {
+            priorityIps.add("$prefix.1")
+        }
+        priorityIps.add("192.168.43.1") // Standard Android hotspot host
+        priorityIps.add("192.168.49.1") // Standard Android Wi-Fi Direct host
+        priorityIps.addAll(readArpNeighborIps(prefixesToScan))
+        priorityIps.addAll(validLocalIps)
+        priorityIps.add("127.0.0.1")
+
+        val prioritySemaphore = Semaphore(64)
+        coroutineScope {
+            val priorityJobs = priorityIps.flatMap { ip ->
+                ports.map { spec ->
+                    async {
+                        if (ip in unreachableHosts) return@async null
+                        prioritySemaphore.withPermit {
+                            if (ip in unreachableHosts) return@withPermit null
+                            probeSinglePort(
+                                ip = ip,
+                                spec = spec,
+                                connectTimeoutMs = 550,
+                                unreachableHosts = unreachableHosts
+                            )
+                        }
+                    }
+                }
+            }
+            priorityJobs.awaitAll().filterNotNull().forEach(::addResult)
+        }
+
+        // 2. Concurrent subnet sweep across all active /24 prefixes (bounded to avoid EMFILE)
+        val sweepSemaphore = Semaphore(96)
         coroutineScope {
             val jobs = prefixesToScan.flatMap { prefix ->
-                (1..254).map { octet ->
+                (1..254).flatMap { octet ->
                     val candidateIp = "$prefix.$octet"
                     if (candidateIp in priorityIps) {
-                        null
+                        emptyList()
                     } else {
-                        async {
-                            semaphore.withPermit {
-                                probeHostPorts(candidateIp, timeoutMs = 350)
+                        ports.map { spec ->
+                            async {
+                                if (candidateIp in unreachableHosts) return@async null
+                                sweepSemaphore.withPermit {
+                                    if (candidateIp in unreachableHosts) return@withPermit null
+                                    probeSinglePort(
+                                        ip = candidateIp,
+                                        spec = spec,
+                                        connectTimeoutMs = 240,
+                                        unreachableHosts = unreachableHosts
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }.filterNotNull()
-
-            jobs.awaitAll().forEach { list ->
-                list.forEach(::addResult)
             }
+            jobs.awaitAll().filterNotNull().forEach(::addResult)
         }
 
-        results
+        discoveredByKey.values.sortedWith(compareBy<DiscoveredLanHost>({ it.ipAddress }, { it.port }))
     }
 
-    private fun probeHostPorts(ip: String, timeoutMs: Int = 350): List<DiscoveredLanHost> {
-        val found = mutableListOf<DiscoveredLanHost>()
-        // port, protocol label, normalised protocol, friendly name
-        val targetPorts = listOf(
-            listOf(2121, "FTP (OpenFile / Alt)", "FTP", "OpenFile FTP"),
-            listOf(445, "SMB2/3 Share", "SMB", "SMB Share"),
-            listOf(21, "FTP", "FTP", "FTP Server"),
-            listOf(22, "SFTP / SSH", "SFTP", "SFTP Server"),
-            listOf(8022, "SFTP / SSH (Termux)", "SFTP", "SFTP Server")
-        )
-        var timeoutsCount = 0
-        for ((index, entry) in targetPorts.withIndex()) {
-            val port = entry[0] as Int
-            val label = entry[1] as String
-            val protocol = entry[2] as String
-            val friendly = entry[3] as String
-            try {
-                Socket().use { socket ->
-                    socket.reuseAddress = true
-                    socket.connect(InetSocketAddress(ip, port), timeoutMs)
-                    found.add(
+    internal suspend fun probeHostPorts(
+        ip: String,
+        timeoutMs: Int = 450,
+        ports: List<LanScanPortSpec> = DEFAULT_LAN_SCAN_PORTS
+    ): List<DiscoveredLanHost> = coroutineScope {
+        val unreachableHosts = ConcurrentHashMap.newKeySet<String>()
+        ports.map { spec ->
+            async(Dispatchers.IO) {
+                if (ip in unreachableHosts) return@async null
+                probeSinglePort(
+                    ip = ip,
+                    spec = spec,
+                    connectTimeoutMs = timeoutMs,
+                    unreachableHosts = unreachableHosts
+                )
+            }
+        }.awaitAll().filterNotNull()
+    }
+
+    internal fun probeSinglePort(
+        ip: String,
+        spec: LanScanPortSpec,
+        connectTimeoutMs: Int = 350,
+        bannerTimeoutMs: Int = 550,
+        unreachableHosts: MutableSet<String>? = null
+    ): DiscoveredLanHost? {
+        return try {
+            Socket().use { socket ->
+                socket.reuseAddress = true
+                socket.connect(InetSocketAddress(ip, spec.port), connectTimeoutMs)
+
+                when (spec.protocol) {
+                    "FTP" -> {
+                        val banner = readInitialBannerLine(socket, bannerTimeoutMs)
+                        // Politely close FTP control session so remote servers don't log abrupt disconnects
+                        runCatching {
+                            socket.getOutputStream().write("QUIT\r\n".toByteArray(Charsets.US_ASCII))
+                            socket.getOutputStream().flush()
+                        }
+                        if (banner != null) {
+                            if (!isValidFtpBanner(banner)) {
+                                // Explicitly non-FTP service (e.g. HTTP, SSH, proxy)
+                                return null
+                            }
+                            val friendly = deriveFriendlyNameFromFtpBanner(banner, spec.defaultFriendlyName)
+                            val label = if (friendly.contains("OpenFile", ignoreCase = true)) {
+                                "FTP (OpenFile)"
+                            } else {
+                                spec.protocolLabel
+                            }
+                            DiscoveredLanHost(
+                                ipAddress = ip,
+                                port = spec.port,
+                                protocolGuess = label,
+                                bannerOrName = "$friendly • $ip",
+                                protocol = "FTP"
+                            )
+                        } else {
+                            // No banner within timeout: reject ambiguous high ports, accept well-known FTP ports
+                            if (spec.requireBanner) return null
+                            DiscoveredLanHost(
+                                ipAddress = ip,
+                                port = spec.port,
+                                protocolGuess = spec.protocolLabel,
+                                bannerOrName = "${spec.defaultFriendlyName} • $ip",
+                                protocol = "FTP"
+                            )
+                        }
+                    }
+
+                    "SFTP" -> {
+                        val banner = readInitialBannerLine(socket, bannerTimeoutMs)
+                        if (banner != null) {
+                            if (!banner.startsWith("SSH-", ignoreCase = true)) {
+                                return null
+                            }
+                            val friendly = deriveFriendlyNameFromSshBanner(banner, spec.defaultFriendlyName)
+                            DiscoveredLanHost(
+                                ipAddress = ip,
+                                port = spec.port,
+                                protocolGuess = spec.protocolLabel,
+                                bannerOrName = "$friendly • $ip",
+                                protocol = "SFTP"
+                            )
+                        } else {
+                            if (spec.requireBanner) return null
+                            DiscoveredLanHost(
+                                ipAddress = ip,
+                                port = spec.port,
+                                protocolGuess = spec.protocolLabel,
+                                bannerOrName = "${spec.defaultFriendlyName} • $ip",
+                                protocol = "SFTP"
+                            )
+                        }
+                    }
+
+                    else -> {
+                        // FTPS (implicit TLS) and SMB2/3 (binary protocol)
                         DiscoveredLanHost(
                             ipAddress = ip,
-                            port = port,
-                            protocolGuess = label,
-                            bannerOrName = "$friendly • $ip",
-                            protocol = protocol
+                            port = spec.port,
+                            protocolGuess = spec.protocolLabel,
+                            bannerOrName = "${spec.defaultFriendlyName} • $ip",
+                            protocol = spec.protocol
                         )
-                    )
+                    }
                 }
-            } catch (_: SocketTimeoutException) {
-                timeoutsCount++
-                // If both port 2121 and port 445 time out on this IP, the host is unresponsive/dead on this LAN
-                if (timeoutsCount >= 2 && index <= 1) {
-                    break
-                }
-            } catch (_: NoRouteToHostException) {
-                // Abort all subsequent ports for this dead host
-                break
-            } catch (_: Exception) {
-                // Port closed or rejected (RST): host is alive, continue checking other ports
             }
+        } catch (_: NoRouteToHostException) {
+            unreachableHosts?.add(ip)
+            null
+        } catch (_: SocketTimeoutException) {
+            // Do NOT mark host unreachable on timeout: firewalled hosts silently drop closed ports
+            null
+        } catch (_: Exception) {
+            null
         }
-        return found
+    }
+
+    private fun readInitialBannerLine(socket: Socket, timeoutMs: Int): String? {
+        return try {
+            socket.soTimeout = timeoutMs
+            val input = socket.getInputStream()
+            val buf = ByteArray(256)
+            var count = 0
+            while (count < buf.size) {
+                val b = input.read()
+                if (b == -1) break
+                if (b == '\n'.code) break
+                if (b != '\r'.code) {
+                    buf[count++] = b.toByte()
+                }
+            }
+            if (count == 0) return null
+            String(buf, 0, count, Charsets.UTF_8)
+                .replace(Regex("[\\u0000-\\u001F\\u007F]"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun isValidFtpBanner(banner: String): Boolean {
+        val trimmed = banner.trim()
+        return trimmed.startsWith("220 ") || trimmed.startsWith("220-") || trimmed == "220"
+    }
+
+    internal fun deriveFriendlyNameFromFtpBanner(banner: String, fallbackName: String): String {
+        val body = banner.trim()
+            .removePrefix("220-")
+            .removePrefix("220")
+            .trim()
+        if (body.isBlank()) return fallbackName
+        val lower = body.lowercase()
+        return when {
+            "openfile" in lower -> "OpenFile FTP"
+            "filezilla" in lower -> "FileZilla Server"
+            "vsftpd" in lower -> "vsFTPd"
+            "proftpd" in lower -> "ProFTPD"
+            "pure-ftpd" in lower -> "Pure-FTPd"
+            "microsoft ftp" in lower -> "Microsoft FTP"
+            "file manager" in lower || "filemanager" in lower -> "File Manager+ FTP"
+            "mixplorer" in lower -> "MiXplorer FTP"
+            "primitive" in lower || "pftpd" in lower -> "Primitive FTPd"
+            "solid explorer" in lower -> "Solid Explorer FTP"
+            "swiftp" in lower -> "SwiFTP Server"
+            "synology" in lower -> "Synology FTP"
+            "service ready for new user" in lower || "apache" in lower || "mina" in lower -> "FTP Server"
+            else -> body.take(36).trim().ifBlank { fallbackName }
+        }
+    }
+
+    internal fun deriveFriendlyNameFromSshBanner(banner: String, fallbackName: String): String {
+        val clean = banner.trim()
+        val software = clean.substringAfter("SSH-2.0-", "").substringBefore(' ').trim()
+        val lower = clean.lowercase()
+        return when {
+            "openssh" in lower -> "OpenSSH SFTP"
+            "dropbear" in lower -> "Dropbear SFTP"
+            "mina" in lower || "sshd" in lower -> "SFTP Server"
+            software.isNotBlank() -> software.take(32)
+            else -> fallbackName
+        }
+    }
+
+    private fun readArpNeighborIps(allowedPrefixes: Set<String>): List<String> {
+        return runCatching {
+            val arpFile = File("/proc/net/arp")
+            if (!arpFile.exists() || !arpFile.canRead()) return@runCatching emptyList()
+            arpFile.readLines()
+                .drop(1)
+                .mapNotNull { line ->
+                    val cols = line.trim().split(Regex("\\s+"))
+                    if (cols.size < 4) return@mapNotNull null
+                    val ip = cols[0]
+                    val flags = cols[2]
+                    val mac = cols[3]
+                    if (flags == "0x0" || mac == "00:00:00:00:00:00") return@mapNotNull null
+                    val prefix = ip.substringBeforeLast('.', "")
+                    if (prefix in allowedPrefixes) ip else null
+                }
+        }.getOrDefault(emptyList())
     }
 }

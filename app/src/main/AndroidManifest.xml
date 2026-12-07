@@ -2,10 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Network & Wi-Fi inspection for FTP Server, FTP/SFTP/SMB Clients, and Cloud OAuth2 -->
+    <!-- Network & Wi-Fi inspection for FTP Server, FTP/SFTP/SMB Clients, LAN mDNS, and Cloud OAuth2 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <!-- Foreground Service for explicit user-started Wi-Fi FTP Server -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

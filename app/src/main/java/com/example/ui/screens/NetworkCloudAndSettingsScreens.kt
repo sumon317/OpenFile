@@ -252,9 +252,11 @@ fun NetworkScreen(
                     it.port == hostToConnect.port
             }
         }
+        val defaultUsername = existingProfile?.username?.ifBlank { "" }
+            ?: if (hostToConnect.bannerOrName.contains("OpenFile", ignoreCase = true)) "openfile" else ""
         ConnectDiscoveredHostDialog(
             host = hostToConnect,
-            initialUsername = existingProfile?.username?.ifBlank { "openfile" } ?: "openfile",
+            initialUsername = defaultUsername,
             initialShareName = existingProfile?.shareName.orEmpty(),
             initialAnonymous = existingProfile?.isAnonymous ?: false,
             hasSavedPassword = existingProfile?.secretAlias != null,

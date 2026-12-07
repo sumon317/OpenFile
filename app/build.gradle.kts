@@ -58,7 +58,7 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      // Use standard default Android debug keystore
+      signingConfig = signingConfigs.getByName("debugConfig")
     }
   }
   compileOptions {

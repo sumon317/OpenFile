@@ -119,9 +119,17 @@ object FtpServerEngine {
      * private IPv4 address. Never returns a public cellular WAN address.
      */
     fun resolveLocalLanIpAddress(): String {
+        return resolveAllLocalLanIpAddresses().firstOrNull() ?: "127.0.0.1"
+    }
+
+    /**
+     * Resolves all active private IPv4 addresses across Wi-Fi, hotspot, Wi-Fi Direct, USB tether,
+     * and Ethernet interfaces, ordered by local-network priority.
+     */
+    fun resolveAllLocalLanIpAddresses(): List<String> {
         return runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            val preferredPrefixes = listOf("ap", "softap", "p2p", "wlan", "swlan", "tiwlan", "wigig", "rndis", "eth", "en")
+            val preferredPrefixes = listOf("wlan", "swlan", "ap", "softap", "p2p", "tiwlan", "wigig", "eth", "en", "rndis")
             val candidates = mutableListOf<Pair<String, String>>()
 
             for (nif in interfaces) {
@@ -137,18 +145,19 @@ object FtpServerEngine {
                     }
                 }
             }
+
+            val ordered = linkedSetOf<String>()
             // Prioritize standard Android hotspot (192.168.43.x) and Wi-Fi Direct (192.168.49.x)
-            val hotspotCandidate = candidates.firstOrNull {
-                it.second.startsWith("192.168.43.") || it.second.startsWith("192.168.49.")
-            }
-            if (hotspotCandidate != null) return@runCatching hotspotCandidate.second
+            candidates
+                .filter { it.second.startsWith("192.168.43.") || it.second.startsWith("192.168.49.") }
+                .forEach { ordered.add(it.second) }
 
             for (prefix in preferredPrefixes) {
-                val match = candidates.firstOrNull { it.first.startsWith(prefix) }
-                if (match != null) return@runCatching match.second
+                candidates.filter { it.first.startsWith(prefix) }.forEach { ordered.add(it.second) }
             }
-            candidates.firstOrNull()?.second ?: "127.0.0.1"
-        }.getOrDefault("127.0.0.1")
+            candidates.forEach { ordered.add(it.second) }
+            ordered.toList()
+        }.getOrDefault(emptyList())
     }
 
     /**
