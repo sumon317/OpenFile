@@ -23,8 +23,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import androidx.media.app.NotificationCompat.MediaStyle
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
@@ -32,16 +30,18 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
-import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 class MediaPlaybackForegroundService : Service() {
@@ -49,15 +49,12 @@ class MediaPlaybackForegroundService : Service() {
     private var exoPlayer: ExoPlayer? = null
     private var mediaSession: MediaSessionCompat? = null
     private var currentFile: FileReference? = null
-    private var playlist: List<FileReference> = emptyList()
-    private var currentIndex = 0
-    private var wasPlaying = true
-    private var progressJob: Job? = null
     private var sleepTimerJob: Job? = null
     private var isForegroundServiceStarted = false
-    private var retriedWithFfmpegUri: String? = null
+    private var stoppedExplicitly = false
     private val mainScope = MainScope()
 
+    private var cachedArtworkUri: String? = null
     private var cachedTitle: String = ""
     private var cachedArtist: String = ""
     private var cachedArtwork: Bitmap? = null
@@ -73,6 +70,7 @@ class MediaPlaybackForegroundService : Service() {
         const val ACTION_SET_SHUFFLE = "com.openfile.manager.media.ACTION_SET_SHUFFLE"
         const val ACTION_SET_SPEED = "com.openfile.manager.media.ACTION_SET_SPEED"
         const val ACTION_SET_SLEEP_TIMER = "com.openfile.manager.media.ACTION_SET_SLEEP_TIMER"
+        const val ACTION_SYNC_STATE = "com.openfile.manager.media.ACTION_SYNC_STATE"
         const val ACTION_STOP = "com.openfile.manager.media.ACTION_STOP"
 
         const val EXTRA_FILE_PATH = "extra_file_path"
@@ -106,60 +104,29 @@ class MediaPlaybackForegroundService : Service() {
 
         private const val CHANNEL_ID = "openfile_media_playback_channel"
         private const val NOTIFICATION_ID = 4202
+        private const val MAX_NOTIFICATION_ART_PX = 256
     }
 
-    private val playerListener = object : Player.Listener {
+    // Lightweight listener solely for keeping MediaSession & Notification in sync.
+    // Track advancement (STATE_ENDED), FFmpeg error retry, and position tracking live in MediaPlaybackStateHolder.
+    private val sessionSyncListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
-            when (playbackState) {
-                Player.STATE_READY -> {
-                    MediaPlaybackStateHolder.updatePlaybackError(null)
-                    val d = exoPlayer?.duration?.takeIf { it > 0 } ?: 0L
-                    MediaPlaybackStateHolder.updateDuration(d)
-                    currentFile?.let { f ->
-                        updateMediaSessionMetadata(f, cachedTitle, cachedArtist, cachedArtwork)
-                    }
-                    updateMediaSessionState()
-                    updateNotification()
+            if (playbackState == Player.STATE_READY) {
+                currentFile?.let { f ->
+                    updateMediaSessionMetadata(f, cachedTitle, cachedArtist, cachedArtwork)
                 }
-                Player.STATE_ENDED -> handlePlaybackEnded()
-                else -> {}
-            }
-        }
-
-        override fun onAudioSessionIdChanged(audioSessionId: Int) {
-            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
-                EqualizerEngine.attachAudioSession(audioSessionId)
+                updateMediaSessionState()
+                updateNotification()
             }
         }
 
         override fun onIsPlayingChanged(playing: Boolean) {
-            wasPlaying = playing
-            MediaPlaybackStateHolder.updateIsPlaying(playing)
             updateMediaSessionState()
             if (playing) {
-                startPositionTracker()
                 ensureSleepTimerTicking()
             } else {
-                stopPositionTracker()
                 sleepTimerJob?.cancel()
             }
-            updateNotification()
-        }
-
-        override fun onPlayerError(error: PlaybackException) {
-            val activeFile = currentFile
-            val decoderMgr = MediaPlaybackStateHolder.audioDecoderManager
-            if (activeFile != null && decoderMgr != null && retriedWithFfmpegUri != activeFile.uriOrPath) {
-                retriedWithFfmpegUri = activeFile.uriOrPath
-                runCatching {
-                    decoderMgr.selectAudioDecoder(NextDecoderMode.FFMPEG)
-                    playTrackAtCurrentIndex(activeFile)
-                    return
-                }
-            }
-            MediaPlaybackStateHolder.updatePlaybackError(error.localizedMessage ?: "Playback error")
-            MediaPlaybackStateHolder.updateIsPlaying(false)
-            updateMediaSessionState()
             updateNotification()
         }
 
@@ -168,7 +135,6 @@ class MediaPlaybackForegroundService : Service() {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            MediaPlaybackStateHolder.updateCurrentPosition(newPosition.positionMs.coerceAtLeast(0L))
             updateMediaSessionState()
         }
     }
@@ -182,6 +148,7 @@ class MediaPlaybackForegroundService : Service() {
         mediaSession = MediaSessionCompat(this, "OpenFileMediaPlayback").apply {
             setCallback(object : MediaSessionCompat.Callback() {
                 override fun onPlay() {
+                    exoPlayer?.playWhenReady = true
                     exoPlayer?.play()
                 }
 
@@ -190,11 +157,11 @@ class MediaPlaybackForegroundService : Service() {
                 }
 
                 override fun onSkipToNext() {
-                    playNext()
+                    MediaPlaybackStateHolder.skipNext(this@MediaPlaybackForegroundService)
                 }
 
                 override fun onSkipToPrevious() {
-                    playPrevious()
+                    MediaPlaybackStateHolder.skipPrevious(this@MediaPlaybackForegroundService)
                 }
 
                 override fun onSeekTo(pos: Long) {
@@ -204,18 +171,38 @@ class MediaPlaybackForegroundService : Service() {
                 }
 
                 override fun onStop() {
+                    stoppedExplicitly = true
                     stopSelf()
                 }
             })
             isActive = true
         }
 
-        EqualizerEngine.initialize(this)
+        runCatching { EqualizerEngine.initialize(this) }
         exoPlayer = MediaPlaybackStateHolder.getOrCreatePlayer(this).apply {
-            addListener(playerListener)
+            addListener(sessionSyncListener)
             val sid = audioSessionId
             if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
-                EqualizerEngine.attachAudioSession(sid)
+                runCatching { EqualizerEngine.attachAudioSession(sid) }
+            }
+        }
+
+        // Automatically sync notification & MediaSession whenever MediaPlaybackStateHolder advances or switches tracks.
+        mainScope.launch {
+            MediaPlaybackStateHolder.currentFile.collectLatest { activeFile ->
+                currentFile = activeFile
+                if (activeFile != null) {
+                    if (cachedArtworkUri != activeFile.uriOrPath) {
+                        loadMetadataAndNotify(activeFile)
+                    } else {
+                        updateMediaSessionState()
+                        updateNotification()
+                    }
+                } else {
+                    cachedArtworkUri = null
+                    cachedArtwork = null
+                    updateNotification()
+                }
             }
         }
     }
@@ -240,22 +227,46 @@ class MediaPlaybackForegroundService : Service() {
                         } else {
                             pl.indexOfFirst { it.matchesMedia(fileRef) }.coerceAtLeast(0)
                         }
-                        setPlaylist(pl, resolvedIndex)
+                        currentFile = pl.getOrNull(resolvedIndex) ?: fileRef
+                        if (!MediaPlaybackStateHolder.isSameTrackLoaded(fileRef) ||
+                            !MediaPlaybackStateHolder.wasRecentlyStartedByController(fileRef)
+                        ) {
+                            MediaPlaybackStateHolder.loadAndPlayTrack(this, currentFile!!, pl, resolvedIndex)
+                        } else {
+                            MediaPlaybackStateHolder.syncActivePlayerRepeatMode()
+                            exoPlayer?.let { p ->
+                                if (!p.playWhenReady) p.playWhenReady = true
+                                if (!p.isPlaying) p.play()
+                            }
+                        }
+                        loadMetadataAndNotify(currentFile!!)
                     }
                 }
                 ACTION_PLAY -> {
-                    exoPlayer?.playWhenReady = true
-                    exoPlayer?.play()
+                    exoPlayer?.let { p ->
+                        p.playWhenReady = true
+                        p.play()
+                    }
+                    ensureSleepTimerTicking()
+                    updateMediaSessionState()
+                    updateNotification()
                 }
                 ACTION_PAUSE -> {
                     exoPlayer?.pause()
                     if (currentFile == null && (exoPlayer?.mediaItemCount ?: 0) == 0) {
                         stopForegroundAndRemove()
                         stopSelf()
+                    } else {
+                        updateMediaSessionState()
+                        updateNotification()
                     }
                 }
-                ACTION_NEXT -> playNext()
-                ACTION_PREVIOUS -> playPrevious()
+                ACTION_NEXT -> {
+                    MediaPlaybackStateHolder.skipNext(this)
+                }
+                ACTION_PREVIOUS -> {
+                    MediaPlaybackStateHolder.skipPrevious(this)
+                }
                 ACTION_SEEK -> {
                     val position = intent.getLongExtra(EXTRA_POSITION, 0L)
                     exoPlayer?.seekTo(position)
@@ -265,7 +276,7 @@ class MediaPlaybackForegroundService : Service() {
                 ACTION_SET_REPEAT_MODE -> {
                     val mode = intent.getIntExtra(EXTRA_REPEAT_MODE, Player.REPEAT_MODE_OFF)
                     MediaPlaybackStateHolder.updateRepeatMode(mode)
-                    syncPlayerRepeatMode()
+                    MediaPlaybackStateHolder.syncActivePlayerRepeatMode()
                 }
                 ACTION_SET_SHUFFLE -> {
                     val shuffle = intent.getBooleanExtra(EXTRA_SHUFFLE, false)
@@ -280,10 +291,21 @@ class MediaPlaybackForegroundService : Service() {
                 ACTION_SET_SLEEP_TIMER -> {
                     val minutes = intent.getIntExtra(EXTRA_SLEEP_TIMER_MINUTES, 0)
                     MediaPlaybackStateHolder.setSleepTimer(minutes)
-                    syncPlayerRepeatMode()
+                    MediaPlaybackStateHolder.syncActivePlayerRepeatMode()
                     ensureSleepTimerTicking()
                 }
+                ACTION_SYNC_STATE -> {
+                    val active = MediaPlaybackStateHolder.currentFile.value
+                    currentFile = active
+                    if (active != null && cachedArtworkUri != active.uriOrPath) {
+                        loadMetadataAndNotify(active)
+                    } else {
+                        updateMediaSessionState()
+                        updateNotification()
+                    }
+                }
                 ACTION_STOP -> {
+                    stoppedExplicitly = true
                     sleepTimerJob?.cancel()
                     exoPlayer?.stop()
                     stopForegroundAndRemove()
@@ -292,18 +314,6 @@ class MediaPlaybackForegroundService : Service() {
             }
         }
         return START_NOT_STICKY
-    }
-
-    private fun syncPlayerRepeatMode() {
-        val repeatModeVal = MediaPlaybackStateHolder.repeatMode.value
-        val sleepMins = MediaPlaybackStateHolder.sleepTimerMinutes.value
-        // Keep ExoPlayer at REPEAT_MODE_OFF for REPEAT_MODE_ALL (so STATE_ENDED advances playlist)
-        // and whenever "End of current track" sleep timer (-1) is active (so STATE_ENDED stops cleanly).
-        exoPlayer?.repeatMode = if (repeatModeVal == Player.REPEAT_MODE_ONE && sleepMins != -1) {
-            Player.REPEAT_MODE_ONE
-        } else {
-            Player.REPEAT_MODE_OFF
-        }
     }
 
     private fun ensureSleepTimerTicking() {
@@ -325,31 +335,6 @@ class MediaPlaybackForegroundService : Service() {
                     }
                 }
             }
-        }
-    }
-
-    private fun startPositionTracker() {
-        progressJob?.cancel()
-        progressJob = mainScope.launch {
-            while (isActive) {
-                exoPlayer?.let { player ->
-                    val pos = player.currentPosition.coerceAtLeast(0L)
-                    MediaPlaybackStateHolder.updateCurrentPosition(pos)
-                    val d = player.duration
-                    if (d > 0L) {
-                        MediaPlaybackStateHolder.updateDuration(d)
-                    }
-                }
-                delay(500)
-            }
-        }
-    }
-
-    private fun stopPositionTracker() {
-        progressJob?.cancel()
-        progressJob = null
-        exoPlayer?.let { player ->
-            MediaPlaybackStateHolder.updateCurrentPosition(player.currentPosition.coerceAtLeast(0L))
         }
     }
 
@@ -428,180 +413,10 @@ class MediaPlaybackForegroundService : Service() {
         }
     }
 
-    private fun setPlaylist(newPlaylist: List<FileReference>, index: Int) {
-        playlist = newPlaylist
-        currentIndex = index.coerceIn(0, (playlist.size - 1).coerceAtLeast(0))
-        MediaPlaybackStateHolder.updatePlaylist(playlist, currentIndex)
-        currentFile = playlist.getOrNull(currentIndex)
-        MediaPlaybackStateHolder.updateCurrentFile(currentFile)
-        MediaPlaybackStateHolder.updateCurrentPosition(0L)
-        MediaPlaybackStateHolder.updateDuration(0L)
-        MediaPlaybackStateHolder.updatePlaybackError(null)
-        val file = currentFile ?: return
-        if (retriedWithFfmpegUri != file.uriOrPath) {
-            retriedWithFfmpegUri = null
-            runCatching { MediaPlaybackStateHolder.audioDecoderManager?.selectAudioDecoder(NextDecoderMode.AUTO) }
-        }
-        playTrackAtCurrentIndex(file)
-    }
-
-    private fun playTrackAtCurrentIndex(file: FileReference) {
-        val player = exoPlayer ?: return
-        val targetUri = MediaPlaybackStateHolder.resolvePlayableUri(file)
-        val holderRepeat = MediaPlaybackStateHolder.repeatMode.value
-        val speed = MediaPlaybackStateHolder.playbackSpeed.value
-        val alreadyStartedSame = player.currentMediaItem?.localConfiguration?.uri == targetUri &&
-            player.playbackState != Player.STATE_IDLE &&
-            player.playerError == null &&
-            MediaPlaybackStateHolder.wasRecentlyStartedByController(file)
-
-        if (!alreadyStartedSame) {
-            syncPlayerRepeatMode()
-            if (speed != 1.0f) {
-                player.setPlaybackSpeed(speed)
-            }
-            player.setMediaItem(MediaItem.fromUri(targetUri), /* resetPosition = */ true)
-            player.playWhenReady = true
-            player.prepare()
-        } else {
-            syncPlayerRepeatMode()
-        }
-        if (!player.playWhenReady) {
-            player.playWhenReady = true
-        }
-        if (!player.isPlaying) {
-            player.play()
-        }
-        if (player.isPlaying) {
-            startPositionTracker()
-        }
-        val readyDur = player.duration.takeIf { it > 0L }
-        if (readyDur != null) {
-            MediaPlaybackStateHolder.updateDuration(readyDur)
-        }
-        wasPlaying = true
-        MediaPlaybackStateHolder.updateIsPlaying(true)
-        loadMetadataAndNotify(file)
-    }
-
-    private fun createMediaItem(file: FileReference): MediaItem {
-        return MediaItem.fromUri(MediaPlaybackStateHolder.resolvePlayableUri(file))
-    }
-
-    private fun playNext() {
-        if (playlist.isEmpty()) return
-        var nextIndex = currentIndex + 1
-        val repeatModeVal = MediaPlaybackStateHolder.repeatMode.value
-        val shuffleModeVal = MediaPlaybackStateHolder.shuffleMode.value
-
-        when {
-            shuffleModeVal == 1 && playlist.size > 1 -> {
-                val candidates = playlist.indices.filter { it != currentIndex }
-                if (candidates.isNotEmpty()) {
-                    nextIndex = candidates.random()
-                }
-            }
-            nextIndex >= playlist.size -> {
-                if (repeatModeVal == Player.REPEAT_MODE_ALL) {
-                    nextIndex = 0
-                } else {
-                    exoPlayer?.pause()
-                    wasPlaying = false
-                    MediaPlaybackStateHolder.updateIsPlaying(false)
-                    updateMediaSessionState()
-                    updateNotification()
-                    return
-                }
-            }
-        }
-        if (nextIndex in playlist.indices) {
-            currentIndex = nextIndex
-            currentFile = playlist[currentIndex]
-            MediaPlaybackStateHolder.updatePlaylist(playlist, currentIndex)
-            MediaPlaybackStateHolder.updateCurrentFile(currentFile)
-            MediaPlaybackStateHolder.updateCurrentPosition(0L)
-            MediaPlaybackStateHolder.updateDuration(0L)
-            MediaPlaybackStateHolder.updatePlaybackError(null)
-            val file = currentFile ?: return
-            playTrackAtCurrentIndex(file)
-        }
-    }
-
-    private fun playPrevious() {
-        if (playlist.isEmpty()) return
-        if ((exoPlayer?.currentPosition ?: 0L) > 3000L) {
-            exoPlayer?.seekTo(0L)
-            MediaPlaybackStateHolder.updateCurrentPosition(0L)
-            exoPlayer?.play()
-            wasPlaying = true
-            MediaPlaybackStateHolder.updateIsPlaying(true)
-            updateMediaSessionState()
-            return
-        }
-        var prevIndex = currentIndex - 1
-        if (prevIndex < 0) {
-            val repeatModeVal = MediaPlaybackStateHolder.repeatMode.value
-            if (repeatModeVal == Player.REPEAT_MODE_ALL) {
-                prevIndex = playlist.size - 1
-            } else {
-                exoPlayer?.seekTo(0L)
-                MediaPlaybackStateHolder.updateCurrentPosition(0L)
-                updateMediaSessionState()
-                return
-            }
-        }
-        if (prevIndex in playlist.indices) {
-            currentIndex = prevIndex
-            currentFile = playlist[currentIndex]
-            MediaPlaybackStateHolder.updatePlaylist(playlist, currentIndex)
-            MediaPlaybackStateHolder.updateCurrentFile(currentFile)
-            MediaPlaybackStateHolder.updateCurrentPosition(0L)
-            MediaPlaybackStateHolder.updateDuration(0L)
-            MediaPlaybackStateHolder.updatePlaybackError(null)
-            val file = currentFile ?: return
-            playTrackAtCurrentIndex(file)
-        }
-    }
-
-    private fun handlePlaybackEnded() {
-        if (MediaPlaybackStateHolder.sleepTimerMinutes.value == -1) {
-            exoPlayer?.pause()
-            MediaPlaybackStateHolder.setSleepTimer(0)
-            syncPlayerRepeatMode()
-            wasPlaying = false
-            MediaPlaybackStateHolder.updateIsPlaying(false)
-            updateMediaSessionState()
-            updateNotification()
-            return
-        }
-
-        val repeatModeVal = MediaPlaybackStateHolder.repeatMode.value
-        val shuffleModeVal = MediaPlaybackStateHolder.shuffleMode.value
-
-        when {
-            repeatModeVal == Player.REPEAT_MODE_ONE -> {
-                exoPlayer?.seekTo(0L)
-                MediaPlaybackStateHolder.updateCurrentPosition(0L)
-                exoPlayer?.play()
-                wasPlaying = true
-                MediaPlaybackStateHolder.updateIsPlaying(true)
-                updateMediaSessionState()
-            }
-            repeatModeVal == Player.REPEAT_MODE_ALL || (shuffleModeVal == 1 && playlist.size > 1) || currentIndex < playlist.size - 1 -> {
-                playNext()
-            }
-            else -> {
-                wasPlaying = false
-                MediaPlaybackStateHolder.updateIsPlaying(false)
-                updateMediaSessionState()
-                updateNotification()
-            }
-        }
-    }
-
     private fun loadMetadataAndNotify(file: FileReference) {
+        cachedArtworkUri = file.uriOrPath
         cachedTitle = file.displayName.substringBeforeLast('.')
-        cachedArtist = "Loading..."
+        cachedArtist = "Unknown Artist"
         cachedArtwork = null
         updateMediaSessionMetadata(file, cachedTitle, cachedArtist, null)
         updateMediaSessionState()
@@ -632,16 +447,16 @@ class MediaPlaybackForegroundService : Service() {
         val playbackState = PlaybackStateCompat.Builder()
             .setActions(
                 PlaybackStateCompat.ACTION_PLAY or
-                PlaybackStateCompat.ACTION_PAUSE or
-                PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
-                PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
-                PlaybackStateCompat.ACTION_SEEK_TO or
-                PlaybackStateCompat.ACTION_PLAY_PAUSE or
-                PlaybackStateCompat.ACTION_STOP
+                    PlaybackStateCompat.ACTION_PAUSE or
+                    PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+                    PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+                    PlaybackStateCompat.ACTION_SEEK_TO or
+                    PlaybackStateCompat.ACTION_PLAY_PAUSE or
+                    PlaybackStateCompat.ACTION_STOP
             )
             .setState(state, position, playbackSpeed)
             .build()
-        mediaSession?.setPlaybackState(playbackState)
+        runCatching { mediaSession?.setPlaybackState(playbackState) }
     }
 
     private fun updateMediaSessionMetadata(file: FileReference, title: String, artist: String, artwork: Bitmap?) {
@@ -652,31 +467,42 @@ class MediaPlaybackForegroundService : Service() {
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
             .putString(MediaMetadataCompat.METADATA_KEY_ALBUM_ARTIST, artist)
             .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, dur)
-        if (artwork != null) {
+        if (artwork != null && !artwork.isRecycled) {
+            // Single compact <=256px bitmap key prevents Binder TransactionTooLargeException on OEM ROMs.
             meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
-            meta.putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, artwork)
         }
-        mediaSession?.setMetadata(meta.build())
+        runCatching { mediaSession?.setMetadata(meta.build()) }
     }
 
-    private fun decodeSampledBitmap(data: ByteArray, reqWidth: Int, reqHeight: Int): Bitmap? {
+    private fun decodeBoundedBitmap(data: ByteArray, maxDimPx: Int): Bitmap? {
         return try {
             val options = BitmapFactory.Options().apply {
                 inJustDecodeBounds = true
             }
             BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            val srcW = options.outWidth
+            val srcH = options.outHeight
+            if (srcW <= 0 || srcH <= 0) return null
+
             var inSampleSize = 1
-            if (options.outHeight > reqHeight || options.outWidth > reqWidth) {
-                val halfHeight = options.outHeight / 2
-                val halfWidth = options.outWidth / 2
-                while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-                    inSampleSize *= 2
-                }
+            while ((srcW / inSampleSize) > maxDimPx * 2 || (srcH / inSampleSize) > maxDimPx * 2) {
+                inSampleSize *= 2
             }
             options.inSampleSize = inSampleSize
             options.inJustDecodeBounds = false
-            options.inPreferredConfig = Bitmap.Config.ARGB_8888
-            BitmapFactory.decodeByteArray(data, 0, data.size, options)
+            options.inPreferredConfig = Bitmap.Config.RGB_565
+            val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: return null
+            val longest = max(decoded.width, decoded.height)
+            if (longest <= maxDimPx) {
+                decoded
+            } else {
+                val scale = maxDimPx.toFloat() / longest.toFloat()
+                val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+                val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+                val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                if (scaled !== decoded) decoded.recycle()
+                scaled
+            }
         } catch (_: Throwable) {
             null
         }
@@ -701,14 +527,14 @@ class MediaPlaybackForegroundService : Service() {
             val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
             val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() } ?: "Unknown Artist"
             val pic = retriever.embeddedPicture
-            val artwork = if (pic != null) decodeSampledBitmap(pic, 512, 512) else null
+            val artwork = if (pic != null) decodeBoundedBitmap(pic, MAX_NOTIFICATION_ART_PX) else null
             Triple(title, artist, artwork)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             Triple(null, "Unknown Artist", null)
         } finally {
             try {
                 retriever?.release()
-            } catch (_: Exception) {}
+            } catch (_: Throwable) {}
         }
     }
 
@@ -805,7 +631,7 @@ class MediaPlaybackForegroundService : Service() {
             builder.setProgress(dur.toInt(), currentPos.coerceIn(0L, dur).toInt(), false)
         }
 
-        val art = cachedArtwork ?: getDefaultArtwork()
+        val art = cachedArtwork?.takeIf { !it.isRecycled } ?: getDefaultArtwork()
         if (art != null) {
             builder.setLargeIcon(art)
         }
@@ -834,7 +660,7 @@ class MediaPlaybackForegroundService : Service() {
             drawable.setBounds(0, 0, canvas.width, canvas.height)
             drawable.draw(canvas)
             bitmap
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -843,21 +669,14 @@ class MediaPlaybackForegroundService : Service() {
         val intent = Intent(this, MediaPlaybackForegroundService::class.java).apply {
             this.action = action
         }
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            PendingIntent.getForegroundService(
-                this,
-                action.hashCode(),
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        } else {
-            PendingIntent.getService(
-                this,
-                action.hashCode(),
-                intent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-        }
+        // Use getService() for notification actions while service is already active to avoid
+        // Android 12–16 ForegroundServiceStartNotAllowedException on pause/skip actions.
+        return PendingIntent.getService(
+            this,
+            action.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun createContentIntent(): PendingIntent {
@@ -883,11 +702,13 @@ class MediaPlaybackForegroundService : Service() {
 
     private fun stopForegroundAndRemove() {
         if (isForegroundServiceStarted) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-            } else {
-                @Suppress("DEPRECATION")
-                stopForeground(true)
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
             }
             isForegroundServiceStarted = false
         }
@@ -897,17 +718,20 @@ class MediaPlaybackForegroundService : Service() {
         MediaPlaybackStateHolder.updateServiceRunning(false)
         sleepTimerJob?.cancel()
         mainScope.cancel()
-        stopPositionTracker()
-        exoPlayer?.removeListener(playerListener)
-        MediaPlaybackStateHolder.releasePlayer()
+        exoPlayer?.removeListener(sessionSyncListener)
+        if (stoppedExplicitly) {
+            MediaPlaybackStateHolder.releasePlayer()
+        }
         mediaSession?.run {
             isActive = false
             release()
         }
         mediaSession = null
         stopForegroundAndRemove()
-        val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        notificationManager.cancel(NOTIFICATION_ID)
+        runCatching {
+            val notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.cancel(NOTIFICATION_ID)
+        }
         cachedArtwork = null
         super.onDestroy()
     }

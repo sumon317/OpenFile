@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -15,11 +16,11 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -44,33 +45,43 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.datastore.MusicPlayerCustomSettings
+import com.example.core.datastore.MusicSwipeDirection
+import com.example.core.datastore.MusicSwipePhysics
 import com.example.core.media.MediaPlaybackController
 import com.example.core.model.FileReference
-import com.example.core.model.ProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 @Composable
 fun MiniPlayer(
     controller: MediaPlaybackController,
     onExpand: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val isPlaying by controller.isPlayingState.collectAsStateWithLifecycle()
     val currentPosition by controller.currentPositionState.collectAsStateWithLifecycle()
     val duration by controller.durationState.collectAsStateWithLifecycle()
@@ -101,6 +112,65 @@ fun MiniPlayer(
         }
     }
 
+    val currentOnExpand by rememberUpdatedState(onExpand)
+    val currentSettings by rememberUpdatedState(musicSettings)
+    val verticalThresholdPx = with(density) {
+        MusicSwipePhysics.verticalThresholdDp(musicSettings.verticalSwipeSensitivity).dp.toPx()
+    }
+    val horizontalThresholdPx = with(density) {
+        MusicSwipePhysics.horizontalThresholdDp(musicSettings.horizontalSwipeSensitivity).dp.toPx()
+    }
+
+    val swipeModifier = if (musicSettings.swipeGesturesEnabled &&
+        (musicSettings.swipeVerticalEnabled || musicSettings.swipeHorizontalEnabled)
+    ) {
+        Modifier.pointerInput(
+            musicSettings.swipeGesturesEnabled,
+            musicSettings.swipeVerticalEnabled,
+            musicSettings.swipeHorizontalEnabled,
+            verticalThresholdPx,
+            horizontalThresholdPx
+        ) {
+            var totalDragX = 0f
+            var totalDragY = 0f
+            detectDragGestures(
+                onDragStart = {
+                    totalDragX = 0f
+                    totalDragY = 0f
+                },
+                onDragCancel = {
+                    totalDragX = 0f
+                    totalDragY = 0f
+                },
+                onDragEnd = {
+                    val s = currentSettings
+                    val dir = MusicSwipePhysics.classifySwipe(
+                        totalDxPx = totalDragX,
+                        totalDyPx = totalDragY,
+                        horizontalThresholdPx = horizontalThresholdPx,
+                        verticalThresholdPx = verticalThresholdPx,
+                        allowHorizontal = s.swipeHorizontalEnabled,
+                        allowVertical = s.swipeVerticalEnabled
+                    )
+                    when (dir) {
+                        MusicSwipeDirection.UP, MusicSwipeDirection.DOWN -> currentOnExpand()
+                        MusicSwipeDirection.LEFT -> controller.next()
+                        MusicSwipeDirection.RIGHT -> controller.previous()
+                        null -> {}
+                    }
+                    totalDragX = 0f
+                    totalDragY = 0f
+                },
+                onDrag = { _, dragAmount ->
+                    totalDragX += dragAmount.x
+                    totalDragY += dragAmount.y
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
     AnimatedVisibility(
         visible = showMiniPlayer,
         enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
@@ -113,8 +183,10 @@ fun MiniPlayer(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 4.dp)
+                .then(swipeModifier)
                 .clickable(onClick = onExpand)
-                .height(72.dp),
+                .height(72.dp)
+                .testTag("mini_player_card"),
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ),
@@ -239,24 +311,34 @@ fun MiniPlayer(
     }
 }
 
-private fun decodeSampledBitmap(data: ByteArray, reqWidth: Int, reqHeight: Int): android.graphics.Bitmap? {
+private fun decodeBoundedMiniBitmap(data: ByteArray, maxDimPx: Int): Bitmap? {
     return try {
         val options = BitmapFactory.Options().apply {
             inJustDecodeBounds = true
         }
         BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        val srcW = options.outWidth
+        val srcH = options.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
         var inSampleSize = 1
-        if (options.outHeight > reqHeight || options.outWidth > reqWidth) {
-            val halfHeight = options.outHeight / 2
-            val halfWidth = options.outWidth / 2
-            while ((halfHeight / inSampleSize) >= reqHeight && (halfWidth / inSampleSize) >= reqWidth) {
-                inSampleSize *= 2
-            }
+        while ((srcW / inSampleSize) > maxDimPx * 2 || (srcH / inSampleSize) > maxDimPx * 2) {
+            inSampleSize *= 2
         }
         options.inSampleSize = inSampleSize
         options.inJustDecodeBounds = false
-        options.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
-        BitmapFactory.decodeByteArray(data, 0, data.size, options)
+        options.inPreferredConfig = Bitmap.Config.RGB_565
+        val decoded = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: return null
+        val longest = max(decoded.width, decoded.height)
+        if (longest <= maxDimPx) {
+            decoded
+        } else {
+            val scale = maxDimPx.toFloat() / longest.toFloat()
+            val targetW = (decoded.width * scale).roundToInt().coerceAtLeast(1)
+            val targetH = (decoded.height * scale).roundToInt().coerceAtLeast(1)
+            val scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+            if (scaled !== decoded) decoded.recycle()
+            scaled
+        }
     } catch (_: Throwable) {
         null
     }
@@ -286,14 +368,14 @@ private fun extractMiniPlayerMetadata(context: Context, file: FileReference): Mi
         val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }
         val picture = retriever.embeddedPicture
         val bitmap = if (picture != null) {
-            decodeSampledBitmap(picture, 256, 256)?.asImageBitmap()
+            decodeBoundedMiniBitmap(picture, 192)?.asImageBitmap()
         } else null
         MiniPlayerTrackMeta(bitmap, title, artist)
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
         MiniPlayerTrackMeta(null, null, null)
     } finally {
         try {
             retriever?.release()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 }

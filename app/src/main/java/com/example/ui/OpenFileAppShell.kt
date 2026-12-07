@@ -295,6 +295,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                         onTriggerUndo = { undoAction?.let { viewModel.performUndo(it) } },
                         onDismissUndo = { viewModel.transferEngine.dismissUndoBanner() },
                         mediaPlaybackController = viewModel.mediaPlaybackController,
+                        musicPlayerSettings = settings.musicPlayerSettings,
                         onExpandMedia = {
                             val cur = viewModel.mediaCurrentFile.value
                             if (cur != null) {
@@ -444,6 +445,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                     onTriggerUndo = { undoAction?.let { viewModel.performUndo(it) } },
                     onDismissUndo = { viewModel.transferEngine.dismissUndoBanner() },
                     mediaPlaybackController = viewModel.mediaPlaybackController,
+                    musicPlayerSettings = settings.musicPlayerSettings,
                     onExpandMedia = {
                         val cur = viewModel.mediaCurrentFile.value
                         if (cur != null) {
@@ -681,6 +683,7 @@ private fun MainScaffoldContent(
     onTriggerUndo: () -> Unit,
     onDismissUndo: () -> Unit,
     mediaPlaybackController: com.example.core.media.MediaPlaybackController,
+    musicPlayerSettings: com.example.core.datastore.MusicPlayerCustomSettings = com.example.core.datastore.MusicPlayerCustomSettings(),
     onExpandMedia: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -888,7 +891,8 @@ private fun MainScaffoldContent(
                         onExpand = onExpandMedia,
                         onDismiss = {
                             mediaPlaybackController.stop()
-                        }
+                        },
+                        musicSettings = musicPlayerSettings
                     )
                 }
             }
@@ -1013,6 +1017,8 @@ private fun DestinationRouter(
                 onOpenArchiveSubFolder = { viewModel.openArchiveSubFolder(it) },
                 onViewArchive = { viewModel.inspectArchive(it) },
                 onClearRecentFiles = { viewModel.clearRecentFiles() },
+                onRecentFilterChange = { viewModel.setRecentFilesFilter(it) },
+                onRefreshRecentFiles = { viewModel.refreshRecentFiles() },
                 onToggleCategoryFolderView = { viewModel.setCategoryFolderViewMode(it) },
                 onNavigateUpCategoryFolder = { viewModel.closeCategoryFolder() },
                 onSaveScrollPosition = { key, idx, offset -> viewModel.saveScrollPosition(key, idx, offset) },
@@ -1115,7 +1121,15 @@ private fun DestinationRouter(
                 onDeleteBookmark = { bm -> viewModel.deleteBookmark(bm) },
                 onAddFavoriteDirectory = { path, title -> viewModel.addFavoriteDirectory(path, title) },
                 onNavigateToStorage = { viewModel.navigateToDestination(OpenFileDestination.INTERNAL_STORAGE) },
-                availableVolumes = volumes
+                availableVolumes = volumes,
+                onCopyBookmarks = { items, mode -> viewModel.copyBookmarksToClipboard(items, mode) },
+                onShareBookmarks = { items -> viewModel.shareBookmarks(items) },
+                onOpenBookmarkProperties = { bm -> viewModel.openBookmarkProperties(bm) },
+                onOpenBookmarkParentFolder = { bm -> viewModel.openBookmarkParentFolder(bm) },
+                onDeleteBookmarksFromDisk = { items, useTrash -> viewModel.deleteBookmarksFromStorage(items, useTrash) },
+                onRenameBookmarkOnDisk = { bm, newName -> viewModel.renameBookmarkOnStorage(bm, newName) },
+                confirmBeforeDelete = settings.confirmBeforeDelete,
+                moveToTrashByDefault = settings.moveToTrashByDefault
             )
         }
 

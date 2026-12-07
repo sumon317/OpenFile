@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -14,6 +15,7 @@ import com.example.core.model.ViewMode
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlin.math.abs
 
 private val Context.openFileDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "openfile_settings"
@@ -55,10 +57,14 @@ enum class CategoryFolderViewMode(val label: String) {
 }
 
 enum class ProgressBarPreset(val label: String, val description: String) {
-    STANDARD("Classic Line", "Smooth standard line with rounded thumb"),
-    WAVE_PILL("Pill Wave", "Modern rounded capsule track with elevated thumb"),
-    SEGMENTED("Segmented", "Segmented dash ticks with precision marker"),
-    MINIMAL_THIN("Minimal Thin", "Ultra-thin hairline line with micro indicator")
+    STANDARD("Classic Line", "Smooth standard track with crisp circular thumb"),
+    WAVE_PILL("Pill Wave", "Modern rounded capsule bar with gradient fill"),
+    SEGMENTED("Segmented", "Crisp studio segments with precision marker"),
+    MINIMAL_THIN("Minimal Thin", "Ultra-thin hairline rail with micro indicator"),
+    AUDIO_WAVEFORM("Audio Waveform", "Dynamic equalizer bars that illuminate with playback"),
+    NEON_GLOW("Neon Glow", "Luminous gradient beam with glowing playhead"),
+    DOTTED_BEADS("Dotted Beads", "Step-beaded matrix track with active highlights"),
+    RETRO_TAPE("Retro Meter", "Chunky cassette-style meter with needle handle")
 }
 
 enum class PlayButtonShape(val label: String) {
@@ -94,6 +100,54 @@ enum class PlayerFontSize(val label: String, val scaleFactor: Float) {
     LARGE("Large", 1.18f)
 }
 
+enum class MusicSwipeDirection {
+    LEFT, RIGHT, UP, DOWN
+}
+
+/**
+ * Pure gesture threshold & direction calculator for Music Player & Mini Player swipes.
+ * Sensitivity is in [0.1f..1.0f] where higher sensitivity = shorter drag distance required.
+ */
+object MusicSwipePhysics {
+    const val MIN_SENSITIVITY = 0.1f
+    const val MAX_SENSITIVITY = 1.0f
+    const val DEFAULT_VERTICAL_SENSITIVITY = 0.55f
+    const val DEFAULT_HORIZONTAL_SENSITIVITY = 0.72f
+
+    fun verticalThresholdDp(sensitivity: Float): Float {
+        val s = sensitivity.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
+        // 0.1 -> ~106dp, 0.55 -> ~63dp, 1.0 -> 20dp
+        return 115f - (s * 95f)
+    }
+
+    fun horizontalThresholdDp(sensitivity: Float): Float {
+        val s = sensitivity.coerceIn(MIN_SENSITIVITY, MAX_SENSITIVITY)
+        // 0.1 -> ~92dp, 0.72 -> ~39dp (responsive default), 1.0 -> 16dp
+        return 100f - (s * 84f)
+    }
+
+    fun classifySwipe(
+        totalDxPx: Float,
+        totalDyPx: Float,
+        horizontalThresholdPx: Float,
+        verticalThresholdPx: Float,
+        allowHorizontal: Boolean = true,
+        allowVertical: Boolean = true
+    ): MusicSwipeDirection? {
+        val absX = abs(totalDxPx)
+        val absY = abs(totalDyPx)
+        return when {
+            allowHorizontal && absX >= horizontalThresholdPx && absX >= absY * 1.15f -> {
+                if (totalDxPx < 0f) MusicSwipeDirection.LEFT else MusicSwipeDirection.RIGHT
+            }
+            allowVertical && absY >= verticalThresholdPx && absY >= absX * 1.15f -> {
+                if (totalDyPx < 0f) MusicSwipeDirection.UP else MusicSwipeDirection.DOWN
+            }
+            else -> null
+        }
+    }
+}
+
 data class MusicPlayerCustomSettings(
     val albumArtCornerRadiusDp: Int = 24,
     val isAlbumArtCircle: Boolean = false,
@@ -105,7 +159,13 @@ data class MusicPlayerCustomSettings(
     val playButtonCornerRadiusDp: Int = 36,
     val playerTheme: PlayerThemePreset = PlayerThemePreset.STUDIO_PURPLE,
     val fontStyle: PlayerFontStyle = PlayerFontStyle.DEFAULT,
-    val fontSize: PlayerFontSize = PlayerFontSize.STANDARD
+    val fontSize: PlayerFontSize = PlayerFontSize.STANDARD,
+    val showVisualizerPill: Boolean = false,
+    val swipeGesturesEnabled: Boolean = true,
+    val swipeVerticalEnabled: Boolean = true,
+    val swipeHorizontalEnabled: Boolean = true,
+    val verticalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY,
+    val horizontalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY
 )
 
 enum class FileOpenAction(val label: String, val description: String) {
@@ -167,6 +227,12 @@ class SettingsDataStore(private val context: Context) {
         val MUSIC_PLAYER_THEME = stringPreferencesKey("music_player_theme")
         val MUSIC_FONT_STYLE = stringPreferencesKey("music_font_style")
         val MUSIC_FONT_SIZE = stringPreferencesKey("music_font_size")
+        val MUSIC_SHOW_VISUALIZER_PILL = booleanPreferencesKey("music_show_visualizer_pill")
+        val MUSIC_SWIPE_ENABLED = booleanPreferencesKey("music_swipe_enabled")
+        val MUSIC_SWIPE_VERTICAL_ENABLED = booleanPreferencesKey("music_swipe_vertical_enabled")
+        val MUSIC_SWIPE_HORIZONTAL_ENABLED = booleanPreferencesKey("music_swipe_horizontal_enabled")
+        val MUSIC_SWIPE_VERTICAL_SENSITIVITY = floatPreferencesKey("music_swipe_vertical_sensitivity")
+        val MUSIC_SWIPE_HORIZONTAL_SENSITIVITY = floatPreferencesKey("music_swipe_horizontal_sensitivity")
     }
 
     val settingsFlow: Flow<AppSettingsState> = context.openFileDataStore.data.map { prefs ->
@@ -200,7 +266,17 @@ class SettingsDataStore(private val context: Context) {
             }.getOrDefault(PlayerFontStyle.DEFAULT),
             fontSize = runCatching {
                 PlayerFontSize.valueOf(prefs[Keys.MUSIC_FONT_SIZE] ?: PlayerFontSize.STANDARD.name)
-            }.getOrDefault(PlayerFontSize.STANDARD)
+            }.getOrDefault(PlayerFontSize.STANDARD),
+            showVisualizerPill = prefs[Keys.MUSIC_SHOW_VISUALIZER_PILL] ?: false,
+            swipeGesturesEnabled = prefs[Keys.MUSIC_SWIPE_ENABLED] ?: true,
+            swipeVerticalEnabled = prefs[Keys.MUSIC_SWIPE_VERTICAL_ENABLED] ?: true,
+            swipeHorizontalEnabled = prefs[Keys.MUSIC_SWIPE_HORIZONTAL_ENABLED] ?: true,
+            verticalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_VERTICAL_SENSITIVITY]
+                ?: MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY)
+                .coerceIn(MusicSwipePhysics.MIN_SENSITIVITY, MusicSwipePhysics.MAX_SENSITIVITY),
+            horizontalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY]
+                ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY)
+                .coerceIn(MusicSwipePhysics.MIN_SENSITIVITY, MusicSwipePhysics.MAX_SENSITIVITY)
         )
 
         AppSettingsState(
@@ -354,7 +430,15 @@ class SettingsDataStore(private val context: Context) {
                 }.getOrDefault(PlayerFontStyle.DEFAULT),
                 fontSize = runCatching {
                     PlayerFontSize.valueOf(prefs[Keys.MUSIC_FONT_SIZE] ?: PlayerFontSize.STANDARD.name)
-                }.getOrDefault(PlayerFontSize.STANDARD)
+                }.getOrDefault(PlayerFontSize.STANDARD),
+                showVisualizerPill = prefs[Keys.MUSIC_SHOW_VISUALIZER_PILL] ?: false,
+                swipeGesturesEnabled = prefs[Keys.MUSIC_SWIPE_ENABLED] ?: true,
+                swipeVerticalEnabled = prefs[Keys.MUSIC_SWIPE_VERTICAL_ENABLED] ?: true,
+                swipeHorizontalEnabled = prefs[Keys.MUSIC_SWIPE_HORIZONTAL_ENABLED] ?: true,
+                verticalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_VERTICAL_SENSITIVITY]
+                    ?: MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY).coerceIn(0.1f, 1.0f),
+                horizontalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY]
+                    ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY).coerceIn(0.1f, 1.0f)
             )
             val updated = transform(current)
             prefs[Keys.MUSIC_ART_RADIUS] = updated.albumArtCornerRadiusDp.coerceIn(0, 48)
@@ -368,6 +452,12 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.MUSIC_PLAYER_THEME] = updated.playerTheme.name
             prefs[Keys.MUSIC_FONT_STYLE] = updated.fontStyle.name
             prefs[Keys.MUSIC_FONT_SIZE] = updated.fontSize.name
+            prefs[Keys.MUSIC_SHOW_VISUALIZER_PILL] = updated.showVisualizerPill
+            prefs[Keys.MUSIC_SWIPE_ENABLED] = updated.swipeGesturesEnabled
+            prefs[Keys.MUSIC_SWIPE_VERTICAL_ENABLED] = updated.swipeVerticalEnabled
+            prefs[Keys.MUSIC_SWIPE_HORIZONTAL_ENABLED] = updated.swipeHorizontalEnabled
+            prefs[Keys.MUSIC_SWIPE_VERTICAL_SENSITIVITY] = updated.verticalSwipeSensitivity.coerceIn(0.1f, 1.0f)
+            prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY] = updated.horizontalSwipeSensitivity.coerceIn(0.1f, 1.0f)
         }
     }
 }

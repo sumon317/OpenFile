@@ -341,18 +341,21 @@ fun DocxViewer(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(
                             onClick = {
-                                try {
+                                runCatching {
                                     val resolvedUri = localFileRef?.let {
                                         AppManagerEngine.resolveShareableUri(context, it)
                                     } ?: file.uriOrPath.takeIf { it.startsWith("content://", ignoreCase = true) }?.let {
                                         Uri.parse(it)
                                     } ?: return@Button
-                                    val intent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(resolvedUri, file.mimeType.ifBlank { "application/msword" })
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, "Open with..."))
-                                } catch (_: Exception) {}
+                                    AppManagerEngine.launchExternalOpenIntent(
+                                        context = context,
+                                        uri = resolvedUri,
+                                        mimeType = file.mimeType.ifBlank { "application/msword" },
+                                        displayName = file.displayName,
+                                        forceChooser = true,
+                                        excludeSelf = true
+                                    )
+                                }
                             }
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))

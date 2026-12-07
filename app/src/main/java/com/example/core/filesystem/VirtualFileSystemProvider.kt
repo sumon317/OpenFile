@@ -1262,10 +1262,13 @@ class MediaStoreProvider(
                     )
                 }
                 FileCategory.RECENT_FILES -> {
-                    val selection = "${MediaStore.MediaColumns.SIZE} > 0"
+                    val thirtyDaysAgoSec = (System.currentTimeMillis() - RecentFilesEngine.RECENT_WINDOW_DAYS * RecentFilesEngine.DAY_MS) / 1000L
+                    val selection = "${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?"
+                    val selectionArgs = arrayOf(thirtyDaysAgoSec.toString())
                     queryMediaCollection(
                         collectionUri = MediaStore.Files.getContentUri("external"),
                         selection = selection,
+                        selectionArgs = selectionArgs,
                         sink = results
                     )
                 }
@@ -1298,11 +1301,14 @@ class MediaStoreProvider(
                 getOrScanSupplementalFiles(primaryRoot)
             }
 
+            val recentCutoffMs = System.currentTimeMillis() - RecentFilesEngine.RECENT_WINDOW_DAYS * RecentFilesEngine.DAY_MS
             for (ref in supplementalFiles) {
                 if (results.containsKey(ref.uriOrPath)) continue
                 val matches = when (category) {
                     FileCategory.LARGE_FILES -> ref.sizeBytes >= largeFileThresholdBytes
-                    FileCategory.RECENT_FILES -> !ref.isDirectory
+                    FileCategory.RECENT_FILES -> !RecentFilesEngine.isExcludedFromDeviceRecent(ref, showHidden = true) &&
+                        ref.sizeBytes > 0L &&
+                        ref.lastModifiedEpochMs >= recentCutoffMs
                     FileCategory.DOWNLOADS -> true
                     else -> ref.extension in category.extensions
                 }
@@ -1310,11 +1316,25 @@ class MediaStoreProvider(
                     results[ref.uriOrPath] = ref
                 }
             }
+            // Fallback for RECENT_FILES when no file was modified within 30 days: include newest supplemental files
+            if (category == FileCategory.RECENT_FILES && results.isEmpty()) {
+                supplementalFiles
+                    .asSequence()
+                    .filter { !RecentFilesEngine.isExcludedFromDeviceRecent(it, showHidden = true) && it.sizeBytes > 0L }
+                    .sortedByDescending { it.lastModifiedEpochMs }
+                    .take(100)
+                    .forEach { results.putIfAbsent(it.uriOrPath, it) }
+            }
         }
 
         when (category) {
             FileCategory.LARGE_FILES -> results.values.sortedByDescending { it.sizeBytes }
-            FileCategory.RECENT_FILES -> results.values.sortedByDescending { it.lastModifiedEpochMs }
+            FileCategory.RECENT_FILES -> results.values
+                .asSequence()
+                .filter { !RecentFilesEngine.isExcludedFromDeviceRecent(it, showHidden = true) && it.sizeBytes > 0L }
+                .sortedByDescending { it.lastModifiedEpochMs }
+                .take(RecentFilesEngine.MAX_RECENT_ITEMS)
+                .toList()
             FileCategory.IMAGES -> results.values.sortedByDescending { it.lastModifiedEpochMs }
             FileCategory.AUDIO, FileCategory.VIDEOS, FileCategory.DOCUMENTS -> results.values.sortedBy { it.displayName.lowercase() }
             else -> results.values.sortedByDescending { it.lastModifiedEpochMs }
@@ -1425,15 +1445,19 @@ class MediaStoreProvider(
                     val ext = name.substringAfterLast('.', "").lowercase()
 
                     if (!rawPath.isNullOrBlank() && rawPath.startsWith("/")) {
+                        val backingFile = File(rawPath)
+                        if (backingFile.isDirectory || !backingFile.exists()) continue
                         val parentPath = rawPath.substringBeforeLast('/', "").ifEmpty { null }
+                        val actualModifiedMs = backingFile.lastModified().takeIf { it > 0L } ?: (dateSec * 1000L)
+                        val actualSize = backingFile.length().takeIf { it > 0L } ?: size
                         sink[rawPath] = FileReference(
                             providerType = ProviderType.LOCAL,
                             uriOrPath = rawPath,
                             displayName = name,
                             parentUriOrPath = parentPath,
                             isDirectory = false,
-                            sizeBytes = size,
-                            lastModifiedEpochMs = dateSec * 1000L,
+                            sizeBytes = actualSize,
+                            lastModifiedEpochMs = actualModifiedMs,
                             mimeType = mime,
                             extension = ext,
                             isHidden = name.startsWith(".") || isPathInsideHiddenDirectory(rawPath) || isPathInsideHiddenDirectory(parentPath),
@@ -1491,12 +1515,12 @@ class MediaStoreProvider(
                 arrayOf(largeFileThresholdBytes.toString())
             )
 
-            val fourteenDaysAgoSec = (System.currentTimeMillis() - 14L * 24 * 3600 * 1000) / 1000L
+            val thirtyDaysAgoSec = (System.currentTimeMillis() - RecentFilesEngine.RECENT_WINDOW_DAYS * RecentFilesEngine.DAY_MS) / 1000L
             counts[FileCategory.RECENT_FILES] = countCursor(
                 MediaStore.Files.getContentUri("external"),
-                "${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
-                arrayOf(fourteenDaysAgoSec.toString())
-            )
+                "${MediaStore.MediaColumns.SIZE} > 0 AND ${MediaStore.MediaColumns.DATE_MODIFIED} >= ?",
+                arrayOf(thirtyDaysAgoSec.toString())
+            ).coerceAtMost(RecentFilesEngine.MAX_RECENT_ITEMS)
         }
         runCatching {
             val userApps = context.packageManager.getInstalledApplications(0).count {

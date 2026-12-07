@@ -1123,23 +1123,6 @@ fun FilePropertiesModalSheet(
                 }
             }
 
-            HorizontalDivider()
-            Text(
-                text = "Advertised Provider Capabilities",
-                style = MaterialTheme.typography.titleSmall
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                file.capabilities.forEach { cap ->
-                    AssistChip(
-                        onClick = {},
-                        label = { Text(cap.name, style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
-            }
-
             if (!file.isDirectory) {
                 OutlinedButton(
                     onClick = { onOpenExternal(file) },

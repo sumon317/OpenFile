@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -75,6 +76,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lan
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.SelectAll
@@ -146,6 +148,8 @@ import com.example.core.filesystem.ClipboardMode
 import com.example.core.filesystem.ClipboardState
 import com.example.core.filesystem.FileSortAndFilterEngine
 import com.example.core.filesystem.NaturalOrderComparator
+import com.example.core.filesystem.RecentFilesEngine
+import com.example.core.filesystem.RecentFilesFilter
 import com.example.core.model.FileCategory
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
@@ -242,7 +246,7 @@ fun HomeScreen(
             else -> 3
         }
     }
-    val gridTiles = remember(categoryCounts, remoteProfilesCount, ftpState.isRunning, adaptiveShortcutColumns) {
+    val gridTiles = remember(categoryCounts, bookmarks, remoteProfilesCount, ftpState.isRunning, adaptiveShortcutColumns) {
         fun countLabel(cat: FileCategory, fallback: String): String {
             val c = categoryCounts[cat]
             return if (c != null) "$c items" else fallback
@@ -258,19 +262,11 @@ fun HomeScreen(
             ),
             HomeTileSpec(
                 label = "Favorites",
-                subtitle = if (bookmarks.isNotEmpty()) "${bookmarks.count { it.isDirectory }} folders" else "Liked Folders",
+                subtitle = if (bookmarks.isNotEmpty()) "${bookmarks.size} saved" else "Liked Folders",
                 icon = Icons.Filled.Favorite,
                 badgeColor = Color(0xFFE91E63),
                 testTag = "shortcut_favorites",
                 onClick = { onNavigateDestination(OpenFileDestination.BOOKMARKS) }
-            ),
-            HomeTileSpec(
-                label = "Downloads",
-                subtitle = countLabel(FileCategory.DOWNLOADS, "Folder"),
-                icon = Icons.Filled.Download,
-                badgeColor = Color(0xFF26A69A),
-                testTag = "shortcut_${OpenFileDestination.DOWNLOADS.route}",
-                onClick = { onNavigateDestination(OpenFileDestination.DOWNLOADS) }
             ),
             HomeTileSpec(
                 label = "Documents",
@@ -769,94 +765,7 @@ fun HomeScreen(
             }
         }
 
-        // Section 3: Favorite Folders
-        item(key = "pinned_bookmarks_section", contentType = "bookmarks_section") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Favorite,
-                        contentDescription = null,
-                        tint = Color(0xFFE91E63),
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Favorite Folders",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                TextButton(
-                    onClick = { onNavigateDestination(OpenFileDestination.BOOKMARKS) },
-                    modifier = Modifier.testTag("home_view_all_favorites_button")
-                ) {
-                    Text(if (bookmarks.isNotEmpty()) "View All (${bookmarks.size})" else "Manage")
-                }
-            }
-            if (bookmarks.isEmpty()) {
-                Surface(
-                    onClick = { onNavigateDestination(OpenFileDestination.BOOKMARKS) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth().testTag("home_empty_favorites_card")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .background(Color(0xFFE91E63).copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Filled.FavoriteBorder, contentDescription = null, tint = Color(0xFFE91E63), modifier = Modifier.size(20.dp))
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("No favorite folders yet", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
-                            Text("Tap here to add your frequent folders for 1-tap access", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                    }
-                }
-            } else {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    bookmarks.take(8).forEach { bm ->
-                        AssistChip(
-                            onClick = { onBookmarkClick(bm) },
-                            leadingIcon = {
-                                Icon(
-                                    if (bm.isDirectory) Icons.Filled.Folder else Icons.Filled.Bookmark,
-                                    contentDescription = null,
-                                    tint = if (bm.isDirectory) FolderAmber else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            trailingIcon = {
-                                Icon(
-                                    Icons.Filled.Favorite,
-                                    contentDescription = null,
-                                    tint = Color(0xFFE91E63),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            },
-                            label = { Text(bm.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Section 5: Recently Accessed Files
+        // Section 3: Recently Accessed Files
         item(key = "recent_files_header", contentType = "section_header") {
             val isSmallScreen = LocalConfiguration.current.screenWidthDp < 390
             Row(
@@ -1108,6 +1017,8 @@ fun FileBrowserScreen(
     onToggleShowHidden: (() -> Unit)? = null,
     onRequestSafForPath: ((String?) -> Unit)? = null,
     onClearRecentFiles: (() -> Unit)? = null,
+    onRecentFilterChange: ((RecentFilesFilter) -> Unit)? = null,
+    onRefreshRecentFiles: (() -> Unit)? = null,
     onToggleCategoryFolderView: ((CategoryFolderViewMode) -> Unit)? = null,
     onNavigateUpCategoryFolder: (() -> Unit)? = null,
     onSaveScrollPosition: ((key: String, index: Int, offset: Int) -> Unit)? = null,
@@ -1261,30 +1172,96 @@ fun FileBrowserScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Top Action & Search Strip
-        Row(
+        // Top Search Box (full-width & slim with generous text breathing room) + Action Toolbar Row directly beneath
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            OutlinedTextField(
-                value = browserState.searchQuery,
-                onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search...", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                trailingIcon = {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(
+                    width = if (isSearchFocused) 1.5.dp else 1.dp,
+                    color = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Search,
+                        contentDescription = null,
+                        tint = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (browserState.searchQuery.isEmpty()) {
+                            Text(
+                                text = "Search files & folders...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = browserState.searchQuery,
+                            onValueChange = onSearchQueryChange,
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    isHistoryManuallyOpen = false
+                                    if (onSearchSubmit != null) {
+                                        onSearchSubmit(browserState.searchQuery)
+                                    } else {
+                                        onSearchQueryChange(browserState.searchQuery)
+                                    }
+                                    focusManager.clearFocus()
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { focusState ->
+                                    isSearchFocused = focusState.isFocused
+                                    if (!focusState.isFocused) {
+                                        isHistoryManuallyOpen = false
+                                    }
+                                }
+                                .testTag("browser_search_input")
+                        )
+                    }
                     when {
                         browserState.searchQuery.isNotEmpty() -> {
-                            IconButton(onClick = { onSearchQueryChange("") }) {
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.size(32.dp)
+                            ) {
                                 Icon(Icons.Filled.Close, contentDescription = "Clear search", modifier = Modifier.size(18.dp))
                             }
                         }
                         searchHistory.isNotEmpty() -> {
                             IconButton(
                                 onClick = { isHistoryManuallyOpen = !isHistoryManuallyOpen },
-                                modifier = Modifier.testTag("browser_search_history_toggle")
+                                modifier = Modifier.size(32.dp).testTag("browser_search_history_toggle")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.History,
@@ -1294,150 +1271,137 @@ fun FileBrowserScreen(
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
                                     },
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        isHistoryManuallyOpen = false
-                        if (onSearchSubmit != null) {
-                            onSearchSubmit(browserState.searchQuery)
-                        } else {
-                            onSearchQueryChange(browserState.searchQuery)
-                        }
-                        focusManager.clearFocus()
-                    }
-                ),
-                singleLine = true,
+                }
+            }
+
+            // Action options row placed directly beneath the search bar
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .onFocusChanged { focusState ->
-                        isSearchFocused = focusState.isFocused
-                        if (!focusState.isFocused) {
-                            isHistoryManuallyOpen = false
+                    .fillMaxWidth()
+                    .testTag("browser_action_toolbar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // View Mode Toggle
+                IconButton(
+                    onClick = {
+                        onToggleViewMode(if (settings.defaultViewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST)
+                    },
+                    modifier = Modifier.size(36.dp).testTag("browser_toggle_view_mode")
+                ) {
+                    Icon(
+                        imageVector = if (settings.defaultViewMode == ViewMode.LIST) Icons.Filled.GridView else Icons.AutoMirrored.Filled.ViewList,
+                        contentDescription = "Toggle List or Grid view",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // Sort Menu
+                Box {
+                    IconButton(
+                        onClick = { showSortMenu = true },
+                        modifier = Modifier.size(36.dp).testTag("browser_sort_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort files", modifier = Modifier.size(20.dp))
+                    }
+                    DropdownMenu(
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false }
+                    ) {
+                        val activeSortField = browserState.currentSortField
+                        val activeSortOrder = browserState.currentSortOrder
+                        SortField.entries.forEach { field ->
+                            DropdownMenuItem(
+                                text = {
+                                    val active = activeSortField == field
+                                    Text(
+                                        text = if (active) "✓ Sort by ${field.label}" else "Sort by ${field.label}",
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    showSortMenu = false
+                                    onChangeSort(field, activeSortOrder)
+                                }
+                            )
+                        }
+                        HorizontalDivider()
+                        SortOrder.entries.forEach { order ->
+                            DropdownMenuItem(
+                                text = {
+                                    val active = activeSortOrder == order
+                                    Text(
+                                        text = if (active) "✓ ${order.label}" else order.label,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    showSortMenu = false
+                                    onChangeSort(activeSortField, order)
+                                }
+                            )
+                        }
+                        if (onToggleShowHidden != null) {
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (settings.showHiddenFiles) "✓ Show Hidden Files (.dot)" else "Show Hidden Files (.dot)",
+                                        fontWeight = if (settings.showHiddenFiles) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                onClick = {
+                                    showSortMenu = false
+                                    onToggleShowHidden()
+                                }
+                            )
                         }
                     }
-                    .testTag("browser_search_input")
-            )
-
-            // View Mode Toggle
-            IconButton(
-                onClick = {
-                    onToggleViewMode(if (settings.defaultViewMode == ViewMode.LIST) ViewMode.GRID else ViewMode.LIST)
-                },
-                modifier = Modifier.size(38.dp).testTag("browser_toggle_view_mode")
-            ) {
-                Icon(
-                    imageVector = if (settings.defaultViewMode == ViewMode.LIST) Icons.Filled.GridView else Icons.AutoMirrored.Filled.ViewList,
-                    contentDescription = "Toggle List or Grid view",
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-
-            // Sort Menu
-            Box {
-                IconButton(
-                    onClick = { showSortMenu = true },
-                    modifier = Modifier.size(38.dp).testTag("browser_sort_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort files", modifier = Modifier.size(20.dp))
                 }
-                DropdownMenu(
-                    expanded = showSortMenu,
-                    onDismissRequest = { showSortMenu = false }
-                ) {
-                    val activeSortField = browserState.currentSortField
-                    val activeSortOrder = browserState.currentSortOrder
-                    SortField.entries.forEach { field ->
-                        DropdownMenuItem(
-                            text = {
-                                val active = activeSortField == field
-                                Text(
-                                    text = if (active) "✓ Sort by ${field.label}" else "Sort by ${field.label}",
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                showSortMenu = false
-                                onChangeSort(field, activeSortOrder)
-                            }
+
+                if (browserState.currentDirectory != null) {
+                    val currentDir = browserState.currentDirectory
+                    val isCurrentDirFavorite = bookmarks.any { it.uriOrPath == currentDir.uriOrPath }
+                    IconButton(
+                        onClick = { onToggleBookmark(currentDir) },
+                        modifier = Modifier.size(36.dp).testTag("browser_favorite_current_dir_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isCurrentDirFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = if (isCurrentDirFavorite) "Remove from Favorites" else "Add to Favorites",
+                            tint = if (isCurrentDirFavorite) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    HorizontalDivider()
-                    SortOrder.entries.forEach { order ->
-                        DropdownMenuItem(
-                            text = {
-                                val active = activeSortOrder == order
-                                Text(
-                                    text = if (active) "✓ ${order.label}" else order.label,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                showSortMenu = false
-                                onChangeSort(activeSortField, order)
-                            }
+                    IconButton(
+                        onClick = { showNewFolderDialog = true },
+                        modifier = Modifier.size(36.dp).testTag("browser_new_folder_button")
+                    ) {
+                        Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Folder", modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(
+                        onClick = { showNewFileDialog = true },
+                        modifier = Modifier.size(36.dp).testTag("browser_new_file_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = "New Text File", modifier = Modifier.size(20.dp))
+                    }
+                } else if (browserState.activeCategoryFilter == FileCategory.RECENT_FILES && onRefreshRecentFiles != null) {
+                    IconButton(
+                        onClick = onRefreshRecentFiles,
+                        modifier = Modifier.size(36.dp).testTag("browser_refresh_recents_button")
+                    ) {
+                        Icon(
+                            Icons.Filled.Refresh,
+                            contentDescription = "Refresh Recent Files",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    if (onToggleShowHidden != null) {
-                        HorizontalDivider()
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (settings.showHiddenFiles) "✓ Show Hidden Files (.dot)" else "Show Hidden Files (.dot)",
-                                    fontWeight = if (settings.showHiddenFiles) FontWeight.Bold else FontWeight.Normal
-                                )
-                            },
-                            onClick = {
-                                showSortMenu = false
-                                onToggleShowHidden()
-                            }
-                        )
-                    }
-                }
-            }
-
-            if (browserState.currentDirectory != null) {
-                val currentDir = browserState.currentDirectory
-                val isCurrentDirFavorite = bookmarks.any { it.uriOrPath == currentDir.uriOrPath }
-                IconButton(
-                    onClick = { onToggleBookmark(currentDir) },
-                    modifier = Modifier.size(38.dp).testTag("browser_favorite_current_dir_button")
-                ) {
-                    Icon(
-                        imageVector = if (isCurrentDirFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                        contentDescription = if (isCurrentDirFavorite) "Remove from Favorites" else "Add to Favorites",
-                        tint = if (isCurrentDirFavorite) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                IconButton(
-                    onClick = { showNewFolderDialog = true },
-                    modifier = Modifier.size(38.dp).testTag("browser_new_folder_button")
-                ) {
-                    Icon(Icons.Filled.CreateNewFolder, contentDescription = "New Folder", modifier = Modifier.size(20.dp))
-                }
-                IconButton(
-                    onClick = { showNewFileDialog = true },
-                    modifier = Modifier.size(38.dp).testTag("browser_new_file_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.NoteAdd, contentDescription = "New Text File", modifier = Modifier.size(20.dp))
-                }
-            } else if (browserState.activeCategoryFilter == FileCategory.RECENT_FILES && onClearRecentFiles != null) {
-                IconButton(
-                    onClick = onClearRecentFiles,
-                    modifier = Modifier.size(38.dp).testTag("browser_clear_recents_button")
-                ) {
-                    Icon(
-                        Icons.Filled.DeleteForever,
-                        contentDescription = "Clear Recent Files",
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
                 }
             }
         }
@@ -1659,6 +1623,88 @@ fun FileBrowserScreen(
                             }
                         }
                     }
+                } else if (browserState.activeCategoryFilter == FileCategory.RECENT_FILES) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)) {
+                                Text(
+                                    text = "Recent & New Files",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val count = filteredItems.size
+                                val subtitle = when (browserState.recentFilesFilter) {
+                                    RecentFilesFilter.OPENED -> "$count recently opened ${if (count == 1) "file" else "files"}"
+                                    RecentFilesFilter.TODAY -> "$count ${if (count == 1) "file" else "files"} from today"
+                                    RecentFilesFilter.WEEK -> "$count ${if (count == 1) "file" else "files"} from last 7 days"
+                                    RecentFilesFilter.MONTH -> "$count ${if (count == 1) "file" else "files"} from last 30 days"
+                                    RecentFilesFilter.ALL -> "$count new & recent ${if (count == 1) "file" else "files"}"
+                                }
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            val hasOpenedHistory = browserState.recentFilesFilter == RecentFilesFilter.OPENED && filteredItems.isNotEmpty() ||
+                                filteredItems.any { RecentFilesEngine.isOpenedInApp(it) }
+                            if (onClearRecentFiles != null && hasOpenedHistory) {
+                                TextButton(
+                                    onClick = onClearRecentFiles,
+                                    modifier = Modifier.testTag("category_clear_recents_button"),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Delete,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        "Clear History",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+
+                        if (onRecentFilterChange != null) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                RecentFilesFilter.entries.forEach { filter ->
+                                    val selected = browserState.recentFilesFilter == filter
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = { onRecentFilterChange(filter) },
+                                        label = {
+                                            Text(
+                                                text = filter.label,
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("recent_filter_${filter.name}")
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else {
                     Row(
                         modifier = Modifier
@@ -1694,27 +1740,6 @@ fun FileBrowserScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (browserState.activeCategoryFilter == FileCategory.RECENT_FILES && onClearRecentFiles != null && filteredItems.isNotEmpty()) {
-                                TextButton(
-                                    onClick = onClearRecentFiles,
-                                    modifier = Modifier.testTag("category_clear_recents_button"),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.error
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        "Clear Recent",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-
                             // Toggle capsule [ All | Folders ]
                             Surface(
                                 shape = RoundedCornerShape(20.dp),
@@ -2088,20 +2113,39 @@ fun FileBrowserScreen(
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    Icons.Filled.FolderOpen,
+                                    imageVector = if (browserState.activeCategoryFilter == FileCategory.RECENT_FILES) Icons.Filled.History else Icons.Filled.FolderOpen,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.size(48.dp)
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = if (browserState.searchQuery.isNotEmpty()) {
-                                        "No files match '${browserState.searchQuery}'"
-                                    } else {
-                                        "This folder is empty"
+                                    text = when {
+                                        browserState.searchQuery.isNotEmpty() ->
+                                            "No files match '${browserState.searchQuery}'"
+                                        browserState.activeCategoryFilter == FileCategory.RECENT_FILES &&
+                                            browserState.recentFilesFilter == RecentFilesFilter.OPENED ->
+                                            "No recently opened files"
+                                        browserState.activeCategoryFilter == FileCategory.RECENT_FILES ->
+                                            "No recent or new files found"
+                                        else -> "This folder is empty"
                                     },
-                                    style = MaterialTheme.typography.titleMedium
+                                    style = MaterialTheme.typography.titleMedium,
+                                    textAlign = TextAlign.Center
                                 )
+                                if (browserState.activeCategoryFilter == FileCategory.RECENT_FILES && browserState.searchQuery.isEmpty()) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (browserState.recentFilesFilter == RecentFilesFilter.OPENED) {
+                                            "Files you open in OpenFile will appear here."
+                                        } else {
+                                            "New photos, downloads, and documents modified in this timeframe appear here."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                                 if (browserState.currentDirectory != null) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     OutlinedButton(onClick = { showNewFolderDialog = true }) {

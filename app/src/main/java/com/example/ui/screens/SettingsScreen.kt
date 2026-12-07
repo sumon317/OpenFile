@@ -190,7 +190,7 @@ fun SettingsScreen(
         matches("file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum", "sha", "verify", "saf", "sd", "usb", "folder", "category", "open", "viewer", "external")
 
     val showMusic = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.MUSIC) &&
-        matches("music", "audio", "player", "studio", "vinyl", "album", "art", "circle", "marquee", "progress", "wave", "play button", "font", "theme", "preset", "equalizer")
+        matches("music", "audio", "player", "studio", "vinyl", "album", "art", "circle", "marquee", "progress", "wave", "waveform", "neon", "retro", "beads", "play button", "font", "theme", "preset", "equalizer", "visualizer", "swipe", "gesture", "sensitivity")
 
     val showPrivacy = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.PRIVACY) &&
         matches("security", "privacy", "vault", "keystore", "credential", "password", "history", "recent", "purge", "clear", "encrypted")
@@ -1577,7 +1577,7 @@ private fun MusicPlayerStudioSection(
                                             .testTag("art_shape_rounded_chip")
                                     )
                                     StudioOptionTile(
-                                        label = "Circle",
+                                        label = "Normal Circle",
                                         icon = null,
                                         selected = musicSettings.isAlbumArtCircle,
                                         accent = activeAccent,
@@ -1622,9 +1622,9 @@ private fun MusicPlayerStudioSection(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("Rotate Circular Art", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                            Text("Rotate Normal Circle", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                             Text(
-                                                "Slowly spin circular artwork during playback",
+                                                "Full album cover in a circle — optionally spin while playing",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1636,6 +1636,26 @@ private fun MusicPlayerStudioSection(
                                         )
                                     }
                                 }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Audio Visualizer Pill", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Show non-rotating equalizer bars cleanly beneath the artwork",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = musicSettings.showVisualizerPill,
+                                    onCheckedChange = { checked -> onUpdate { it.copy(showVisualizerPill = checked) } },
+                                    modifier = Modifier.testTag("toggle_visualizer_pill")
+                                )
                             }
 
                             Row(
@@ -1862,6 +1882,125 @@ private fun MusicPlayerStudioSection(
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("font_size_${size.name}")
+                                    )
+                                }
+                            }
+                        }
+
+                        // Group 4: Swipe Gestures & Sensitivity
+                        StudioSubGroup(title = "SWIPE GESTURES & SENSITIVITY") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Enable Swipe Controls", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Control Mini Player and Full Player with directional swipes",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = musicSettings.swipeGesturesEnabled,
+                                    onCheckedChange = { checked -> onUpdate { it.copy(swipeGesturesEnabled = checked) } },
+                                    modifier = Modifier.testTag("toggle_swipe_gestures")
+                                )
+                            }
+
+                            if (musicSettings.swipeGesturesEnabled) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Up / Down Swipes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "Full: Down minimizes, Up opens Queue • Mini: Up or Down expands",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = musicSettings.swipeVerticalEnabled,
+                                        onCheckedChange = { checked -> onUpdate { it.copy(swipeVerticalEnabled = checked) } },
+                                        modifier = Modifier.testTag("toggle_swipe_vertical")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text("Left / Right Swipes", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        Text(
+                                            "Swipe left for Next song and right for Previous in Mini & Full players",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = musicSettings.swipeHorizontalEnabled,
+                                        onCheckedChange = { checked -> onUpdate { it.copy(swipeHorizontalEnabled = checked) } },
+                                        modifier = Modifier.testTag("toggle_swipe_horizontal")
+                                    )
+                                }
+
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Up / Down Sensitivity", style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            "${(musicSettings.verticalSwipeSensitivity * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = activeAccent
+                                        )
+                                    }
+                                    Slider(
+                                        value = musicSettings.verticalSwipeSensitivity,
+                                        onValueChange = { v ->
+                                            onUpdate { it.copy(verticalSwipeSensitivity = v.coerceIn(0.1f, 1.0f)) }
+                                        },
+                                        valueRange = 0.1f..1.0f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = activeAccent,
+                                            activeTrackColor = activeAccent
+                                        ),
+                                        modifier = Modifier.testTag("slider_vertical_swipe_sensitivity")
+                                    )
+                                }
+
+                                Column {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("Left / Right Sensitivity", style = MaterialTheme.typography.labelMedium)
+                                        Text(
+                                            "${(musicSettings.horizontalSwipeSensitivity * 100).toInt()}%",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = activeAccent
+                                        )
+                                    }
+                                    Slider(
+                                        value = musicSettings.horizontalSwipeSensitivity,
+                                        onValueChange = { v ->
+                                            onUpdate { it.copy(horizontalSwipeSensitivity = v.coerceIn(0.1f, 1.0f)) }
+                                        },
+                                        valueRange = 0.1f..1.0f,
+                                        colors = SliderDefaults.colors(
+                                            thumbColor = activeAccent,
+                                            activeTrackColor = activeAccent
+                                        ),
+                                        modifier = Modifier.testTag("slider_horizontal_swipe_sensitivity")
                                     )
                                 }
                             }
@@ -2134,6 +2273,98 @@ private fun MiniProgressBarPreview(
                     modifier = Modifier
                         .fillMaxWidth(0.55f)
                         .height(2.dp)
+                        .background(accent)
+                )
+            }
+        }
+        ProgressBarPreset.AUDIO_WAVEFORM -> {
+            val heights = listOf(4.dp, 9.dp, 12.dp, 6.dp, 11.dp, 5.dp, 12.dp, 8.dp, 10.dp, 6.dp, 9.dp, 5.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                heights.forEachIndexed { idx, h ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(h)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(if (idx < 7) accent else Color.White.copy(alpha = 0.22f))
+                    )
+                }
+            }
+        }
+        ProgressBarPreset.NEON_GLOW -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color.White.copy(alpha = 0.16f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.65f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(accent.copy(alpha = 0.30f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.65f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Brush.horizontalGradient(listOf(accent, Color.White.copy(alpha = 0.9f))))
+                )
+            }
+        }
+        ProgressBarPreset.DOTTED_BEADS -> {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                repeat(10) { idx ->
+                    val filled = idx < 6
+                    Box(
+                        modifier = Modifier
+                            .size(if (filled) 6.dp else 4.dp)
+                            .clip(CircleShape)
+                            .background(if (filled) accent else Color.White.copy(alpha = 0.24f))
+                    )
+                }
+            }
+        }
+        ProgressBarPreset.RETRO_TAPE -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Color(0xFF2B2E3C))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.60f)
+                        .height(3.5.dp)
+                        .clip(RoundedCornerShape(2.dp))
                         .background(accent)
                 )
             }

@@ -36,6 +36,8 @@ import com.example.core.filesystem.FileSortAndFilterEngine
 import com.example.core.filesystem.NaturalOrderComparator
 import com.example.core.filesystem.LocalFileSystemProvider
 import com.example.core.filesystem.MediaStoreProvider
+import com.example.core.filesystem.RecentFilesEngine
+import com.example.core.filesystem.RecentFilesFilter
 import com.example.core.filesystem.RecursiveFileSearchEngine
 import com.example.core.filesystem.SafDocumentProvider
 import com.example.core.filesystem.TransferQueueEngine
@@ -92,6 +94,7 @@ data class BrowserUiState(
     val recursiveSearchResults: List<FileReference>? = null,
     val isSearchingRecursively: Boolean = false,
     val activeCategoryFilter: FileCategory? = null,
+    val recentFilesFilter: RecentFilesFilter = RecentFilesFilter.ALL,
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
     val activeCategoryFolder: FileReference? = null,
     val inspectArchiveFile: FileReference? = null,
@@ -441,6 +444,26 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     _settings.value = persisted
                 }
         }
+        viewModelScope.launch {
+            mediaPlaybackController.currentFileState.collect { activeAudio ->
+                val state = _previewState.value ?: return@collect
+                if (activeAudio == null) return@collect
+                val cur = state.currentFile
+                val isPreviewAudio = cur.extension.lowercase() in FileCategory.AUDIO.extensions ||
+                    cur.mimeType.startsWith("audio/")
+                if (isPreviewAudio && !cur.matchesMedia(activeAudio)) {
+                    val activeQueue = com.example.core.media.MediaPlaybackStateHolder.playlist.value
+                        .takeIf { it.isNotEmpty() } ?: state.siblingMedia
+                    val nextIdx = activeQueue.indexOfFirst { it.matchesMedia(activeAudio) }.coerceAtLeast(0)
+                    _previewState.value = state.copy(
+                        currentFile = activeAudio,
+                        siblingMedia = activeQueue,
+                        initialMediaIndex = nextIdx
+                    )
+                    _previewFile.value = activeAudio
+                }
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             // Crash recovery: mark any stale RUNNING transfer jobs from a previous process death as INTERRUPTED
             runCatching {
@@ -529,7 +552,34 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 ).forEach { cat ->
                     kotlinx.coroutines.yield()
                     runCatching {
-                        val items = mediaStoreProvider.queryByCategory(cat, thresholdBytes)
+                        val rawItems = mediaStoreProvider.queryByCategory(cat, thresholdBytes)
+                        val items = if (cat == FileCategory.RECENT_FILES) {
+                            val stalePaths = mutableListOf<String>()
+                            val openedPairs = recentFiles.value.mapNotNull { rec ->
+                                if (rec.providerType == ProviderType.SAF.name) {
+                                    runCatching {
+                                        safProvider.fromTreeUri(Uri.parse(rec.uriOrPath), rec.displayName) to rec.lastAccessedAt
+                                    }.getOrNull()
+                                } else {
+                                    val f = File(rec.uriOrPath)
+                                    if (f.exists() && f.canRead() && !f.isDirectory) {
+                                        localProvider.toFileReference(f) to rec.lastAccessedAt
+                                    } else {
+                                        stalePaths.add(rec.uriOrPath)
+                                        null
+                                    }
+                                }
+                            }
+                            stalePaths.forEach { p -> runCatching { dao.removeRecentFile(p) } }
+                            RecentFilesEngine.mergeDeviceAndOpened(
+                                deviceFiles = rawItems,
+                                openedFiles = openedPairs,
+                                nowEpochMs = System.currentTimeMillis(),
+                                showHidden = true
+                            )
+                        } else {
+                            rawItems
+                        }
                         categoryCache[cat] = items
                         categoryCacheAt[cat] = System.currentTimeMillis()
                         if (cat != FileCategory.APPLICATIONS) {
@@ -1068,7 +1118,20 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         } else {
             defaultSortForCategory(category, currentSettings)
         }
-        val mode = currentSettings.categoryFolderViewMode
+        val mode = if (category == FileCategory.RECENT_FILES) {
+            CategoryFolderViewMode.ALL_FILES
+        } else {
+            currentSettings.categoryFolderViewMode
+        }
+        val activeRecentFilter = if (category == FileCategory.RECENT_FILES) {
+            if (_browserState.value.activeCategoryFilter == FileCategory.RECENT_FILES) {
+                _browserState.value.recentFilesFilter
+            } else {
+                RecentFilesFilter.ALL
+            }
+        } else {
+            RecentFilesFilter.ALL
+        }
         val nowMs = System.currentTimeMillis()
         val cachedAt = categoryCacheAt[category] ?: 0L
         val cached = categoryCache[category]?.takeIf { nowMs - cachedAt < 30_000L }
@@ -1077,7 +1140,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             }
         val initialFolder = if (mode == CategoryFolderViewMode.BY_FOLDER) preserveCategoryFolder else null
         val initialItems = if (cached != null) {
-            if (initialFolder != null) {
+            if (category == FileCategory.RECENT_FILES) {
+                val filteredRecent = RecentFilesEngine.applyFilter(cached, activeRecentFilter, nowMs)
+                if (sortField == SortField.DATE && sortOrder == SortOrder.DESCENDING) {
+                    filteredRecent
+                } else {
+                    runCatching { FileSortAndFilterEngine.sortFiles(filteredRecent, sortField, sortOrder) }.getOrDefault(filteredRecent)
+                }
+            } else if (initialFolder != null) {
                 val folderFiles = cached.filter { itemBelongsToFolder(it, initialFolder) }
                 if (folderFiles.isNotEmpty()) {
                     runCatching { FileSortAndFilterEngine.sortFiles(folderFiles, sortField, sortOrder) }.getOrDefault(folderFiles)
@@ -1102,6 +1172,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             recursiveSearchResults = null,
             isSearchingRecursively = false,
             activeCategoryFilter = category,
+            recentFilesFilter = activeRecentFilter,
             categoryFolderViewMode = mode,
             activeCategoryFolder = initialFolder,
             inspectArchiveFile = null,
@@ -1119,11 +1190,31 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 val combinedItems = if (category == FileCategory.RECENT_FILES) {
                     withContext(Dispatchers.IO) {
                         runCatching {
-                            val openedRefs = recentFiles.value.mapNotNull { rec ->
-                                val f = File(rec.uriOrPath)
-                                if (f.exists() && f.canRead() && !f.isDirectory) localProvider.toFileReference(f) else null
+                            val stalePaths = mutableListOf<String>()
+                            val openedPairs = recentFiles.value.mapNotNull { rec ->
+                                if (rec.providerType == ProviderType.SAF.name) {
+                                    runCatching {
+                                        val ref = safProvider.fromTreeUri(Uri.parse(rec.uriOrPath), rec.displayName)
+                                        ref to rec.lastAccessedAt
+                                    }.getOrNull()
+                                } else {
+                                    val f = File(rec.uriOrPath)
+                                    if (f.exists() && f.canRead() && !f.isDirectory) {
+                                        localProvider.toFileReference(f) to rec.lastAccessedAt
+                                    } else {
+                                        stalePaths.add(rec.uriOrPath)
+                                        null
+                                    }
+                                }
                             }
-                            (openedRefs + indexedItems).distinctBy { it.uriOrPath }
+                            // Prune deleted/moved local entries from Room DB so Home & Recent stay accurate
+                            stalePaths.forEach { path -> runCatching { dao.removeRecentFile(path) } }
+                            RecentFilesEngine.mergeDeviceAndOpened(
+                                deviceFiles = indexedItems,
+                                openedFiles = openedPairs,
+                                nowEpochMs = System.currentTimeMillis(),
+                                showHidden = true
+                            )
                         }.getOrDefault(indexedItems)
                     }
                 } else {
@@ -1132,8 +1223,21 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 categoryCache[category] = combinedItems
                 categoryCacheAt[category] = System.currentTimeMillis()
                 val visibleItems = if (currentSettings.showHiddenFiles) combinedItems else combinedItems.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
+                if (category == FileCategory.RECENT_FILES) {
+                    _categoryCounts.value = _categoryCounts.value + (FileCategory.RECENT_FILES to visibleItems.size)
+                }
                 var resolvedFolder = if (mode == CategoryFolderViewMode.BY_FOLDER) preserveCategoryFolder else null
-                val displayItems = if (resolvedFolder != null) {
+                val displayItems = if (category == FileCategory.RECENT_FILES) {
+                    val currentFilter = _browserState.value.recentFilesFilter
+                    val filteredRecent = RecentFilesEngine.applyFilter(visibleItems, currentFilter, System.currentTimeMillis())
+                    if (sortField == SortField.DATE && sortOrder == SortOrder.DESCENDING) {
+                        filteredRecent
+                    } else {
+                        withContext(Dispatchers.Default) {
+                            runCatching { FileSortAndFilterEngine.sortFiles(filteredRecent, sortField, sortOrder) }.getOrDefault(filteredRecent)
+                        }
+                    }
+                } else if (resolvedFolder != null) {
                     val folderFiles = visibleItems.filter { itemBelongsToFolder(it, resolvedFolder!!) }
                     if (folderFiles.isNotEmpty()) {
                         withContext(Dispatchers.Default) {
@@ -1175,6 +1279,44 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 )
             }
         }
+    }
+
+    fun setRecentFilesFilter(filter: RecentFilesFilter) {
+        val state = _browserState.value
+        if (state.activeCategoryFilter != FileCategory.RECENT_FILES) return
+        val rawList = categoryCache[FileCategory.RECENT_FILES]
+        if (rawList == null) {
+            _browserState.value = state.copy(recentFilesFilter = filter, selectedUris = emptySet())
+            openCategoryOrSpecialFolder(FileCategory.RECENT_FILES, state.currentSortField, state.currentSortOrder)
+            return
+        }
+        val showHidden = _settings.value.showHiddenFiles
+        val visibleItems = if (showHidden) rawList else rawList.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
+        val filtered = RecentFilesEngine.applyFilter(visibleItems, filter, System.currentTimeMillis())
+        val ordered = if (state.currentSortField == SortField.DATE && state.currentSortOrder == SortOrder.DESCENDING) {
+            filtered
+        } else {
+            runCatching {
+                FileSortAndFilterEngine.sortFiles(filtered, state.currentSortField, state.currentSortOrder)
+            }.getOrDefault(filtered)
+        }
+        _browserState.value = state.copy(
+            recentFilesFilter = filter,
+            items = ordered,
+            selectedUris = emptySet()
+        )
+    }
+
+    fun refreshRecentFiles() {
+        categoryCache.remove(FileCategory.RECENT_FILES)
+        categoryCacheAt.remove(FileCategory.RECENT_FILES)
+        mediaStoreProvider.invalidateSupplementalCache()
+        val state = _browserState.value
+        openCategoryOrSpecialFolder(
+            category = FileCategory.RECENT_FILES,
+            overrideSortField = state.currentSortField,
+            overrideSortOrder = state.currentSortOrder
+        )
     }
 
     fun setCategoryFolderViewMode(mode: CategoryFolderViewMode) {
@@ -1420,8 +1562,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         var mediaList = currentItems.filter {
             it.extension.lowercase() in targetCategory.extensions || it.mimeType.startsWith(mimePrefix)
         }
-        if (mediaList.isEmpty() || mediaList.none { it.matchesMedia(item) }) {
-            val localBacking = item.metadata["localBackingPath"]
+        if (mediaList.size <= 1 || mediaList.none { it.matchesMedia(item) }) {
+            val localBacking = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
                 ?: if (item.providerType == ProviderType.LOCAL) item.uriOrPath else null
             if (localBacking != null) {
                 val parent = File(localBacking).parentFile
@@ -1454,15 +1596,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun openMediaPreview(file: FileReference) {
         val isAudio = file.extension.lowercase() in FileCategory.AUDIO.extensions || file.mimeType.startsWith("audio/")
         val targetCategory = if (isAudio) FileCategory.AUDIO else FileCategory.VIDEOS
+        val mimePrefix = if (isAudio) "audio/" else "video/"
         val activeServicePlaylist = if (isAudio) com.example.core.media.MediaPlaybackStateHolder.playlist.value else emptyList()
-        var mediaList = if (activeServicePlaylist.any { it.matchesMedia(file) }) {
+        var mediaList = if (activeServicePlaylist.size > 1 && activeServicePlaylist.any { it.matchesMedia(file) }) {
             activeServicePlaylist
         } else {
-            _browserState.value.items.filter {
-                it.extension.lowercase() in targetCategory.extensions ||
-                    (isAudio && it.mimeType.startsWith("audio/")) ||
-                    (!isAudio && it.mimeType.startsWith("video/"))
-            }
+            resolveSiblingMediaPlaylist(file, targetCategory, mimePrefix).first
         }
         if (mediaList.isEmpty() || mediaList.none { it.matchesMedia(file) }) {
             mediaList = listOf(file)
@@ -1618,60 +1757,79 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         forceChooser: Boolean = false,
         fallbackToBuiltInPreview: Boolean = false
     ) {
-        if (isApkFile(item)) {
+        if (isApkFile(item) && !forceChooser) {
             installApkItem(item, openPropertiesOnFailure = false)
             return
         }
-        runCatching {
-            val resolvedMime = resolveMimeType(item)
-            val localBacking = item.metadata["localBackingPath"]?.let { File(it) }
-                ?: if (item.providerType == ProviderType.LOCAL) File(item.uriOrPath) else null
-            val uri = if (localBacking != null) {
-                AppManagerEngine.resolveShareableUri(context, localBacking)
-            } else {
-                Uri.parse(item.uriOrPath)
-            }
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, resolvedMime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val targetIntent = if (forceChooser) {
-                Intent.createChooser(intent, "Open ${item.displayName}").apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            } else {
-                intent
-            }
-            try {
-                context.startActivity(targetIntent)
-            } catch (e: Exception) {
-                // Try wildcard category MIME fallback (e.g. video/*, audio/*, image/*, text/*)
-                val wildcardMime = when {
-                    resolvedMime.startsWith("video/") -> "video/*"
-                    resolvedMime.startsWith("audio/") -> "audio/*"
-                    resolvedMime.startsWith("image/") -> "image/*"
-                    resolvedMime.startsWith("text/") -> "text/*"
-                    else -> null
-                }
-                if (wildcardMime != null && resolvedMime != wildcardMime) {
-                    intent.setDataAndType(uri, wildcardMime)
-                    val fallbackIntent = if (forceChooser) {
-                        Intent.createChooser(intent, "Open ${item.displayName}").apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
+        viewModelScope.launch {
+            val launchResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (isApkFile(item)) {
+                        val stagedApk = appManager.stageApkFromReference(item)
+                        val apkUri = AppManagerEngine.resolveApkUriForSystemInstaller(context, stagedApk)
+                        Triple(apkUri, AppManagerEngine.APK_MIME_TYPE, item.displayName)
                     } else {
-                        intent
+                        val resolvedMime = resolveMimeType(item)
+                        val localBacking = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+                            ?: if (item.providerType == ProviderType.LOCAL) File(item.uriOrPath) else null
+                        val uri = when {
+                            localBacking != null && localBacking.exists() && localBacking.isFile -> {
+                                AppManagerEngine.resolveShareableUri(context, localBacking)
+                            }
+                            item.uriOrPath.startsWith("content://", ignoreCase = true) -> {
+                                val parsed = Uri.parse(item.uriOrPath)
+                                // Stage non-shareable/restricted content URIs into app cache if readable
+                                runCatching {
+                                    val safeDir = File(context.cacheDir, "shared_open").apply { mkdirs() }
+                                    val safeName = item.displayName
+                                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                        .trimStart('.')
+                                        .take(100)
+                                        .ifBlank { "shared_file" }
+                                    val outFile = File(safeDir, "${System.currentTimeMillis()}_$safeName")
+                                    context.contentResolver.openInputStream(parsed)?.use { input ->
+                                        outFile.outputStream().use { output -> input.copyTo(output) }
+                                    }
+                                    if (outFile.exists() && outFile.length() > 0L) {
+                                        AppManagerEngine.resolveShareableUri(context, outFile)
+                                    } else {
+                                        parsed
+                                    }
+                                }.getOrDefault(parsed)
+                            }
+                            else -> Uri.parse(item.uriOrPath)
+                        }
+                        Triple(uri, resolvedMime, item.displayName)
                     }
-                    context.startActivity(fallbackIntent)
-                } else {
-                    throw e
                 }
             }
-        }.onFailure {
-            if (fallbackToBuiltInPreview && canPreviewBuiltIn(item)) {
-                _previewFile.value = item
-            } else {
-                showStatus("No app installed to open ${item.displayName}")
+
+            launchResult.onSuccess { (uri, mime, name) ->
+                AppManagerEngine.launchExternalOpenIntent(
+                    context = context,
+                    uri = uri,
+                    mimeType = mime,
+                    displayName = name,
+                    forceChooser = forceChooser,
+                    excludeSelf = true
+                ).onFailure {
+                    if (isApkFile(item)) {
+                        // Fallback directly to native system PackageInstaller if chooser failed
+                        installApkItem(item, openPropertiesOnFailure = false)
+                    } else if (fallbackToBuiltInPreview && canPreviewBuiltIn(item)) {
+                        openBuiltInPreview(item)
+                    } else {
+                        showStatus("No app installed to open ${item.displayName}")
+                    }
+                }
+            }.onFailure {
+                if (isApkFile(item)) {
+                    installApkItem(item, openPropertiesOnFailure = false)
+                } else if (fallbackToBuiltInPreview && canPreviewBuiltIn(item)) {
+                    openBuiltInPreview(item)
+                } else {
+                    showStatus("Unable to open ${item.displayName} externally")
+                }
             }
         }
     }
@@ -2043,6 +2201,30 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             }
                         )
                         runCatching { updateAnalysisReportOnRename(target, renamedRef) }
+                        // Keep Recent Files and Favorites in sync when an item is renamed on disk
+                        runCatching {
+                            val existingRecent = recentFiles.value.firstOrNull { it.uriOrPath == target.uriOrPath }
+                            if (existingRecent != null) {
+                                dao.removeRecentFile(target.uriOrPath)
+                                dao.upsertRecentFile(
+                                    existingRecent.copy(
+                                        uriOrPath = renamedRef.uriOrPath,
+                                        displayName = renamedRef.displayName,
+                                        parentUriOrPath = renamedRef.parentUriOrPath,
+                                        lastModifiedAt = renamedRef.lastModifiedEpochMs
+                                    )
+                                )
+                            }
+                            val existingBookmark = bookmarks.value.firstOrNull { it.uriOrPath == target.uriOrPath }
+                            if (existingBookmark != null) {
+                                dao.updateBookmark(
+                                    existingBookmark.copy(
+                                        title = if (existingBookmark.title == target.displayName) renamedRef.displayName else existingBookmark.title,
+                                        uriOrPath = renamedRef.uriOrPath
+                                    )
+                                )
+                            }
+                        }
                         if (_propertiesFile.value?.uriOrPath == target.uriOrPath) {
                             _propertiesFile.value = renamedRef
                         }
@@ -2143,6 +2325,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             items = _browserState.value.items.filterNot { it.uriOrPath in deletedPaths }
                         )
                         runCatching { updateAnalysisReportOnDelete(items) }
+                        // Remove deleted paths from Recent Files and Favorites so no ghost entries linger
+                        deletedPaths.forEach { path ->
+                            runCatching { dao.removeRecentFile(path) }
+                            runCatching { dao.deleteBookmarkByPath(path) }
+                        }
                         if (_propertiesFile.value?.uriOrPath in deletedPaths) {
                             closePropertiesSheet()
                         }
@@ -2363,12 +2550,21 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun openRecentFile(recent: RecentFileEntity) {
         viewModelScope.launch {
             val ref = withContext(Dispatchers.IO) {
-                val file = File(recent.uriOrPath)
-                if (file.exists()) localProvider.toFileReference(file) else null
+                if (recent.providerType == ProviderType.SAF.name) {
+                    runCatching { safProvider.fromTreeUri(Uri.parse(recent.uriOrPath), recent.displayName) }.getOrNull()
+                } else {
+                    val file = File(recent.uriOrPath)
+                    if (file.exists() && file.canRead() && !file.isDirectory) {
+                        localProvider.toFileReference(file)
+                    } else null
+                }
             }
             if (ref != null) {
                 onFileItemClicked(ref)
             } else {
+                runCatching { dao.removeRecentFile(recent.uriOrPath) }
+                categoryCache.remove(FileCategory.RECENT_FILES)
+                categoryCacheAt.remove(FileCategory.RECENT_FILES)
                 showStatus("Recent file '${recent.displayName}' was moved or deleted.")
             }
         }
@@ -2379,13 +2575,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             dao.clearRecentFiles()
             categoryCache.remove(FileCategory.RECENT_FILES)
             categoryCacheAt.remove(FileCategory.RECENT_FILES)
-            _categoryCounts.value = _categoryCounts.value + (FileCategory.RECENT_FILES to 0)
             if (_browserState.value.activeCategoryFilter == FileCategory.RECENT_FILES) {
-                _browserState.value = _browserState.value.copy(
-                    items = emptyList()
-                )
+                if (_browserState.value.recentFilesFilter == RecentFilesFilter.OPENED) {
+                    _browserState.value = _browserState.value.copy(items = emptyList())
+                } else {
+                    refreshRecentFiles()
+                }
             }
-            showStatus("Cleared recent files")
+            showStatus("Cleared recently opened history")
         }
     }
 
@@ -2442,6 +2639,91 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             dao.deleteBookmarkById(bookmark.id)
             showStatus("Removed '${bookmark.title}' from Favorites")
+        }
+    }
+
+    private suspend fun resolveBookmarkToFileReference(bm: BookmarkEntity): FileReference? = withContext(Dispatchers.IO) {
+        when (bm.providerType) {
+            ProviderType.SAF.name -> runCatching {
+                safProvider.fromTreeUri(Uri.parse(bm.uriOrPath), bm.title)
+            }.getOrNull()
+            else -> {
+                val file = File(bm.uriOrPath)
+                if (file.exists()) localProvider.toFileReference(file) else null
+            }
+        }
+    }
+
+    fun copyBookmarksToClipboard(items: List<BookmarkEntity>, mode: ClipboardMode) {
+        viewModelScope.launch {
+            val refs = items.mapNotNull { resolveBookmarkToFileReference(it) }
+            if (refs.isEmpty()) {
+                showStatus("Selected favorite item(s) no longer exist on storage")
+                return@launch
+            }
+            transferEngine.copyToClipboard(refs, mode)
+            val verb = if (mode == ClipboardMode.CUT) "Cut" else "Copied"
+            showStatus("$verb ${refs.size} item(s) to clipboard")
+        }
+    }
+
+    fun shareBookmarks(items: List<BookmarkEntity>) {
+        viewModelScope.launch {
+            val refs = items.mapNotNull { resolveBookmarkToFileReference(it) }.filter { !it.isDirectory }
+            if (refs.isEmpty()) {
+                showStatus("No shareable files selected")
+                return@launch
+            }
+            if (refs.size == 1) {
+                shareFileItem(refs.first())
+            } else {
+                shareFileItems(refs)
+            }
+        }
+    }
+
+    fun openBookmarkProperties(bm: BookmarkEntity) {
+        viewModelScope.launch {
+            val ref = resolveBookmarkToFileReference(bm)
+            if (ref != null) {
+                openPropertiesSheet(ref)
+            } else {
+                showStatus("Favorite '${bm.title}' no longer exists on storage")
+            }
+        }
+    }
+
+    fun openBookmarkParentFolder(bm: BookmarkEntity) {
+        viewModelScope.launch {
+            val ref = resolveBookmarkToFileReference(bm)
+            if (ref != null) {
+                openContainingFolder(ref)
+            } else {
+                showStatus("Containing folder not found for '${bm.title}'")
+            }
+        }
+    }
+
+    fun deleteBookmarksFromStorage(items: List<BookmarkEntity>, moveToTrash: Boolean) {
+        viewModelScope.launch {
+            val refs = items.mapNotNull { resolveBookmarkToFileReference(it) }
+            if (refs.isEmpty()) {
+                items.forEach { runCatching { dao.deleteBookmarkById(it.id) } }
+                showStatus("Removed missing favorite(s)")
+                return@launch
+            }
+            deleteItems(refs, moveToTrash)
+        }
+    }
+
+    fun renameBookmarkOnStorage(bm: BookmarkEntity, newName: String) {
+        viewModelScope.launch {
+            val ref = resolveBookmarkToFileReference(bm)
+            if (ref != null) {
+                renameItem(ref, newName)
+            } else {
+                showStatus("Favorite '${bm.title}' no longer exists on storage")
+            }
         }
     }
 

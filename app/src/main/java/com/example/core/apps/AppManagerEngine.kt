@@ -348,34 +348,63 @@ class AppManagerEngine(
             return runCatching {
                 FileProvider.getUriForFile(context, authority, file)
             }.getOrElse {
-                val stagingDir = prepareShareStagingDir(context)
-                val safeName = file.name
-                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .trimStart('.')
-                    .take(100)
-                    .ifBlank { "shared_file" }
-                val staged = File(stagingDir, "${System.currentTimeMillis()}_$safeName")
-                if (staged.canonicalFile != file.canonicalFile) {
-                    file.copyTo(staged, overwrite = true)
+                stageFileForShareProvider(context, file)
+            }.let { candidateUri ->
+                // Avoid exposing <root-path> URIs (/root/...) to external apps/installers because
+                // Android 11+ OEM FUSE layers frequently reject reads on root-path URIs.
+                if (candidateUri.path?.startsWith("/root/") == true) {
+                    runCatching { stageFileForShareProvider(context, file) }.getOrDefault(candidateUri)
+                } else {
+                    candidateUri
                 }
-                FileProvider.getUriForFile(context, authority, staged)
             }
+        }
+
+        private fun stageFileForShareProvider(context: Context, file: File): Uri {
+            val authority = "${context.packageName}.fileprovider"
+            val stagingDir = prepareShareStagingDir(context)
+            val safeName = file.name
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .trimStart('.')
+                .take(100)
+                .ifBlank { "shared_file" }
+            val staged = File(stagingDir, "${System.currentTimeMillis()}_$safeName")
+            if (staged.canonicalFile != file.canonicalFile) {
+                file.copyTo(staged, overwrite = true)
+            }
+            return FileProvider.getUriForFile(context, authority, staged)
         }
 
         fun resolveApkUriForSystemInstaller(context: Context, apkFile: File): Uri {
             val authority = "${context.packageName}.fileprovider"
-            return runCatching {
-                FileProvider.getUriForFile(context, authority, apkFile)
-            }.getOrElse {
+            // Always stage into app cache (<cache-path>) with a clean ASCII .apk filename when
+            // possible so OEM PackageInstallers (ColorOS, MIUI, OneUI, Pixel Android 14-16)
+            // never fail with "Problem parsing the package" due to external-path/root-path FUSE
+            // restrictions or special characters in filenames.
+            val stagedFile = runCatching {
                 val stagingDir = prepareApkStagingDir(context)
-                val safeName = apkFile.name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    .trimStart('.')
-                    .ifBlank { "staged_install.apk" }
-                val staged = File(stagingDir, safeName)
-                if (staged.absolutePath != apkFile.absolutePath) {
-                    apkFile.copyTo(staged, overwrite = true)
+                val canonicalStagingDir = stagingDir.canonicalFile
+                val canonicalApk = apkFile.canonicalFile
+                if (canonicalApk.parentFile == canonicalStagingDir && apkFile.name.endsWith(".apk", ignoreCase = true)) {
+                    apkFile
+                } else {
+                    val baseSafe = apkFile.nameWithoutExtension
+                        .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                        .trimStart('.')
+                        .take(80)
+                        .ifBlank { "staged_install" }
+                    val staged = File(stagingDir, "${baseSafe}_${apkFile.length()}.apk")
+                    if (!staged.exists() || staged.length() != apkFile.length()) {
+                        apkFile.copyTo(staged, overwrite = true)
+                    }
+                    staged
                 }
-                FileProvider.getUriForFile(context, authority, staged)
+            }.getOrDefault(apkFile)
+
+            return runCatching {
+                FileProvider.getUriForFile(context, authority, stagedFile)
+            }.getOrElse {
+                FileProvider.getUriForFile(context, authority, apkFile)
             }
         }
 
@@ -437,6 +466,7 @@ class AppManagerEngine(
         ): Intent {
             return Intent(action).apply {
                 setDataAndType(apkUri, APK_MIME_TYPE)
+                clipData = android.content.ClipData.newRawUri("apk", apkUri)
                 if (component != null) {
                     this.component = component
                 }
@@ -446,6 +476,114 @@ class AppManagerEngine(
                     putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
                 }
             }
+        }
+
+        /**
+         * Builds a resilient external ACTION_VIEW (or Chooser) intent with ClipData, explicit
+         * read URI grants to every resolved non-self handler, MIME widening fallback, and
+         * exclusion of OpenFile's own MainActivity so the user never gets stuck in a self-loop.
+         */
+        fun buildExternalOpenIntent(
+            context: Context,
+            uri: Uri,
+            mimeType: String,
+            displayName: String,
+            forceChooser: Boolean = true,
+            excludeSelf: Boolean = true
+        ): Intent {
+            val pm = context.packageManager
+            val normalizedMime = mimeType.ifBlank { "*/*" }
+            val candidateMimes = buildList {
+                add(normalizedMime)
+                val wildcard = when {
+                    normalizedMime.startsWith("video/", ignoreCase = true) -> "video/*"
+                    normalizedMime.startsWith("audio/", ignoreCase = true) -> "audio/*"
+                    normalizedMime.startsWith("image/", ignoreCase = true) -> "image/*"
+                    normalizedMime.startsWith("text/", ignoreCase = true) -> "text/*"
+                    else -> null
+                }
+                if (wildcard != null && !wildcard.equals(normalizedMime, ignoreCase = true)) {
+                    add(wildcard)
+                }
+                if (normalizedMime != "*/*" && !normalizedMime.equals(APK_MIME_TYPE, ignoreCase = true)) {
+                    add("*/*")
+                }
+            }
+
+            var chosenMime = normalizedMime
+            var externalMatches: List<android.content.pm.ResolveInfo> = emptyList()
+            for (candidateMime in candidateMimes) {
+                val probe = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, candidateMime)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val resolved = runCatching {
+                    pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+                }.getOrDefault(emptyList()).filter { info ->
+                    val pkg = info.activityInfo?.packageName
+                    !pkg.isNullOrBlank() && (!excludeSelf || pkg != context.packageName)
+                }
+                if (resolved.isNotEmpty()) {
+                    chosenMime = candidateMime
+                    externalMatches = resolved
+                    break
+                }
+            }
+
+            // Explicitly grant read permission to every external candidate so OEM choosers
+            // and PackageInstallers on Android 11-16 never fail reading FileProvider URIs.
+            if (uri.scheme.equals("content", ignoreCase = true)) {
+                externalMatches.mapNotNull { it.activityInfo?.packageName }.distinct().forEach { pkg ->
+                    runCatching {
+                        context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+            }
+
+            val baseIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, chosenMime)
+                clipData = android.content.ClipData.newRawUri(displayName.ifBlank { "file" }, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+
+            if (!forceChooser) {
+                return baseIntent
+            }
+
+            return Intent.createChooser(baseIntent, "Open $displayName").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (excludeSelf && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    putExtra(
+                        Intent.EXTRA_EXCLUDE_COMPONENTS,
+                        arrayOf(ComponentName(context.packageName, "com.example.MainActivity"))
+                    )
+                }
+            }
+        }
+
+        fun launchExternalOpenIntent(
+            context: Context,
+            uri: Uri,
+            mimeType: String,
+            displayName: String,
+            forceChooser: Boolean = true,
+            excludeSelf: Boolean = true
+        ): Result<Unit> = runCatching {
+            val intent = buildExternalOpenIntent(
+                context = context,
+                uri = uri,
+                mimeType = mimeType,
+                displayName = displayName,
+                forceChooser = forceChooser,
+                excludeSelf = excludeSelf
+            )
+            context.startActivity(intent)
         }
 
         fun commitPackageInstallerSession(context: Context, apkFile: File): Int {
@@ -465,7 +603,9 @@ class AppManagerEngine(
                     }
                     session.fsync(out)
                 }
-                val callbackIntent = Intent(context, ApkInstallSessionReceiver::class.java)
+                val callbackIntent = Intent(context, ApkInstallSessionReceiver::class.java).apply {
+                    `package` = context.packageName
+                }
                 val piFlags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
                 val statusIntent = PendingIntent.getBroadcast(
@@ -503,15 +643,14 @@ class AppManagerEngine(
 
             apkUriAttempt.getOrNull()?.let { apkUri ->
                 val candidates = resolveSystemInstallerCandidates(context, apkUri)
+                // Grant read permission to all discovered installer packages upfront
+                candidates.map { it.component.packageName }.distinct().forEach { pkg ->
+                    runCatching {
+                        context.grantUriPermission(pkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
                 for (candidate in candidates) {
                     val attempt = runCatching {
-                        runCatching {
-                            context.grantUriPermission(
-                                candidate.component.packageName,
-                                apkUri,
-                                Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            )
-                        }
                         val installIntent = buildTargetedInstallIntent(
                             action = candidate.action,
                             apkUri = apkUri,

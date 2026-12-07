@@ -2,8 +2,10 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Search
@@ -1697,6 +1700,7 @@ fun ApplicationsScreen(
 /**
  * Favorites & Liked Folders / Bookmarks Manager Screen.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun BookmarksScreen(
     bookmarks: List<BookmarkEntity>,
@@ -1705,12 +1709,31 @@ fun BookmarksScreen(
     onDeleteBookmark: (BookmarkEntity) -> Unit,
     onAddFavoriteDirectory: ((path: String, title: String?) -> Unit)? = null,
     onNavigateToStorage: (() -> Unit)? = null,
-    availableVolumes: List<StorageVolumeInfo> = emptyList()
+    availableVolumes: List<StorageVolumeInfo> = emptyList(),
+    onCopyBookmarks: ((List<BookmarkEntity>, ClipboardMode) -> Unit)? = null,
+    onShareBookmarks: ((List<BookmarkEntity>) -> Unit)? = null,
+    onOpenBookmarkProperties: ((BookmarkEntity) -> Unit)? = null,
+    onOpenBookmarkParentFolder: ((BookmarkEntity) -> Unit)? = null,
+    onDeleteBookmarksFromDisk: ((List<BookmarkEntity>, Boolean) -> Unit)? = null,
+    onRenameBookmarkOnDisk: ((BookmarkEntity, String) -> Unit)? = null,
+    confirmBeforeDelete: Boolean = true,
+    moveToTrashByDefault: Boolean = true
 ) {
     var selectedFilterIndex by remember { mutableIntStateOf(0) } // 0: Folders, 1: All, 2: Files
     var searchQuery by remember { mutableStateOf("") }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
+    var renameOnDiskTarget by remember { mutableStateOf<BookmarkEntity?>(null) }
+    var diskDeleteTargets by remember { mutableStateOf<List<BookmarkEntity>>(emptyList()) }
     var showAddFolderDialog by remember { mutableStateOf(false) }
+    var selectedBookmarkIds by remember { mutableStateOf(setOf<Long>()) }
+    var showMoreActionsMenu by remember { mutableStateOf(false) }
+
+    // Keep selection in sync if bookmarks change
+    val validIds = remember(bookmarks) { bookmarks.map { it.id }.toSet() }
+    val activeSelectedIds = remember(selectedBookmarkIds, validIds) {
+        selectedBookmarkIds.intersect(validIds)
+    }
+    val isSelectionMode = activeSelectedIds.isNotEmpty()
 
     val folderBookmarks = remember(bookmarks) { bookmarks.filter { it.isDirectory } }
     val fileBookmarks = remember(bookmarks) { bookmarks.filter { !it.isDirectory } }
@@ -1731,48 +1754,108 @@ fun BookmarksScreen(
         }
     }
 
+    val selectedBookmarks = remember(bookmarks, activeSelectedIds) {
+        bookmarks.filter { it.id in activeSelectedIds }
+    }
+
+    fun toggleSelection(id: Long) {
+        selectedBookmarkIds = if (id in activeSelectedIds) {
+            activeSelectedIds - id
+        } else {
+            activeSelectedIds + id
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .testTag("bookmarks_screen")
     ) {
-        // Hero Header: Title, Counts, and "+ Add Favorite Folder" Button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Favorite,
-                        contentDescription = null,
-                        tint = Color(0xFFE91E63),
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+        // Multi-Selection Top Header Strip (appears on long-press of any favorite file or folder)
+        if (isSelectionMode) {
+            Surface(
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("favorites_selection_header")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { selectedBookmarkIds = emptySet() },
+                            modifier = Modifier.testTag("favorites_clear_selection")
+                        ) {
+                            Icon(Icons.Filled.Close, contentDescription = "Clear selection")
+                        }
+                        val count = activeSelectedIds.size
+                        Text(
+                            text = "$count ${if (count == 1) "item" else "items"} selected",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            val allDisplayedIds = displayedBookmarks.map { it.id }.toSet()
+                            selectedBookmarkIds = if (activeSelectedIds.containsAll(allDisplayedIds) && allDisplayedIds.isNotEmpty()) {
+                                emptySet()
+                            } else {
+                                allDisplayedIds
+                            }
+                        },
+                        modifier = Modifier.testTag("favorites_select_all")
+                    ) {
+                        Icon(Icons.Filled.SelectAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Select All")
+                    }
+                }
+            }
+        } else {
+            // Hero Header: Title, Counts, and "+ Add Favorite Folder" Button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Favorite,
+                            contentDescription = null,
+                            tint = Color(0xFFE91E63),
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Favorites & Liked Folders",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                     Text(
-                        text = "Favorites & Liked Folders",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        text = "${folderBookmarks.size} favorite folders • ${fileBookmarks.size} favorite files",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = "${folderBookmarks.size} favorite folders • ${fileBookmarks.size} favorite files",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            if (onAddFavoriteDirectory != null) {
-                Button(
-                    onClick = { showAddFolderDialog = true },
-                    modifier = Modifier.testTag("favorites_add_folder_button")
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Add Folder")
+                if (onAddFavoriteDirectory != null) {
+                    Button(
+                        onClick = { showAddFolderDialog = true },
+                        modifier = Modifier.testTag("favorites_add_folder_button")
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Folder")
+                    }
                 }
             }
         }
@@ -1825,7 +1908,8 @@ fun BookmarksScreen(
         if (displayedBookmarks.isEmpty()) {
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .weight(1f)
+                    .fillMaxWidth()
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -1852,7 +1936,7 @@ fun BookmarksScreen(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        text = "Pin frequent folders or files here so you can access them with one tap from anywhere in OpenFile. Tap the ❤️ icon in any folder while browsing to add it.",
+                        text = "Pin frequent folders or files here so you can access them with one tap from anywhere in OpenFile. Tap the heart icon while browsing to add any folder or file.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -1904,22 +1988,44 @@ fun BookmarksScreen(
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
                 items(
                     items = displayedBookmarks,
                     key = { it.id },
                     contentType = { if (it.isDirectory) "folder_bookmark" else "file_bookmark" }
                 ) { bm ->
-                    Card(
-                        onClick = { onOpenBookmark(bm) },
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    val isSelected = bm.id in activeSelectedIds
+                    Surface(
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            }
                         ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .combinedClickable(
+                                onClick = {
+                                    if (isSelectionMode) {
+                                        toggleSelection(bm.id)
+                                    } else {
+                                        onOpenBookmark(bm)
+                                    }
+                                },
+                                onLongClick = { toggleSelection(bm.id) }
+                            )
                             .testTag("favorite_card_${bm.title}")
                     ) {
                         Row(
@@ -1933,6 +2039,13 @@ fun BookmarksScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f)
                             ) {
+                                if (isSelectionMode) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { toggleSelection(bm.id) },
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .size(44.dp)
@@ -1951,22 +2064,13 @@ fun BookmarksScreen(
                                 }
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = bm.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.Filled.Favorite,
-                                            contentDescription = null,
-                                            tint = Color(0xFFE91E63),
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = bm.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Text(
                                         text = bm.uriOrPath,
                                         style = MaterialTheme.typography.bodySmall,
@@ -1979,42 +2083,216 @@ fun BookmarksScreen(
                                     if (bm.isDirectory && localFile.exists()) {
                                         val childCount = remember(bm.uriOrPath) { localFile.listFiles()?.size ?: 0 }
                                         Text(
-                                            text = "$childCount items • Tap to open folder",
+                                            text = "$childCount items • Long press for actions",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
+                                        )
+                                    } else if (!bm.isDirectory && localFile.exists()) {
+                                        Text(
+                                            text = "${formatByteSize(localFile.length())} • Long press for actions",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = { editingBookmark = bm },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(Icons.Filled.Edit, contentDescription = "Rename favorite", modifier = Modifier.size(18.dp))
+                            if (!isSelectionMode) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { editingBookmark = bm },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("favorite_rename_${bm.title}")
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Edit,
+                                            contentDescription = "Rename favorite",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onDeleteBookmark(bm) },
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .testTag("favorite_unfav_${bm.title}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Favorite,
+                                            contentDescription = "Remove from Favorites",
+                                            tint = Color(0xFFE91E63),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
-                                IconButton(
-                                    onClick = { onDeleteBookmark(bm) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.Delete,
-                                        contentDescription = "Remove from Favorites",
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Contextual Bottom Action Bar when one or more Favorites are long-pressed / selected
+        if (isSelectionMode) {
+            val singleSelected = if (selectedBookmarks.size == 1) selectedBookmarks.first() else null
+            val hasSelectedFiles = selectedBookmarks.any { !it.isDirectory }
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("favorites_bottom_selection_bar")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onCopyBookmarks != null) {
+                        FavoriteActionBarItem(
+                            icon = Icons.Filled.ContentCopy,
+                            label = "Copy",
+                            testTag = "favorites_action_copy",
+                            onClick = {
+                                onCopyBookmarks(selectedBookmarks, ClipboardMode.COPY)
+                                selectedBookmarkIds = emptySet()
+                            }
+                        )
+                        FavoriteActionBarItem(
+                            icon = Icons.Filled.ContentCut,
+                            label = "Move",
+                            testTag = "favorites_action_move",
+                            onClick = {
+                                onCopyBookmarks(selectedBookmarks, ClipboardMode.CUT)
+                                selectedBookmarkIds = emptySet()
+                            }
+                        )
+                    }
+                    FavoriteActionBarItem(
+                        icon = Icons.Filled.FavoriteBorder,
+                        label = "Unfav",
+                        tint = Color(0xFFE91E63),
+                        testTag = "favorites_action_unfavorite",
+                        onClick = {
+                            selectedBookmarks.forEach { onDeleteBookmark(it) }
+                            selectedBookmarkIds = emptySet()
+                        }
+                    )
+                    if (hasSelectedFiles && onShareBookmarks != null) {
+                        FavoriteActionBarItem(
+                            icon = Icons.Filled.Share,
+                            label = "Share",
+                            testTag = "favorites_action_share",
+                            onClick = {
+                                onShareBookmarks(selectedBookmarks.filter { !it.isDirectory })
+                                selectedBookmarkIds = emptySet()
+                            }
+                        )
+                    } else if (singleSelected != null && onOpenBookmarkProperties != null) {
+                        FavoriteActionBarItem(
+                            icon = Icons.Filled.Info,
+                            label = "Properties",
+                            testTag = "favorites_action_properties",
+                            onClick = {
+                                onOpenBookmarkProperties(singleSelected)
+                                selectedBookmarkIds = emptySet()
+                            }
+                        )
+                    }
+                    Box {
+                        FavoriteActionBarItem(
+                            icon = Icons.Filled.MoreVert,
+                            label = "More",
+                            testTag = "favorites_action_more",
+                            onClick = { showMoreActionsMenu = true }
+                        )
+                        DropdownMenu(
+                            expanded = showMoreActionsMenu,
+                            onDismissRequest = { showMoreActionsMenu = false }
+                        ) {
+                            if (singleSelected != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Open") },
+                                    leadingIcon = { Icon(Icons.Filled.FolderOpen, contentDescription = null) },
+                                    onClick = {
+                                        showMoreActionsMenu = false
+                                        selectedBookmarkIds = emptySet()
+                                        onOpenBookmark(singleSelected)
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Rename Favorite") },
+                                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                    onClick = {
+                                        showMoreActionsMenu = false
+                                        editingBookmark = singleSelected
+                                        selectedBookmarkIds = emptySet()
+                                    }
+                                )
+                                if (onRenameBookmarkOnDisk != null && singleSelected.providerType == ProviderType.LOCAL.name) {
+                                    DropdownMenuItem(
+                                        text = { Text("Rename on Storage") },
+                                        leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                        onClick = {
+                                            showMoreActionsMenu = false
+                                            renameOnDiskTarget = singleSelected
+                                            selectedBookmarkIds = emptySet()
+                                        }
                                     )
                                 }
-                                IconButton(
-                                    onClick = { onOpenBookmark(bm) },
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = "Open folder",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
+                                if (onOpenBookmarkParentFolder != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open Containing Folder") },
+                                        leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                                        onClick = {
+                                            showMoreActionsMenu = false
+                                            selectedBookmarkIds = emptySet()
+                                            onOpenBookmarkParentFolder(singleSelected)
+                                        }
                                     )
                                 }
+                                if (onOpenBookmarkProperties != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Properties") },
+                                        leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                                        onClick = {
+                                            showMoreActionsMenu = false
+                                            selectedBookmarkIds = emptySet()
+                                            onOpenBookmarkProperties(singleSelected)
+                                        }
+                                    )
+                                }
+                            }
+                            if (onDeleteBookmarksFromDisk != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Delete from Storage",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreActionsMenu = false
+                                        if (confirmBeforeDelete) {
+                                            diskDeleteTargets = selectedBookmarks
+                                        } else {
+                                            val hasSecondary = selectedBookmarks.any {
+                                                it.uriOrPath.startsWith("/storage/") && !it.uriOrPath.startsWith("/storage/emulated")
+                                            }
+                                            onDeleteBookmarksFromDisk(selectedBookmarks, moveToTrashByDefault && !hasSecondary)
+                                        }
+                                        selectedBookmarkIds = emptySet()
+                                    }
+                                )
                             }
                         }
                     }
@@ -2062,6 +2340,126 @@ fun BookmarksScreen(
             dismissButton = {
                 TextButton(onClick = { editingBookmark = null }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (renameOnDiskTarget != null && onRenameBookmarkOnDisk != null) {
+        val bm = renameOnDiskTarget!!
+        val initialFileName = remember(bm) { File(bm.uriOrPath).name.ifBlank { bm.title } }
+        var newName by remember(bm) { mutableStateOf(initialFileName) }
+        AlertDialog(
+            onDismissRequest = { renameOnDiskTarget = null },
+            title = { Text("Rename on Storage") },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    label = { Text("New file or folder name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newName.isNotBlank()) {
+                            onRenameBookmarkOnDisk(bm, newName.trim())
+                        }
+                        renameOnDiskTarget = null
+                    }
+                ) {
+                    Text("Rename")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameOnDiskTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (diskDeleteTargets.isNotEmpty() && onDeleteBookmarksFromDisk != null) {
+        val targets = diskDeleteTargets
+        var useTrash by remember(targets) {
+            val hasSecondary = targets.any {
+                it.uriOrPath.startsWith("/storage/") && !it.uriOrPath.startsWith("/storage/emulated")
+            }
+            mutableStateOf(moveToTrashByDefault && !hasSecondary)
+        }
+        AlertDialog(
+            onDismissRequest = { diskDeleteTargets = emptyList() },
+            title = {
+                Text(
+                    if (targets.size == 1) "Delete '${targets.first().title}'?"
+                    else "Delete ${targets.size} items from storage?"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (useTrash) {
+                            "Selected item(s) will be moved to Trash and removed from Favorites."
+                        } else {
+                            "Selected item(s) will be permanently deleted from storage and removed from Favorites."
+                        },
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { useTrash = !useTrash }
+                    ) {
+                        Checkbox(checked = useTrash, onCheckedChange = { useTrash = it })
+                        Text("Move to Trash instead of permanent delete", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteBookmarksFromDisk(targets, useTrash)
+                        diskDeleteTargets = emptyList()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text(if (useTrash) "Move to Trash" else "Delete Permanently")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { diskDeleteTargets = emptyList() }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FavoriteActionBarItem(
+    icon: ImageVector,
+    label: String,
+    testTag: String,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1
         )
     }
 }

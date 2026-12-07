@@ -351,18 +351,21 @@ fun SpreadsheetPreview(file: FileReference) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
                             onClick = {
-                                try {
+                                runCatching {
                                     val resolvedUri = resolveOrCacheLocalFile(file, context)?.let {
                                         AppManagerEngine.resolveShareableUri(context, it)
                                     } ?: file.uriOrPath.takeIf { it.startsWith("content://", ignoreCase = true) }?.let {
                                         Uri.parse(it)
                                     } ?: return@OutlinedButton
-                                    val shareIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(resolvedUri, file.mimeType.ifBlank { "application/vnd.ms-excel" })
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(shareIntent, "Open with"))
-                                } catch (_: Exception) {}
+                                    AppManagerEngine.launchExternalOpenIntent(
+                                        context = context,
+                                        uri = resolvedUri,
+                                        mimeType = file.mimeType.ifBlank { "application/vnd.ms-excel" },
+                                        displayName = file.displayName,
+                                        forceChooser = true,
+                                        excludeSelf = true
+                                    )
+                                }
                             }
                         ) {
                             Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))

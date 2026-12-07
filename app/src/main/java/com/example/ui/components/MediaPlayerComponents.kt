@@ -43,6 +43,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.background
@@ -50,6 +51,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -189,9 +191,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -235,6 +241,8 @@ import androidx.media3.ui.PlayerView
 import coil.compose.rememberAsyncImagePainter
 import androidx.compose.ui.text.font.FontFamily
 import com.example.core.datastore.MusicPlayerCustomSettings
+import com.example.core.datastore.MusicSwipeDirection
+import com.example.core.datastore.MusicSwipePhysics
 import com.example.core.datastore.ProgressBarPreset
 import com.example.core.datastore.PlayButtonShape
 import com.example.core.datastore.PlayerThemePreset
@@ -598,6 +606,12 @@ fun AudioPlayerPreview(
     val canGoPrevious = currentIdx > 0 || hasPrevious
     val canGoNext = currentIdx < effectivePlaylist.size - 1 || hasNext
 
+    // Shared ExoPlayer retrieved synchronously up front so Mini -> Big Player handoff
+    // reads live playback state without ever pausing or interrupting audio.
+    val exoPlayer = remember {
+        MediaPlaybackStateHolder.getOrCreatePlayer(context)
+    }
+
     // Album Art Carousel HorizontalPager State
     val pagerState = rememberPagerState(
         initialPage = currentIdx.coerceIn(0, (effectivePlaylist.size - 1).coerceAtLeast(0)),
@@ -606,6 +620,12 @@ fun AudioPlayerPreview(
 
     // Sync pager scroll to current track
     var isProgrammaticPagerScroll by remember { mutableStateOf(false) }
+    var hasUserInteractedWithPager by remember { mutableStateOf(false) }
+    LaunchedEffect(pagerState.isScrollInProgress) {
+        if (pagerState.isScrollInProgress && !isProgrammaticPagerScroll) {
+            hasUserInteractedWithPager = true
+        }
+    }
     LaunchedEffect(currentIdx) {
         if (pagerState.currentPage != currentIdx && currentIdx in 0 until pagerState.pageCount) {
             isProgrammaticPagerScroll = true
@@ -617,13 +637,15 @@ fun AudioPlayerPreview(
                 }
             } finally {
                 isProgrammaticPagerScroll = false
+                hasUserInteractedWithPager = false
             }
         }
     }
 
-    // Pager user-swipe to change track
+    // Pager user-swipe to change track (only fires on genuine user drag, never on initial mount)
     LaunchedEffect(pagerState.settledPage, pagerState.isScrollInProgress) {
-        if (!isProgrammaticPagerScroll && !pagerState.isScrollInProgress) {
+        if (hasUserInteractedWithPager && !isProgrammaticPagerScroll && !pagerState.isScrollInProgress) {
+            hasUserInteractedWithPager = false
             val settled = pagerState.settledPage
             if (settled != currentIdx && settled in effectivePlaylist.indices) {
                 val target = effectivePlaylist[settled]
@@ -632,11 +654,29 @@ fun AudioPlayerPreview(
         }
     }
 
+    val initialSameTrackLoaded = remember(file.uriOrPath) { MediaPlaybackStateHolder.isSameTrackLoaded(file) }
     var trackInfo by remember(file.uriOrPath) { mutableStateOf<AudioTrackInfo?>(AudioTrackInfoCache.get(file)) }
-    var currentPositionMs by rememberSaveable(file.uriOrPath) { mutableLongStateOf(0L) }
-    var durationMs by rememberSaveable(file.uriOrPath) { mutableLongStateOf(0L) }
-    var wasPlaying by rememberSaveable(file.uriOrPath) { mutableStateOf(true) }
+    var currentPositionMs by rememberSaveable(file.uriOrPath) {
+        mutableLongStateOf(
+            if (initialSameTrackLoaded) {
+                exoPlayer.currentPosition.coerceAtLeast(MediaPlaybackStateHolder.currentPosition.value).coerceAtLeast(0L)
+            } else 0L
+        )
+    }
+    var durationMs by rememberSaveable(file.uriOrPath) {
+        mutableLongStateOf(
+            if (initialSameTrackLoaded) {
+                exoPlayer.duration.takeIf { it > 0L } ?: MediaPlaybackStateHolder.duration.value.coerceAtLeast(0L)
+            } else 0L
+        )
+    }
+    var wasPlaying by rememberSaveable(file.uriOrPath) {
+        mutableStateOf(
+            if (initialSameTrackLoaded) (exoPlayer.isPlaying || exoPlayer.playWhenReady || MediaPlaybackStateHolder.isPlaying.value) else true
+        )
+    }
 
+    val holderIsPlaying by MediaPlaybackStateHolder.isPlaying.collectAsState()
     val holderRepeat by MediaPlaybackStateHolder.repeatMode.collectAsState()
     val holderShuffle by MediaPlaybackStateHolder.shuffleMode.collectAsState()
     val holderSpeed by MediaPlaybackStateHolder.playbackSpeed.collectAsState()
@@ -675,8 +715,21 @@ fun AudioPlayerPreview(
         playbackSpeed = holderSpeed
     }
 
-    var isPrepared by remember(file.uriOrPath) { mutableStateOf(false) }
-    var isPlaying by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isPrepared by remember(file.uriOrPath) {
+        mutableStateOf(
+            initialSameTrackLoaded && (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING)
+        )
+    }
+    var isPlaying by remember(file.uriOrPath) {
+        mutableStateOf(
+            if (initialSameTrackLoaded) (exoPlayer.isPlaying || exoPlayer.playWhenReady || MediaPlaybackStateHolder.isPlaying.value) else false
+        )
+    }
+    LaunchedEffect(holderIsPlaying, file.uriOrPath) {
+        if (MediaPlaybackStateHolder.currentFile.value?.matchesMedia(file) == true) {
+            isPlaying = holderIsPlaying
+        }
+    }
     var errorMessage by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
     var hasRetriedAudioWithFfmpeg by remember(file.uriOrPath) { mutableStateOf(false) }
     var isUserSeeking by remember(file.uriOrPath) { mutableStateOf(false) }
@@ -712,10 +765,13 @@ fun AudioPlayerPreview(
     var abPointA by rememberSaveable(file.uriOrPath) { mutableStateOf<Long?>(null) }
     var abPointB by rememberSaveable(file.uriOrPath) { mutableStateOf<Long?>(null) }
     var isVinylMode by rememberSaveable(musicSettings.isVinylMode) { mutableStateOf(musicSettings.isVinylMode) }
+    LaunchedEffect(musicSettings.isVinylMode) {
+        isVinylMode = musicSettings.isVinylMode
+    }
     var showPlayerSettingsSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        EqualizerEngine.initialize(context)
+        runCatching { EqualizerEngine.initialize(context) }
     }
 
     LaunchedEffect(file.uriOrPath) {
@@ -751,10 +807,6 @@ fun AudioPlayerPreview(
         }
     }
 
-    val exoPlayer = remember {
-        MediaPlaybackStateHolder.getOrCreatePlayer(context)
-    }
-
     var reloadNonce by remember(file.uriOrPath) { mutableIntStateOf(0) }
 
     LaunchedEffect(file.uriOrPath, reloadNonce) {
@@ -768,24 +820,33 @@ fun AudioPlayerPreview(
             return@LaunchedEffect
         }
 
-        val targetUri = withContext(Dispatchers.IO) { resolveMediaUri(file) }
-        val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri
-        val serviceOwnsThisTrack = MediaPlaybackStateHolder.isServiceRunning.value &&
-            MediaPlaybackStateHolder.currentFile.value?.matchesMedia(file) == true &&
-            reloadNonce == 0 &&
-            exoPlayer.playbackState != Player.STATE_IDLE
+        // Keep authoritative queue synced whenever AudioPlayerPreview is opened or switched
+        if (effectivePlaylist.size > MediaPlaybackStateHolder.playlist.value.size ||
+            MediaPlaybackStateHolder.playlist.value.none { it.matchesMedia(file) }
+        ) {
+            MediaPlaybackStateHolder.updatePlaylist(effectivePlaylist, currentIdx)
+        }
 
-        if (currentUri == targetUri && exoPlayer.playbackState != Player.STATE_IDLE && reloadNonce == 0) {
-            isPrepared = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
-            if (MediaPlaybackStateHolder.isPlaying.value && !exoPlayer.playWhenReady) {
-                exoPlayer.playWhenReady = true
-                exoPlayer.play()
+        if (reloadNonce == 0 && MediaPlaybackStateHolder.isSameTrackLoaded(file)) {
+            // Seamless Mini Player -> Full Player expansion: never re-prepare or interrupt playback!
+            withContext(Dispatchers.Main.immediate) {
+                isPrepared = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
+                if (MediaPlaybackStateHolder.isPlaying.value || exoPlayer.playWhenReady) {
+                    exoPlayer.playWhenReady = true
+                    if (!exoPlayer.isPlaying && exoPlayer.playbackState != Player.STATE_ENDED) {
+                        exoPlayer.play()
+                    }
+                }
+                isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady || MediaPlaybackStateHolder.isPlaying.value
+                currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val d = exoPlayer.duration
+                if (d > 0L) durationMs = d
             }
-            isPlaying = exoPlayer.isPlaying || exoPlayer.playWhenReady
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val d = exoPlayer.duration
-            if (d > 0L) durationMs = d
-        } else if (!serviceOwnsThisTrack) {
+            return@LaunchedEffect
+        }
+
+        val targetUri = withContext(Dispatchers.IO) { MediaPlaybackStateHolder.resolvePlayableUri(file) }
+        withContext(Dispatchers.Main.immediate) {
             currentPositionMs = 0L
             isPrepared = false
             val mediaItem = MediaItem.fromUri(targetUri)
@@ -803,17 +864,11 @@ fun AudioPlayerPreview(
             exoPlayer.play()
             isPlaying = true
             wasPlaying = true
+            MediaPlaybackStateHolder.updatePlaylist(effectivePlaylist, currentIdx)
             MediaPlaybackStateHolder.updateCurrentFile(file)
             MediaPlaybackStateHolder.updateIsPlaying(true)
             MediaPlaybackStateHolder.updateCurrentPosition(0L)
             MediaPlaybackStateHolder.updatePlaybackError(null)
-        } else {
-            // Foreground service already owns active playback for this track; sync current state immediately
-            isPrepared = exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING
-            isPlaying = exoPlayer.isPlaying || MediaPlaybackStateHolder.isPlaying.value
-            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val d = exoPlayer.duration
-            if (d > 0L) durationMs = d
         }
     }
 
@@ -894,52 +949,18 @@ fun AudioPlayerPreview(
                         if (d > 0L) durationMs = d
                     }
                     Player.STATE_ENDED -> {
-                        // When foreground service is active, it owns queue advancement & sleep-timer end-of-track
-                        // so we don't double-skip or fight shuffle selection.
-                        if (MediaPlaybackStateHolder.isServiceRunning.value) {
-                            if (sleepTimerMinutes == -1) {
-                                toastMessage = "Sleep timer finished track"
-                            } else if (audioRepeatMode == AudioRepeatMode.OFF &&
-                                !isShuffleEnabled &&
-                                currentTrackIdx >= currentPlaylistSize - 1
-                            ) {
-                                isPlaying = false
-                                wasPlaying = false
-                                if (durationMs > 0L) currentPositionMs = durationMs
-                            }
-                            return
-                        }
-
+                        // Queue advancement & sleep-timer end-of-track are handled authoritatively by
+                        // MediaPlaybackStateHolder's singleton listener so auto-next works identically in
+                        // Mini Player, Big Player, and Background without double-skipping.
                         if (sleepTimerMinutes == -1) {
-                            exoPlayer.pause()
+                            toastMessage = "Sleep timer finished track"
+                        } else if (audioRepeatMode == AudioRepeatMode.OFF &&
+                            !isShuffleEnabled &&
+                            currentTrackIdx >= currentPlaylistSize - 1
+                        ) {
                             isPlaying = false
                             wasPlaying = false
-                            sleepTimerMinutes = 0
-                            MediaPlaybackStateHolder.setSleepTimer(0)
-                            exoPlayer.repeatMode = if (audioRepeatMode == AudioRepeatMode.ONE) {
-                                Player.REPEAT_MODE_ONE
-                            } else {
-                                Player.REPEAT_MODE_OFF
-                            }
-                            toastMessage = "Sleep timer finished track"
-                        } else when (audioRepeatMode) {
-                            AudioRepeatMode.ONE -> {
-                                exoPlayer.seekTo(0L)
-                                currentPositionMs = 0L
-                                exoPlayer.play()
-                            }
-                            AudioRepeatMode.ALL -> {
-                                currentHandleSkipNext()
-                            }
-                            AudioRepeatMode.OFF -> {
-                                if (currentTrackIdx < currentPlaylistSize - 1 || isShuffleEnabled) {
-                                    currentHandleSkipNext()
-                                } else {
-                                    isPlaying = false
-                                    wasPlaying = false
-                                    currentPositionMs = durationMs
-                                }
-                            }
+                            if (durationMs > 0L) currentPositionMs = durationMs
                         }
                     }
                     Player.STATE_BUFFERING -> {}
@@ -1265,13 +1286,24 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Player Settings", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null, tint = themeAccent) },
+                            text = { Text("Player Studio", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
                                 showPlayerSettingsSheet = true
                             }
                         )
+                        if (onNavigateToSettings != null) {
+                            DropdownMenuItem(
+                                text = { Text("Settings", color = Color.White) },
+                                leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null, tint = themeAccent) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onNavigateToSettings()
+                                },
+                                modifier = Modifier.testTag("audio_menu_settings")
+                            )
+                        }
                         if (onOpenExternal != null) {
                             HorizontalDivider(color = Color(0xFF333645))
                             DropdownMenuItem(
@@ -1398,144 +1430,17 @@ fun AudioPlayerPreview(
                 .fillMaxWidth()
                 .padding(horizontal = 24.dp)
         ) {
-            Box(
+            StyledAudioProgressBar(
+                progress = progress.coerceIn(0f, 1f),
+                preset = musicSettings.progressBarStyle,
+                accentColor = themeAccent,
+                enabled = isPrepared && durationMs > 0L,
+                onValueChange = onSeekValueChange,
+                onValueChangeFinished = onSeekValueFinish,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("audio_seek_slider")
-            ) {
-                when (musicSettings.progressBarStyle) {
-                    ProgressBarPreset.STANDARD -> {
-                        Slider(
-                            value = progress,
-                            onValueChange = onSeekValueChange,
-                            onValueChangeFinished = onSeekValueFinish,
-                            enabled = isPrepared && durationMs > 0L,
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(14.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                        .border(2.dp, themeAccent, CircleShape)
-                                )
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = themeAccent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.15f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    ProgressBarPreset.WAVE_PILL -> {
-                        Slider(
-                            value = progress,
-                            onValueChange = onSeekValueChange,
-                            onValueChangeFinished = onSeekValueFinish,
-                            enabled = isPrepared && durationMs > 0L,
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                        .border(3.dp, themeAccent, CircleShape)
-                                )
-                            },
-                            track = { _ ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(10.dp)
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(Color.White.copy(alpha = 0.15f))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(
-                                                Brush.horizontalGradient(
-                                                    listOf(themeAccent.copy(alpha = 0.75f), themeAccent)
-                                                )
-                                            )
-                                    )
-                                }
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = themeAccent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.15f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    ProgressBarPreset.SEGMENTED -> {
-                        Slider(
-                            value = progress,
-                            onValueChange = onSeekValueChange,
-                            onValueChangeFinished = onSeekValueFinish,
-                            enabled = isPrepared && durationMs > 0L,
-                            steps = 19,
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(12.dp, 18.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(Color.White)
-                                        .border(1.5.dp, themeAccent, RoundedCornerShape(2.dp))
-                                )
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = themeAccent,
-                                activeTickColor = Color.White.copy(alpha = 0.6f),
-                                inactiveTickColor = Color.White.copy(alpha = 0.2f),
-                                inactiveTrackColor = Color.White.copy(alpha = 0.15f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    ProgressBarPreset.MINIMAL_THIN -> {
-                        Slider(
-                            value = progress,
-                            onValueChange = onSeekValueChange,
-                            onValueChangeFinished = onSeekValueFinish,
-                            enabled = isPrepared && durationMs > 0L,
-                            thumb = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
-                                )
-                            },
-                            track = { _ ->
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(2.dp)
-                                        .background(Color.White.copy(alpha = 0.15f))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(progress.coerceIn(0f, 1f))
-                                            .fillMaxHeight()
-                                            .background(themeAccent)
-                                    )
-                                }
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color.White,
-                                activeTrackColor = themeAccent,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.15f)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
+            )
 
             Row(
                 modifier = Modifier
@@ -1792,6 +1697,80 @@ fun AudioPlayerPreview(
         return
     }
 
+    val swipeDensity = LocalDensity.current
+    val verticalSwipeThresholdPx = with(swipeDensity) {
+        MusicSwipePhysics.verticalThresholdDp(musicSettings.verticalSwipeSensitivity).dp.toPx()
+    }
+    val horizontalSwipeThresholdPx = with(swipeDensity) {
+        MusicSwipePhysics.horizontalThresholdDp(musicSettings.horizontalSwipeSensitivity).dp.toPx()
+    }
+    val currentHandleSkipPrevious by rememberUpdatedState(handleSkipPrevious)
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+
+    val verticalPlayerSwipeModifier = if (musicSettings.swipeGesturesEnabled && musicSettings.swipeVerticalEnabled) {
+        Modifier.pointerInput(verticalSwipeThresholdPx) {
+            var totalDragY = 0f
+            var handled = false
+            detectVerticalDragGestures(
+                onDragStart = {
+                    totalDragY = 0f
+                    handled = false
+                },
+                onDragEnd = {
+                    if (!handled && kotlin.math.abs(totalDragY) >= verticalSwipeThresholdPx) {
+                        if (totalDragY < 0f) {
+                            showQueueSheet = true
+                        } else {
+                            currentOnDismiss?.invoke()
+                        }
+                    }
+                    totalDragY = 0f
+                    handled = false
+                },
+                onDragCancel = {
+                    totalDragY = 0f
+                    handled = false
+                },
+                onVerticalDrag = { _, dragAmount ->
+                    totalDragY += dragAmount
+                    if (!handled && kotlin.math.abs(totalDragY) >= verticalSwipeThresholdPx * 1.15f) {
+                        handled = true
+                        if (totalDragY < 0f) {
+                            showQueueSheet = true
+                        } else {
+                            currentOnDismiss?.invoke()
+                        }
+                    }
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
+    val horizontalTrackSwipeModifier = if (musicSettings.swipeGesturesEnabled && musicSettings.swipeHorizontalEnabled) {
+        Modifier.pointerInput(horizontalSwipeThresholdPx) {
+            var totalDragX = 0f
+            detectHorizontalDragGestures(
+                onDragStart = { totalDragX = 0f },
+                onDragEnd = {
+                    if (totalDragX <= -horizontalSwipeThresholdPx) {
+                        currentHandleSkipNext()
+                    } else if (totalDragX >= horizontalSwipeThresholdPx) {
+                        currentHandleSkipPrevious()
+                    }
+                    totalDragX = 0f
+                },
+                onDragCancel = { totalDragX = 0f },
+                onHorizontalDrag = { _, dragAmount ->
+                    totalDragX += dragAmount
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1804,6 +1783,7 @@ fun AudioPlayerPreview(
                     )
                 )
             )
+            .then(verticalPlayerSwipeModifier)
             .testTag("audio_player_preview")
     ) {
         if (isLandscape) {
@@ -1814,16 +1794,18 @@ fun AudioPlayerPreview(
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Album Art Card
-                Box(
+                // Left: Album Art Card + Optional Non-Rotating Visualizer Below Artwork
+                Column(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .weight(0.45f),
-                    contentAlignment = Alignment.Center
+                        .weight(0.45f)
+                        .then(horizontalTrackSwipeModifier),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
                     Card(
                         modifier = Modifier
-                            .size(240.dp)
+                            .size(230.dp)
                             .pointerInput(file.uriOrPath) {
                                 detectTapGestures(
                                     onTap = { showLyricsSheet = true },
@@ -1913,16 +1895,15 @@ fun AudioPlayerPreview(
                                     }
                                 }
                             }
-
-                            // Non-rotating Waveform Indicator stays level at the bottom
-                            if (isPlaying) {
-                                AudioWaveformIndicator(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .padding(bottom = 12.dp)
-                                )
-                            }
                         }
+                    }
+
+                    // Optional non-rotating Visualizer Pill strictly beneath the album art (never on disc & never spinning)
+                    if (musicSettings.showVisualizerPill && isPlaying) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AudioWaveformIndicator(
+                            modifier = Modifier.testTag("audio_visualizer_pill")
+                        )
                     }
                 }
 
@@ -1931,7 +1912,8 @@ fun AudioPlayerPreview(
                     modifier = Modifier
                         .fillMaxHeight()
                         .weight(0.55f)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(rememberScrollState())
+                        .then(horizontalTrackSwipeModifier),
                     verticalArrangement = Arrangement.SpaceEvenly
                 ) {
                     playerTopBar()
@@ -2014,168 +1996,161 @@ fun AudioPlayerPreview(
             ) {
                 playerTopBar()
 
-                // Album Art Carousel / Turntable (restricted to max 240.dp with weight(0.8f) to leave ample vertical space)
-                Box(
+                // Album Art Carousel / Turntable + Optional Non-Rotating Visualizer Below Artwork
+                Column(
                     modifier = Modifier
                         .weight(0.8f)
                         .fillMaxWidth()
-                        .heightIn(max = 240.dp)
                         .padding(horizontal = 20.dp, vertical = 4.dp),
-                    contentAlignment = Alignment.Center
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    HorizontalPager(
-                        state = pagerState,
-                        contentPadding = PaddingValues(0.dp),
-                        pageSpacing = 0.dp,
-                        modifier = Modifier.fillMaxSize()
-                    ) { page ->
-                        val pageFile = effectivePlaylist[page]
-                        val isCurrent = page == currentIdx
-                        val pageArtwork by produceState<ImageBitmap?>(
-                            initialValue = if (isCurrent) trackInfo?.artwork else null,
-                            key1 = pageFile.uriOrPath
-                        ) {
-                            value = withContext(Dispatchers.IO) {
-                                extractAudioTrackInfo(context, pageFile).artwork
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxHeight()
-                                    .aspectRatio(1f)
-                                    .sizeIn(maxWidth = 240.dp, maxHeight = 240.dp)
-                                    .pointerInput(pageFile.uriOrPath) {
-                                        detectTapGestures(
-                                            onTap = { showLyricsSheet = true },
-                                            onDoubleTap = {
-                                                val nextFav = !isFavorite
-                                                isFavorite = nextFav
-                                                onToggleFavorite?.invoke(file)
-                                                toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
-                                            }
-                                        )
-                                    }
-                                    .testTag(if (isCurrent) "audio_album_card" else "audio_album_card_$page"),
-                                shape = if (isVinylMode) CircleShape else effectiveArtShape,
-                                elevation = CardDefaults.cardElevation(defaultElevation = if (isCurrent) 10.dp else 2.dp),
-                                border = androidx.compose.foundation.BorderStroke(
-                                    if (isVinylMode || isCircleShape) 2.dp else 1.dp,
-                                    if (isVinylMode || isCircleShape) themeAccent.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f)
-                                ),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface
-                                )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .heightIn(max = 240.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HorizontalPager(
+                            state = pagerState,
+                            userScrollEnabled = musicSettings.swipeGesturesEnabled && musicSettings.swipeHorizontalEnabled,
+                            contentPadding = PaddingValues(0.dp),
+                            pageSpacing = 0.dp,
+                            modifier = Modifier.fillMaxSize()
+                        ) { page ->
+                            val pageFile = effectivePlaylist[page]
+                            val isCurrent = page == currentIdx
+                            val pageArtwork by produceState<ImageBitmap?>(
+                                initialValue = if (isCurrent) trackInfo?.artwork else null,
+                                key1 = pageFile.uriOrPath
                             ) {
-                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    val shouldSpin = isCurrent && isPlaying && (isVinylMode || (isCircleShape && musicSettings.rotateIfCircle))
-                                    val rotationModifier = if (shouldSpin) {
-                                        Modifier.graphicsLayer(rotationZ = vinylAngle)
-                                    } else Modifier
+                                value = withContext(Dispatchers.IO) {
+                                    extractAudioTrackInfo(context, pageFile).artwork
+                                }
+                            }
 
-                                    // Rotating Disc / Artwork Container (Only this rotates)
-                                    Box(modifier = Modifier.fillMaxSize().then(rotationModifier), contentAlignment = Alignment.Center) {
-                                        if (isVinylMode) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = Color(0xFF14151B),
-                                                border = androidx.compose.foundation.BorderStroke(3.dp, Color(0xFF282A36)),
-                                                modifier = Modifier.fillMaxSize().padding(8.dp)
-                                            ) {
-                                                Box(contentAlignment = Alignment.Center) {
-                                                    Box(modifier = Modifier.fillMaxSize(0.88f).border(1.dp, Color(0xFF22242E), CircleShape))
-                                                    Box(modifier = Modifier.fillMaxSize(0.72f).border(1.dp, Color(0xFF262834), CircleShape))
-                                                    Box(modifier = Modifier.fillMaxSize(0.56f).border(1.dp, Color(0xFF22242E), CircleShape))
-                                                    Surface(
-                                                        shape = CircleShape,
-                                                        color = themeAccent,
-                                                        modifier = Modifier.fillMaxSize(0.42f)
-                                                    ) {
-                                                        if (pageArtwork != null) {
-                                                            Image(
-                                                                bitmap = pageArtwork!!,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.fillMaxSize(),
-                                                                contentScale = ContentScale.Crop
-                                                            )
-                                                        } else {
-                                                            Box(contentAlignment = Alignment.Center) {
-                                                                Icon(Icons.Filled.Album, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .aspectRatio(1f)
+                                        .sizeIn(maxWidth = 240.dp, maxHeight = 240.dp)
+                                        .pointerInput(pageFile.uriOrPath) {
+                                            detectTapGestures(
+                                                onTap = { showLyricsSheet = true },
+                                                onDoubleTap = {
+                                                    val nextFav = !isFavorite
+                                                    isFavorite = nextFav
+                                                    onToggleFavorite?.invoke(file)
+                                                    toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
+                                                }
+                                            )
+                                        }
+                                        .testTag(if (isCurrent) "audio_album_card" else "audio_album_card_$page"),
+                                    shape = if (isVinylMode) CircleShape else effectiveArtShape,
+                                    elevation = CardDefaults.cardElevation(defaultElevation = if (isCurrent) 10.dp else 2.dp),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        if (isVinylMode || isCircleShape) 2.dp else 1.dp,
+                                        if (isVinylMode || isCircleShape) themeAccent.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f)
+                                    ),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface
+                                    )
+                                ) {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        val shouldSpin = isCurrent && isPlaying && (isVinylMode || (isCircleShape && musicSettings.rotateIfCircle))
+                                        val rotationModifier = if (shouldSpin) {
+                                            Modifier.graphicsLayer(rotationZ = vinylAngle)
+                                        } else Modifier
+
+                                        // Rotating Disc / Artwork Container (Only this rotates)
+                                        Box(modifier = Modifier.fillMaxSize().then(rotationModifier), contentAlignment = Alignment.Center) {
+                                            if (isVinylMode) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color(0xFF14151B),
+                                                    border = androidx.compose.foundation.BorderStroke(3.dp, Color(0xFF282A36)),
+                                                    modifier = Modifier.fillMaxSize().padding(8.dp)
+                                                ) {
+                                                    Box(contentAlignment = Alignment.Center) {
+                                                        Box(modifier = Modifier.fillMaxSize(0.88f).border(1.dp, Color(0xFF22242E), CircleShape))
+                                                        Box(modifier = Modifier.fillMaxSize(0.72f).border(1.dp, Color(0xFF262834), CircleShape))
+                                                        Box(modifier = Modifier.fillMaxSize(0.56f).border(1.dp, Color(0xFF22242E), CircleShape))
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = themeAccent,
+                                                            modifier = Modifier.fillMaxSize(0.42f)
+                                                        ) {
+                                                            if (pageArtwork != null) {
+                                                                Image(
+                                                                    bitmap = pageArtwork!!,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                    contentScale = ContentScale.Crop
+                                                                )
+                                                            } else {
+                                                                Box(contentAlignment = Alignment.Center) {
+                                                                    Icon(Icons.Filled.Album, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                                                                }
                                                             }
                                                         }
+                                                        Surface(shape = CircleShape, color = Color.Black, modifier = Modifier.size(16.dp)) {}
                                                     }
-                                                    Surface(shape = CircleShape, color = Color.Black, modifier = Modifier.size(16.dp)) {}
                                                 }
-                                            }
-                                        } else {
-                                            if (pageArtwork != null) {
-                                                Image(
-                                                    bitmap = pageArtwork!!,
-                                                    contentDescription = "Album Art",
-                                                    modifier = Modifier.fillMaxSize(),
-                                                    contentScale = ContentScale.Crop
-                                                )
                                             } else {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxSize()
-                                                        .background(
-                                                            Brush.verticalGradient(
-                                                                listOf(themeAccent.copy(alpha = 0.5f), themeSurface)
-                                                            )
-                                                        ),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.Audiotrack,
-                                                        contentDescription = null,
-                                                        tint = Color.White.copy(alpha = 0.6f),
-                                                        modifier = Modifier.size(72.dp)
+                                                if (pageArtwork != null) {
+                                                    Image(
+                                                        bitmap = pageArtwork!!,
+                                                        contentDescription = "Album Art",
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        contentScale = ContentScale.Crop
                                                     )
+                                                } else {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(
+                                                                Brush.verticalGradient(
+                                                                    listOf(themeAccent.copy(alpha = 0.5f), themeSurface)
+                                                                )
+                                                            ),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Audiotrack,
+                                                            contentDescription = null,
+                                                            tint = Color.White.copy(alpha = 0.6f),
+                                                            modifier = Modifier.size(72.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
-                                    }
-
-                                    // Non-rotating Waveform Indicator stays level at the bottom
-                                    if (isCurrent && isPlaying) {
-                                        AudioWaveformIndicator(
-                                            modifier = Modifier
-                                                .align(Alignment.BottomCenter)
-                                                .padding(bottom = 12.dp)
-                                        )
                                     }
                                 }
                             }
                         }
                     }
+
+                    // Optional non-rotating Visualizer Pill cleanly below artwork/disc (never overlaid or spinning)
+                    if (musicSettings.showVisualizerPill && isPlaying) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        AudioWaveformIndicator(
+                            modifier = Modifier.testTag("audio_visualizer_pill")
+                        )
+                    }
                 }
 
-                // Controls & Details Column (generous vertical pacing)
-                val density = LocalDensity.current
-                val swipeThresholdPx = with(density) { 20.dp.toPx() }
+                // Controls & Details Column (supports horizontal track swipe anywhere outside seekbar)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(bottom = 12.dp)
-                        .pointerInput(Unit) {
-                            var totalDragY = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { totalDragY = 0f },
-                                onDragEnd = { totalDragY = 0f },
-                                onDragCancel = { totalDragY = 0f },
-                                onVerticalDrag = { _, dragAmount ->
-                                    totalDragY += dragAmount
-                                    if (totalDragY < -swipeThresholdPx || dragAmount < -swipeThresholdPx) {
-                                        showQueueSheet = true
-                                    }
-                                }
-                            )
-                        },
+                        .then(horizontalTrackSwipeModifier),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     metadataSection()
@@ -2715,42 +2690,39 @@ private fun InPlayerMusicSettingsSheet(
                 }
             }
 
-            // 1. View Mode (Artwork Card vs Spinning Vinyl)
+            // 1. Album Artwork Shape & Style (Rounded Card, Normal Circle, Spinning Vinyl)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("In-Player View Mode", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = !musicSettings.isVinylMode,
-                        onClick = { onSettingsChange { it.copy(isVinylMode = false) } },
-                        label = { Text("Artwork Card View") },
-                        colors = chipColors,
-                        leadingIcon = if (!musicSettings.isVinylMode) { { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) } } else null
-                    )
-                    FilterChip(
-                        selected = musicSettings.isVinylMode,
-                        onClick = { onSettingsChange { it.copy(isVinylMode = true) } },
-                        label = { Text("Spinning Vinyl Mode") },
-                        colors = chipColors,
-                        leadingIcon = if (musicSettings.isVinylMode) { { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) } } else null
-                    )
-                }
-            }
-
-            // 2. Album Artwork Shape & Radius
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Album Artwork Shape", style = MaterialTheme.typography.titleSmall, color = Color.White)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Album Artwork Style", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     FilterChip(
                         selected = !musicSettings.isAlbumArtCircle && !musicSettings.isVinylMode,
                         onClick = { onSettingsChange { it.copy(isAlbumArtCircle = false, isVinylMode = false) } },
                         label = { Text("Rounded Card") },
-                        colors = chipColors
+                        colors = chipColors,
+                        leadingIcon = if (!musicSettings.isAlbumArtCircle && !musicSettings.isVinylMode) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null
                     )
                     FilterChip(
                         selected = musicSettings.isAlbumArtCircle && !musicSettings.isVinylMode,
                         onClick = { onSettingsChange { it.copy(isAlbumArtCircle = true, isVinylMode = false) } },
-                        label = { Text("Circle") },
-                        colors = chipColors
+                        label = { Text("Normal Circle") },
+                        colors = chipColors,
+                        leadingIcon = if (musicSettings.isAlbumArtCircle && !musicSettings.isVinylMode) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null
+                    )
+                    FilterChip(
+                        selected = musicSettings.isVinylMode,
+                        onClick = { onSettingsChange { it.copy(isVinylMode = true) } },
+                        label = { Text("Spinning Vinyl") },
+                        colors = chipColors,
+                        leadingIcon = if (musicSettings.isVinylMode) {
+                            { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                        } else null
                     )
                 }
 
@@ -2778,8 +2750,8 @@ private fun InPlayerMusicSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Rotate Disc When Playing", style = MaterialTheme.typography.bodyMedium, color = Color.White)
-                            Text("Full circular artwork spins while playing", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                            Text("Rotate Circle When Playing", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            Text("Slowly spin full circular cover while playing", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         }
                         Switch(
                             checked = musicSettings.rotateIfCircle,
@@ -2788,6 +2760,23 @@ private fun InPlayerMusicSettingsSheet(
                         )
                     }
                 }
+            }
+
+            // 2. Visualizer Pill Below Artwork (never on disc, never rotates)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Audio Visualizer Pill", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text("Show animated equalizer bars beneath artwork", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
+                Switch(
+                    checked = musicSettings.showVisualizerPill,
+                    onCheckedChange = { show -> onSettingsChange { it.copy(showVisualizerPill = show) } },
+                    colors = switchColors
+                )
             }
 
             // 3. Marquee Title
@@ -2805,6 +2794,57 @@ private fun InPlayerMusicSettingsSheet(
                     onCheckedChange = { marquee -> onSettingsChange { it.copy(songTitleMarquee = marquee) } },
                     colors = switchColors
                 )
+            }
+
+            // 3b. Swipe Controls & Sensitivity
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Swipe Controls", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text("Swipe up/down for Queue & Mini Player, left/right for tracks", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                    }
+                    Switch(
+                        checked = musicSettings.swipeGesturesEnabled,
+                        onCheckedChange = { enabled -> onSettingsChange { it.copy(swipeGesturesEnabled = enabled) } },
+                        colors = switchColors
+                    )
+                }
+                if (musicSettings.swipeGesturesEnabled) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Up / Down Sensitivity", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                        Text("${(musicSettings.verticalSwipeSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                    }
+                    Slider(
+                        value = musicSettings.verticalSwipeSensitivity,
+                        onValueChange = { v -> onSettingsChange { it.copy(verticalSwipeSensitivity = v.coerceIn(0.1f, 1.0f)) } },
+                        valueRange = 0.1f..1.0f,
+                        colors = sliderColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Left / Right Sensitivity", style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                        Text("${(musicSettings.horizontalSwipeSensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = accentColor)
+                    }
+                    Slider(
+                        value = musicSettings.horizontalSwipeSensitivity,
+                        onValueChange = { v -> onSettingsChange { it.copy(horizontalSwipeSensitivity = v.coerceIn(0.1f, 1.0f)) } },
+                        valueRange = 0.1f..1.0f,
+                        colors = sliderColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
 
             // 4. Progress Bar Style
@@ -2937,6 +2977,260 @@ private fun InPlayerMusicSettingsSheet(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+}
+
+private val WAVEFORM_BAR_HEIGHTS = floatArrayOf(
+    0.35f, 0.65f, 0.90f, 0.50f, 0.78f, 0.42f, 0.96f, 0.60f,
+    0.84f, 0.38f, 0.72f, 0.92f, 0.48f, 0.68f, 0.88f, 0.55f,
+    0.76f, 0.98f, 0.44f, 0.64f, 0.82f, 0.52f, 0.94f, 0.62f,
+    0.74f, 0.40f, 0.86f, 0.58f, 0.70f, 0.46f, 0.66f, 0.36f
+)
+
+/**
+ * Interactive continuous-scrubbing audio progress bar supporting all 8 ProgressBarPreset styles
+ * with pixel-accurate vertical centering and zero step-snapping glitches.
+ */
+@Composable
+private fun StyledAudioProgressBar(
+    progress: Float,
+    preset: ProgressBarPreset,
+    accentColor: Color,
+    enabled: Boolean,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val clamped = progress.coerceIn(0f, 1f)
+    Slider(
+        value = clamped,
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        enabled = enabled,
+        thumb = {
+            when (preset) {
+                ProgressBarPreset.STANDARD -> {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(2.5.dp, accentColor, CircleShape)
+                    )
+                }
+                ProgressBarPreset.WAVE_PILL -> {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(3.5.dp, accentColor, CircleShape)
+                    )
+                }
+                ProgressBarPreset.SEGMENTED -> {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp, 20.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White)
+                            .border(1.5.dp, accentColor, RoundedCornerShape(4.dp))
+                    )
+                }
+                ProgressBarPreset.MINIMAL_THIN -> {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                    )
+                }
+                ProgressBarPreset.AUDIO_WAVEFORM -> {
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp, 24.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(Color.White)
+                    )
+                }
+                ProgressBarPreset.NEON_GLOW -> {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(accentColor.copy(alpha = 0.32f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .border(2.dp, accentColor, CircleShape)
+                        )
+                    }
+                }
+                ProgressBarPreset.DOTTED_BEADS -> {
+                    Box(
+                        modifier = Modifier
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(Color.White)
+                            .border(3.dp, accentColor, CircleShape)
+                    )
+                }
+                ProgressBarPreset.RETRO_TAPE -> {
+                    Box(
+                        modifier = Modifier
+                            .size(14.dp, 20.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFFE5E7EB))
+                            .border(1.5.dp, accentColor, RoundedCornerShape(3.dp))
+                    )
+                }
+            }
+        },
+        track = { _ ->
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(26.dp)
+            ) {
+                val w = size.width.coerceAtLeast(1f)
+                val cy = size.height / 2f
+                val activeW = (w * clamped).coerceIn(0f, w)
+                val inactiveColor = Color.White.copy(alpha = 0.18f)
+
+                when (preset) {
+                    ProgressBarPreset.STANDARD -> {
+                        val h = 4.dp.toPx()
+                        val r = CornerRadius(h / 2f, h / 2f)
+                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
+                        if (activeW > 0f) {
+                            drawRoundRect(accentColor, Offset(0f, cy - h / 2f), Size(activeW, h), r)
+                        }
+                    }
+                    ProgressBarPreset.WAVE_PILL -> {
+                        val h = 10.dp.toPx()
+                        val r = CornerRadius(h / 2f, h / 2f)
+                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
+                        if (activeW > 0f) {
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    listOf(accentColor.copy(alpha = 0.72f), accentColor)
+                                ),
+                                topLeft = Offset(0f, cy - h / 2f),
+                                size = Size(activeW, h),
+                                cornerRadius = r
+                            )
+                        }
+                    }
+                    ProgressBarPreset.SEGMENTED -> {
+                        val count = 24
+                        val gap = 3.dp.toPx()
+                        val segW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
+                        val segH = 8.dp.toPx()
+                        val r = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                        for (i in 0 until count) {
+                            val x = i * (segW + gap)
+                            val frac = (i + 0.5f) / count.toFloat()
+                            val color = if (frac <= clamped) accentColor else inactiveColor
+                            drawRoundRect(color, Offset(x, cy - segH / 2f), Size(segW, segH), r)
+                        }
+                    }
+                    ProgressBarPreset.MINIMAL_THIN -> {
+                        val h = 2.5.dp.toPx()
+                        val r = CornerRadius(h / 2f, h / 2f)
+                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
+                        if (activeW > 0f) {
+                            drawRoundRect(accentColor, Offset(0f, cy - h / 2f), Size(activeW, h), r)
+                        }
+                    }
+                    ProgressBarPreset.AUDIO_WAVEFORM -> {
+                        val count = WAVEFORM_BAR_HEIGHTS.size
+                        val gap = 2.5.dp.toPx()
+                        val barW = ((w - gap * (count - 1)) / count).coerceAtLeast(2f)
+                        val maxH = size.height * 0.88f
+                        val r = CornerRadius(barW / 2f, barW / 2f)
+                        for (i in 0 until count) {
+                            val x = i * (barW + gap)
+                            val barH = (maxH * WAVEFORM_BAR_HEIGHTS[i]).coerceAtLeast(4.dp.toPx())
+                            val frac = (i + 0.5f) / count.toFloat()
+                            val color = if (frac <= clamped) accentColor else Color.White.copy(alpha = 0.24f)
+                            drawRoundRect(color, Offset(x, cy - barH / 2f), Size(barW, barH), r)
+                        }
+                    }
+                    ProgressBarPreset.NEON_GLOW -> {
+                        val h = 5.dp.toPx()
+                        val r = CornerRadius(h / 2f, h / 2f)
+                        drawRoundRect(inactiveColor, Offset(0f, cy - h / 2f), Size(w, h), r)
+                        if (activeW > 0f) {
+                            val glowH = 14.dp.toPx()
+                            drawRoundRect(
+                                color = accentColor.copy(alpha = 0.28f),
+                                topLeft = Offset(0f, cy - glowH / 2f),
+                                size = Size(activeW, glowH),
+                                cornerRadius = CornerRadius(glowH / 2f, glowH / 2f)
+                            )
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(
+                                    listOf(accentColor, Color.White.copy(alpha = 0.9f))
+                                ),
+                                topLeft = Offset(0f, cy - h / 2f),
+                                size = Size(activeW, h),
+                                cornerRadius = r
+                            )
+                        }
+                    }
+                    ProgressBarPreset.DOTTED_BEADS -> {
+                        val count = 22
+                        val step = w / (count - 1).coerceAtLeast(1)
+                        for (i in 0 until count) {
+                            val cx = i * step
+                            val frac = i / (count - 1).toFloat()
+                            val filled = frac <= clamped
+                            val radius = if (filled) 3.8.dp.toPx() else 2.5.dp.toPx()
+                            drawCircle(
+                                color = if (filled) accentColor else inactiveColor,
+                                radius = radius,
+                                center = Offset(cx, cy)
+                            )
+                        }
+                    }
+                    ProgressBarPreset.RETRO_TAPE -> {
+                        val railH = 8.dp.toPx()
+                        val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                        drawRoundRect(Color(0xFF2B2E3C), Offset(0f, cy - railH / 2f), Size(w, railH), r)
+                        val tickCount = 16
+                        val tickStep = w / tickCount
+                        for (i in 1 until tickCount) {
+                            val tx = i * tickStep
+                            drawLine(
+                                color = Color.White.copy(alpha = 0.22f),
+                                start = Offset(tx, cy - railH * 0.75f),
+                                end = Offset(tx, cy - railH * 0.35f),
+                                strokeWidth = 1.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                        }
+                        if (activeW > 0f) {
+                            val ribbonH = 4.dp.toPx()
+                            drawRoundRect(
+                                color = accentColor,
+                                topLeft = Offset(0f, cy - ribbonH / 2f),
+                                size = Size(activeW, ribbonH),
+                                cornerRadius = CornerRadius(ribbonH / 2f, ribbonH / 2f)
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        colors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = accentColor,
+            inactiveTrackColor = Color.White.copy(alpha = 0.15f)
+        ),
+        modifier = modifier
+    )
 }
 
 /**
@@ -3287,20 +3581,23 @@ private fun buildVideoExoPlayer(
 
     val extractorsFactory = DefaultExtractorsFactory()
         .setConstantBitrateSeekingEnabled(true)
-        .setConstantBitrateSeekingAlwaysEnabled(true)
 
     val mediaSourceFactory = DefaultMediaSourceFactory(appContext, extractorsFactory)
 
+    // Fast, deadlock-free LoadControl for local & high-bitrate 1080p/4K videos:
+    // - Prioritize time over byte cap (LENGTH_UNSET) so high-bitrate streams never stall permanently in STATE_BUFFERING on seek.
+    // - Fast 250ms/500ms playback resume thresholds eliminate multi-second seek stalls.
+    // - No 15s back-buffer retention prevents memory/allocator exhaustion during repeated seeks.
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 15_000,
-            /* maxBufferMs = */ 30_000,
-            /* bufferForPlaybackMs = */ 1_500,
-            /* bufferForPlaybackAfterRebufferMs = */ 3_000
+            /* minBufferMs = */ 5_000,
+            /* maxBufferMs = */ 15_000,
+            /* bufferForPlaybackMs = */ 250,
+            /* bufferForPlaybackAfterRebufferMs = */ 500
         )
-        .setTargetBufferBytes(32 * 1024 * 1024)
-        .setPrioritizeTimeOverSizeThresholds(false)
-        .setBackBuffer(/* backBufferDurationMs = */ 15_000, /* retainBackBufferFromKeyframe = */ true)
+        .setTargetBufferBytes(C.LENGTH_UNSET)
+        .setPrioritizeTimeOverSizeThresholds(true)
+        .setBackBuffer(/* backBufferDurationMs = */ 0, /* retainBackBufferFromKeyframe = */ false)
         .build()
 
     val audioAttributes = AudioAttributes.Builder()
@@ -3321,7 +3618,7 @@ private fun buildVideoExoPlayer(
         .build().apply {
             setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
             setHandleAudioBecomingNoisy(true)
-            setWakeMode(C.WAKE_MODE_LOCAL)
+            runCatching { setWakeMode(C.WAKE_MODE_LOCAL) }
             setSeekParameters(SeekParameters.CLOSEST_SYNC)
         }
     runCatching { decoderMgr?.attach(player) }
@@ -3450,6 +3747,9 @@ fun VideoPlayerPreview(
 
     var isPrepared by remember(file.uriOrPath) { mutableStateOf(false) }
     var isPlaying by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isVideoBuffering by remember(file.uriOrPath) { mutableStateOf(false) }
+    var lastSeekTriggeredAtMs by remember(file.uriOrPath) { mutableLongStateOf(0L) }
+    var seekWatchdogRetried by remember(file.uriOrPath) { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var isSpeedBoosting by remember(file.uriOrPath) { mutableStateOf(false) }
@@ -3554,6 +3854,8 @@ fun VideoPlayerPreview(
                 when (playbackState) {
                     Player.STATE_READY -> {
                         isPrepared = true
+                        isVideoBuffering = false
+                        seekWatchdogRetried = false
                         pendingSubtitleAttach = false
                         val d = player.duration
                         if (d > 0L) durationMs = d
@@ -3579,6 +3881,7 @@ fun VideoPlayerPreview(
                         }
                     }
                     Player.STATE_ENDED -> {
+                        isVideoBuffering = false
                         pendingRestorePositionMs = 0L
                         when (currentPlayModeState) {
                             VideoPlayMode.REPEAT_ONE -> {
@@ -3617,8 +3920,12 @@ fun VideoPlayerPreview(
                             }
                         }
                     }
-                    Player.STATE_BUFFERING -> {}
-                    Player.STATE_IDLE -> {}
+                    Player.STATE_BUFFERING -> {
+                        isVideoBuffering = true
+                    }
+                    Player.STATE_IDLE -> {
+                        isVideoBuffering = false
+                    }
                 }
             }
 
@@ -3779,30 +4086,32 @@ fun VideoPlayerPreview(
         }
 
         val targetUri = withContext(Dispatchers.IO) { resolveMediaUri(file) }
-        val mediaItem = MediaItem.fromUri(targetUri)
-        baseMediaItemWithoutSubtitle = mediaItem
-        val restorePos = if (pendingRestorePositionMs > 0L) pendingRestorePositionMs else currentPositionMs
-        pendingRestorePositionMs = restorePos
-        wasPlaying = true
-        pendingAutoPlayOnReady = true
+        withContext(Dispatchers.Main.immediate) {
+            val mediaItem = MediaItem.fromUri(targetUri)
+            baseMediaItemWithoutSubtitle = mediaItem
+            val restorePos = if (pendingRestorePositionMs > 0L) pendingRestorePositionMs else currentPositionMs
+            pendingRestorePositionMs = restorePos
+            wasPlaying = true
+            pendingAutoPlayOnReady = true
 
-        runCatching {
-            player.stop()
-            if (decoderMode == DecoderMode.HW) {
-                EqualizerEngine.setTemporaryVolumeBoostMb(activeAudioSessionId, 0)
+            runCatching {
+                player.stop()
+                if (decoderMode == DecoderMode.HW) {
+                    EqualizerEngine.setTemporaryVolumeBoostMb(activeAudioSessionId, 0)
+                }
+                if (restorePos > 0L) {
+                    player.setMediaItem(mediaItem, restorePos)
+                } else {
+                    player.setMediaItem(mediaItem, /* resetPosition = */ true)
+                }
+                player.setPlaybackSpeed(playbackSpeed)
+                player.repeatMode = if (playMode == VideoPlayMode.REPEAT_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                player.playWhenReady = true
+                player.prepare()
+                player.play()
+            }.onFailure { e ->
+                errorMessage = e.localizedMessage ?: "Failed to open video"
             }
-            if (restorePos > 0L) {
-                player.setMediaItem(mediaItem, restorePos)
-            } else {
-                player.setMediaItem(mediaItem, /* resetPosition = */ true)
-            }
-            player.setPlaybackSpeed(playbackSpeed)
-            player.repeatMode = if (playMode == VideoPlayMode.REPEAT_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            player.playWhenReady = true
-            player.prepare()
-            player.play()
-        }.onFailure { e ->
-            errorMessage = e.localizedMessage ?: "Failed to open video"
         }
     }
 
@@ -3987,6 +4296,58 @@ fun VideoPlayerPreview(
         if (!isPlaying && isSpeedBoosting) {
             isSpeedBoosting = false
             runCatching { exoPlayer?.setPlaybackSpeed(currentPlaybackSpeedState) }
+        }
+    }
+
+    // Unified video seek helper that preserves playWhenReady and arms the seek-stall watchdog
+    val performVideoSeek: (ExoPlayer, Long) -> Unit = { player, rawTargetMs ->
+        runCatching {
+            val dur = player.duration.takeIf { it > 0L } ?: currentDurationState
+            val clamped = if (dur > 0L) rawTargetMs.coerceIn(0L, dur) else rawTargetMs.coerceAtLeast(0L)
+            val shouldResume = player.playWhenReady || wasPlaying
+            seekWatchdogRetried = false
+            lastSeekTriggeredAtMs = System.currentTimeMillis()
+            player.seekTo(clamped)
+            currentPositionMs = clamped
+            if (shouldResume) {
+                player.playWhenReady = true
+                if (!player.isPlaying) {
+                    player.play()
+                }
+            }
+        }
+    }
+
+    // Seek-stall watchdog: if a local video codec gets wedged in STATE_BUFFERING for > 4s after seeking,
+    // flush the decoder pipeline once (and escalate decoder tier if it remains wedged) so playback never freezes.
+    LaunchedEffect(isVideoBuffering, lastSeekTriggeredAtMs, exoPlayer) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        if (isVideoBuffering && lastSeekTriggeredAtMs > 0L && (player.playWhenReady || wasPlaying)) {
+            delay(4_000L)
+            if (isVideoBuffering && player.playbackState == Player.STATE_BUFFERING) {
+                if (!seekWatchdogRetried) {
+                    seekWatchdogRetried = true
+                    runCatching {
+                        val resumePos = player.currentPosition.coerceAtLeast(currentPositionMs).coerceAtLeast(0L)
+                        player.seekTo(resumePos)
+                        player.playWhenReady = true
+                        player.play()
+                    }
+                } else {
+                    val updatedTried = triedDecoderModes + currentDecoderModeState
+                    triedDecoderModes = updatedTried
+                    val fallbackMode = nextFallbackDecoderMode(currentDecoderModeState, updatedTried)
+                    if (fallbackMode != null) {
+                        val resumePos = player.currentPosition.coerceAtLeast(currentPositionMs).coerceAtLeast(0L)
+                        pendingRestorePositionMs = resumePos
+                        currentPositionMs = resumePos
+                        wasPlaying = true
+                        pendingAutoPlayOnReady = true
+                        decoderMode = fallbackMode
+                        aspectToastMessage = "Recovered seek with ${fallbackMode.title}"
+                    }
+                }
+            }
         }
     }
 
@@ -4224,10 +4585,7 @@ fun VideoPlayerPreview(
                                 onDragEnd = {
                                     isDraggingGesture = false
                                     if (dragDirection == 1 && activeGestureHud == GestureHudType.SEEK) {
-                                        runCatching {
-                                            player.seekTo(seekTargetMs)
-                                            currentPositionMs = seekTargetMs
-                                        }
+                                        performVideoSeek(player, seekTargetMs)
                                     }
                                     activeGestureHud = null
                                 },
@@ -4285,14 +4643,24 @@ fun VideoPlayerPreview(
                                             basePos + 10_000L
                                         }
                                         val target = if (dur > 0L) rawTarget.coerceIn(0L, dur) else rawTarget.coerceAtLeast(0L)
-                                        player.seekTo(target)
-                                        currentPositionMs = target
+                                        performVideoSeek(player, target)
                                         doubleTapFeedback = side
                                     }
                                 }
                             )
                         }
                     }
+            )
+        }
+
+        // 2b. Non-blocking buffering spinner when seeking/buffering
+        if (isVideoBuffering && errorMessage == null && activeGestureHud == null && !isInPipMode) {
+            CircularProgressIndicator(
+                color = VideoCoral,
+                strokeWidth = 3.dp,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(44.dp)
             )
         }
 
@@ -4833,8 +5201,7 @@ fun VideoPlayerPreview(
                             },
                             onValueChangeFinished = {
                                 val targetMs = (seekFraction.coerceIn(0f, 1f) * durationMs).toLong().coerceIn(0L, durationMs)
-                                exoPlayer?.seekTo(targetMs)
-                                currentPositionMs = targetMs
+                                exoPlayer?.let { performVideoSeek(it, targetMs) }
                                 isUserSeeking = false
                             },
                             enabled = isPrepared && durationMs > 0L,

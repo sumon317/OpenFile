@@ -4,13 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.LifecycleObserver
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -20,9 +23,15 @@ import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import java.io.File
 
 class MediaPlaybackController(
@@ -60,37 +69,12 @@ class MediaPlaybackController(
     fun play(file: FileReference, playlist: List<FileReference>, index: Int) {
         val safePlaylist = if (playlist.isNotEmpty()) playlist else listOf(file)
         val safeIndex = index.coerceIn(0, (safePlaylist.size - 1).coerceAtLeast(0))
-        MediaPlaybackStateHolder.updatePlaylist(safePlaylist, safeIndex)
-        MediaPlaybackStateHolder.updateCurrentFile(file)
-        MediaPlaybackStateHolder.updateCurrentPosition(0L)
-        MediaPlaybackStateHolder.updateDuration(0L)
-        MediaPlaybackStateHolder.updatePlaybackError(null)
-        MediaPlaybackStateHolder.updateIsPlaying(true)
-        MediaPlaybackStateHolder.markPlayRequest(file)
-
-        // Start playback immediately on the shared ExoPlayer instance when already running on main thread
-        // (or if not yet running in service), avoiding IPC startup delay so clicking an audio file plays right away.
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            runCatching {
-                val player = MediaPlaybackStateHolder.getOrCreatePlayer(context)
-                val targetUri = MediaPlaybackStateHolder.resolvePlayableUri(file)
-                val speed = MediaPlaybackStateHolder.playbackSpeed.value
-                val repeat = MediaPlaybackStateHolder.repeatMode.value
-                val sleepMins = MediaPlaybackStateHolder.sleepTimerMinutes.value
-                player.repeatMode = if (repeat == Player.REPEAT_MODE_ONE && sleepMins != -1) {
-                    Player.REPEAT_MODE_ONE
-                } else {
-                    Player.REPEAT_MODE_OFF
-                }
-                if (speed != 1.0f) {
-                    player.setPlaybackSpeed(speed)
-                }
-                player.setMediaItem(MediaItem.fromUri(targetUri), /* resetPosition = */ true)
-                player.playWhenReady = true
-                player.prepare()
-                player.play()
-            }
-        }
+        MediaPlaybackStateHolder.loadAndPlayTrack(
+            context = context,
+            file = file,
+            playlist = safePlaylist,
+            index = safeIndex
+        )
 
         val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
             action = MediaPlaybackForegroundService.ACTION_SET_PLAYLIST
@@ -119,11 +103,29 @@ class MediaPlaybackController(
 
     fun play() {
         MediaPlaybackStateHolder.updateIsPlaying(true)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        MediaPlaybackStateHolder.runOnMain {
             runCatching {
-                MediaPlaybackStateHolder.activePlayer?.let { p ->
+                val p = MediaPlaybackStateHolder.activePlayer
+                if (p != null) {
+                    if (p.playbackState == Player.STATE_ENDED) {
+                        p.seekTo(0L)
+                        MediaPlaybackStateHolder.updateCurrentPosition(0L)
+                    } else if (p.playbackState == Player.STATE_IDLE) {
+                        val cur = MediaPlaybackStateHolder.currentFile.value
+                        if (cur != null) {
+                            p.setMediaItem(MediaItem.fromUri(MediaPlaybackStateHolder.resolvePlayableUri(cur)), false)
+                            p.prepare()
+                        }
+                    }
                     p.playWhenReady = true
                     p.play()
+                } else {
+                    val cur = MediaPlaybackStateHolder.currentFile.value
+                    if (cur != null) {
+                        val pl = MediaPlaybackStateHolder.playlist.value.ifEmpty { listOf(cur) }
+                        val idx = MediaPlaybackStateHolder.playlistIndex.value.coerceIn(0, (pl.size - 1).coerceAtLeast(0))
+                        MediaPlaybackStateHolder.loadAndPlayTrack(context, cur, pl, idx)
+                    }
                 }
             }
         }
@@ -138,7 +140,7 @@ class MediaPlaybackController(
         if (MediaPlaybackStateHolder.activePlayer == null && MediaPlaybackStateHolder.currentFile.value == null) {
             return
         }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        MediaPlaybackStateHolder.runOnMain {
             runCatching { MediaPlaybackStateHolder.activePlayer?.pause() }
         }
         if (MediaPlaybackStateHolder.isServiceRunning.value) {
@@ -150,23 +152,39 @@ class MediaPlaybackController(
     }
 
     fun next() {
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_NEXT
+        // Execute immediately on the shared authoritative state holder so track skipping
+        // works reliably even if the foreground service was restricted by the OS.
+        val advanced = MediaPlaybackStateHolder.skipNext(context)
+        if (advanced && MediaPlaybackStateHolder.isServiceRunning.value) {
+            val cur = MediaPlaybackStateHolder.currentFile.value
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_SYNC_STATE
+                if (cur != null) {
+                    putExtra(MediaPlaybackForegroundService.EXTRA_FILE_PATH, cur.uriOrPath)
+                }
+            }
+            startService(intent, requireForeground = false)
         }
-        startService(intent, requireForeground = !MediaPlaybackStateHolder.isServiceRunning.value)
     }
 
     fun previous() {
-        val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
-            action = MediaPlaybackForegroundService.ACTION_PREVIOUS
+        val moved = MediaPlaybackStateHolder.skipPrevious(context)
+        if (moved && MediaPlaybackStateHolder.isServiceRunning.value) {
+            val cur = MediaPlaybackStateHolder.currentFile.value
+            val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
+                action = MediaPlaybackForegroundService.ACTION_SYNC_STATE
+                if (cur != null) {
+                    putExtra(MediaPlaybackForegroundService.EXTRA_FILE_PATH, cur.uriOrPath)
+                }
+            }
+            startService(intent, requireForeground = false)
         }
-        startService(intent, requireForeground = !MediaPlaybackStateHolder.isServiceRunning.value)
     }
 
     fun seekTo(position: Long) {
         val safePos = position.coerceAtLeast(0L)
         MediaPlaybackStateHolder.updateCurrentPosition(safePos)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        MediaPlaybackStateHolder.runOnMain {
             runCatching { MediaPlaybackStateHolder.activePlayer?.seekTo(safePos) }
         }
         if (MediaPlaybackStateHolder.isServiceRunning.value) {
@@ -180,13 +198,7 @@ class MediaPlaybackController(
 
     fun setRepeatMode(mode: Int) {
         MediaPlaybackStateHolder.updateRepeatMode(mode)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            val sleepMins = MediaPlaybackStateHolder.sleepTimerMinutes.value
-            runCatching {
-                MediaPlaybackStateHolder.activePlayer?.repeatMode =
-                    if (mode == Player.REPEAT_MODE_ONE && sleepMins != -1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            }
-        }
+        MediaPlaybackStateHolder.syncActivePlayerRepeatMode()
         if (MediaPlaybackStateHolder.isServiceRunning.value) {
             val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
                 action = MediaPlaybackForegroundService.ACTION_SET_REPEAT_MODE
@@ -210,7 +222,7 @@ class MediaPlaybackController(
     fun setPlaybackSpeed(speed: Float) {
         val safeSpeed = speed.coerceIn(0.25f, 3.0f)
         MediaPlaybackStateHolder.updatePlaybackSpeed(safeSpeed)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        MediaPlaybackStateHolder.runOnMain {
             runCatching { MediaPlaybackStateHolder.activePlayer?.setPlaybackSpeed(safeSpeed) }
         }
         if (MediaPlaybackStateHolder.isServiceRunning.value) {
@@ -224,13 +236,7 @@ class MediaPlaybackController(
 
     fun setSleepTimer(minutes: Int) {
         MediaPlaybackStateHolder.setSleepTimer(minutes)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            val repeat = MediaPlaybackStateHolder.repeatMode.value
-            runCatching {
-                MediaPlaybackStateHolder.activePlayer?.repeatMode =
-                    if (repeat == Player.REPEAT_MODE_ONE && minutes != -1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-            }
-        }
+        MediaPlaybackStateHolder.syncActivePlayerRepeatMode()
         if (MediaPlaybackStateHolder.isServiceRunning.value) {
             val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
                 action = MediaPlaybackForegroundService.ACTION_SET_SLEEP_TIMER
@@ -247,7 +253,7 @@ class MediaPlaybackController(
         MediaPlaybackStateHolder.updateCurrentFile(null)
         MediaPlaybackStateHolder.updatePlaybackError(null)
         MediaPlaybackStateHolder.setSleepTimer(0)
-        if (Looper.myLooper() == Looper.getMainLooper()) {
+        MediaPlaybackStateHolder.runOnMain {
             runCatching { MediaPlaybackStateHolder.activePlayer?.stop() }
         }
         if (!MediaPlaybackStateHolder.isServiceRunning.value && MediaPlaybackStateHolder.activePlayer == null) {
@@ -272,31 +278,128 @@ class MediaPlaybackController(
             } else {
                 context.startService(intent)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                }
+                context.startService(intent)
             }
         }
     }
 }
 
-// Singleton to hold shared state and ExoPlayer between service and UI
+// Singleton to hold shared state, playlist queue, and authoritative ExoPlayer between service and UI
 @androidx.annotation.OptIn(UnstableApi::class)
 object MediaPlaybackStateHolder {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val holderScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
     @Volatile
     private var _exoPlayer: ExoPlayer? = null
     @Volatile
     private var _audioDecoderManager: DecoderManager? = null
+    @Volatile
+    private var _appContext: Context? = null
+    @Volatile
+    private var retriedWithFfmpegUri: String? = null
+    @Volatile
+    private var positionTickerJob: Job? = null
 
     val activePlayer: ExoPlayer?
         get() = _exoPlayer
     val audioDecoderManager: DecoderManager?
         get() = _audioDecoderManager
 
+    fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
+    private val authoritativeListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val player = _exoPlayer ?: return
+            when (playbackState) {
+                Player.STATE_READY -> {
+                    updatePlaybackError(null)
+                    val d = player.duration.takeIf { it > 0L } ?: 0L
+                    if (d > 0L) updateDuration(d)
+                }
+                Player.STATE_ENDED -> {
+                    handleTrackEnded(_appContext)
+                }
+                else -> {}
+            }
+        }
+
+        override fun onAudioSessionIdChanged(audioSessionId: Int) {
+            if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId > 0) {
+                runCatching { EqualizerEngine.attachAudioSession(audioSessionId) }
+            }
+        }
+
+        override fun onIsPlayingChanged(playing: Boolean) {
+            updateIsPlaying(playing)
+            if (playing) {
+                startPositionTicker()
+            } else {
+                stopPositionTicker()
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int
+        ) {
+            updateCurrentPosition(newPosition.positionMs.coerceAtLeast(0L))
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val activeFile = _currentFile.value
+            val decoderMgr = _audioDecoderManager
+            val ctx = _appContext
+            if (activeFile != null && decoderMgr != null && ctx != null && retriedWithFfmpegUri != activeFile.uriOrPath) {
+                retriedWithFfmpegUri = activeFile.uriOrPath
+                val retried = runCatching {
+                    decoderMgr.selectAudioDecoder(NextDecoderMode.FFMPEG)
+                    val pl = _playlist.value.ifEmpty { listOf(activeFile) }
+                    val idx = _playlistIndex.value.coerceIn(0, (pl.size - 1).coerceAtLeast(0))
+                    loadAndPlayTrack(ctx, activeFile, pl, idx, resetFfmpegRetry = false)
+                }.isSuccess
+                if (retried) return
+            }
+            updatePlaybackError(error.localizedMessage ?: "Playback error")
+            updateIsPlaying(false)
+        }
+    }
+
+    private fun startPositionTicker() {
+        if (positionTickerJob?.isActive == true) return
+        positionTickerJob = holderScope.launch {
+            while (isActive) {
+                val player = _exoPlayer
+                if (player == null || !player.isPlaying) break
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                updateCurrentPosition(pos)
+                val d = player.duration
+                if (d > 0L) updateDuration(d)
+                delay(400)
+            }
+        }
+    }
+
+    private fun stopPositionTicker() {
+        positionTickerJob?.cancel()
+        positionTickerJob = null
+        _exoPlayer?.let { p ->
+            runCatching { updateCurrentPosition(p.currentPosition.coerceAtLeast(0L)) }
+        }
+    }
+
     fun getOrCreatePlayer(context: Context): ExoPlayer {
         synchronized(this) {
+            _appContext = context.applicationContext
             val existing = _exoPlayer
             if (existing != null) return existing
             val appContext = context.applicationContext
@@ -318,8 +421,18 @@ object MediaPlaybackStateHolder {
             }
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-                .setConstantBitrateSeekingAlwaysEnabled(true)
             val mediaSourceFactory = DefaultMediaSourceFactory(appContext, extractorsFactory)
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 3_000,
+                    /* maxBufferMs = */ 15_000,
+                    /* bufferForPlaybackMs = */ 200,
+                    /* bufferForPlaybackAfterRebufferMs = */ 400
+                )
+                .setTargetBufferBytes(C.LENGTH_UNSET)
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(0, false)
+                .build()
             val audioAttributes = AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .setUsage(C.USAGE_MEDIA)
@@ -327,13 +440,21 @@ object MediaPlaybackStateHolder {
                 .build()
             val player = ExoPlayer.Builder(appContext, renderersFactory)
                 .setMediaSourceFactory(mediaSourceFactory)
+                .setLoadControl(loadControl)
                 .setLooper(Looper.getMainLooper())
                 .build().apply {
                     setAudioAttributes(audioAttributes, /* handleAudioFocus = */ true)
                     setHandleAudioBecomingNoisy(true)
-                    setWakeMode(C.WAKE_MODE_LOCAL)
+                    runCatching { setWakeMode(C.WAKE_MODE_LOCAL) }
+                    addListener(authoritativeListener)
                 }
             runCatching { decoderMgr?.attach(player) }
+            runCatching {
+                val sid = player.audioSessionId
+                if (sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
+                    EqualizerEngine.attachAudioSession(sid)
+                }
+            }
             _audioDecoderManager = decoderMgr
             _exoPlayer = player
             return player
@@ -342,17 +463,20 @@ object MediaPlaybackStateHolder {
 
     fun releasePlayer() {
         synchronized(this) {
+            stopPositionTicker()
             runCatching { _audioDecoderManager?.detach() }
             _audioDecoderManager = null
             _exoPlayer?.run {
+                runCatching { removeListener(authoritativeListener) }
                 val sid = audioSessionId
                 if (sid > 0) {
-                    EqualizerEngine.detachAudioSession(sid)
+                    runCatching { EqualizerEngine.detachAudioSession(sid) }
                 }
-                stop()
-                release()
+                runCatching { stop() }
+                runCatching { release() }
             }
             _exoPlayer = null
+            retriedWithFfmpegUri = null
             updateIsPlaying(false)
             updateCurrentPosition(0L)
             updateDuration(0L)
@@ -403,6 +527,210 @@ object MediaPlaybackStateHolder {
             cleanPath.startsWith("/") -> Uri.fromFile(localBacking)
             else -> Uri.parse(file.uriOrPath)
         }
+    }
+
+    /**
+     * Returns true when [file] is already the active media item loaded in the shared ExoPlayer
+     * without an error, allowing seamless Mini -> Full-screen player expansion without interrupting playback.
+     */
+    fun isSameTrackLoaded(file: FileReference): Boolean {
+        val player = _exoPlayer ?: return false
+        if (player.playbackState == Player.STATE_IDLE || player.playerError != null) return false
+        val targetUri = resolvePlayableUri(file)
+        val loadedUri = player.currentMediaItem?.localConfiguration?.uri
+        if (loadedUri != null && loadedUri == targetUri) return true
+        val cur = _currentFile.value
+        return cur != null && cur.matchesMedia(file) && player.mediaItemCount > 0
+    }
+
+    fun syncActivePlayerRepeatMode() {
+        val repeat = _repeatMode.value
+        val sleepMins = _sleepTimerMinutes.value
+        runOnMain {
+            runCatching {
+                _exoPlayer?.repeatMode =
+                    if (repeat == Player.REPEAT_MODE_ONE && sleepMins != -1) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            }
+        }
+    }
+
+    fun loadAndPlayTrack(
+        context: Context?,
+        file: FileReference,
+        playlist: List<FileReference>,
+        index: Int,
+        resetFfmpegRetry: Boolean = true
+    ) {
+        val safePlaylist = if (playlist.isNotEmpty()) playlist else listOf(file)
+        val safeIndex = index.coerceIn(0, (safePlaylist.size - 1).coerceAtLeast(0))
+        updatePlaylist(safePlaylist, safeIndex)
+        updateCurrentFile(file)
+        updateCurrentPosition(0L)
+        updateDuration(0L)
+        updatePlaybackError(null)
+        updateIsPlaying(true)
+        markPlayRequest(file)
+
+        if (resetFfmpegRetry && retriedWithFfmpegUri != file.uriOrPath) {
+            retriedWithFfmpegUri = null
+            runCatching { _audioDecoderManager?.selectAudioDecoder(NextDecoderMode.AUTO) }
+        }
+
+        val ctx = context?.applicationContext ?: _appContext ?: return
+        runOnMain {
+            runCatching {
+                val player = getOrCreatePlayer(ctx)
+                val targetUri = resolvePlayableUri(file)
+                val speed = _playbackSpeed.value
+                val repeat = _repeatMode.value
+                val sleepMins = _sleepTimerMinutes.value
+                player.repeatMode = if (repeat == Player.REPEAT_MODE_ONE && sleepMins != -1) {
+                    Player.REPEAT_MODE_ONE
+                } else {
+                    Player.REPEAT_MODE_OFF
+                }
+                if (speed != 1.0f) {
+                    player.setPlaybackSpeed(speed)
+                }
+                player.setMediaItem(MediaItem.fromUri(targetUri), /* resetPosition = */ true)
+                player.playWhenReady = true
+                player.prepare()
+                player.play()
+                startPositionTicker()
+            }
+        }
+    }
+
+    /**
+     * Resolves the next index in [playlist] given [currentIndex], [repeatModeVal], and [shuffleModeVal].
+     * Returns -1 when playback should stop at the end of the queue.
+     */
+    fun computeNextIndex(
+        playlistSize: Int,
+        currentIndex: Int,
+        repeatModeVal: Int,
+        shuffleModeVal: Int,
+        randomIndexProvider: (List<Int>) -> Int = { it.random() }
+    ): Int {
+        if (playlistSize <= 0) return -1
+        if (shuffleModeVal == 1 && playlistSize > 1) {
+            val candidates = (0 until playlistSize).filter { it != currentIndex }
+            if (candidates.isNotEmpty()) return randomIndexProvider(candidates)
+        }
+        val next = currentIndex + 1
+        return when {
+            next < playlistSize -> next
+            repeatModeVal == Player.REPEAT_MODE_ALL -> 0
+            else -> -1
+        }
+    }
+
+    fun skipNext(context: Context? = _appContext): Boolean {
+        val pl = _playlist.value
+        if (pl.isEmpty()) return false
+        val curIdx = resolveCurrentPlaylistIndex(pl)
+        val nextIndex = computeNextIndex(
+            playlistSize = pl.size,
+            currentIndex = curIdx,
+            repeatModeVal = _repeatMode.value,
+            shuffleModeVal = _shuffleMode.value
+        )
+        if (nextIndex !in pl.indices) {
+            runOnMain { runCatching { _exoPlayer?.pause() } }
+            updateIsPlaying(false)
+            return false
+        }
+        val nextFile = pl[nextIndex]
+        loadAndPlayTrack(context, nextFile, pl, nextIndex)
+        return true
+    }
+
+    fun skipPrevious(context: Context? = _appContext, allowRestartCurrentTrack: Boolean = true): Boolean {
+        val pl = _playlist.value
+        if (pl.isEmpty()) return false
+        val currentPos = _exoPlayer?.let { p ->
+            if (Looper.myLooper() == Looper.getMainLooper()) p.currentPosition else _currentPosition.value
+        } ?: _currentPosition.value
+        if (allowRestartCurrentTrack && currentPos > 3_000L) {
+            updateCurrentPosition(0L)
+            updateIsPlaying(true)
+            runOnMain {
+                runCatching {
+                    _exoPlayer?.seekTo(0L)
+                    _exoPlayer?.playWhenReady = true
+                    _exoPlayer?.play()
+                }
+            }
+            return true
+        }
+        val curIdx = resolveCurrentPlaylistIndex(pl)
+        var prevIndex = curIdx - 1
+        if (prevIndex < 0) {
+            if (_repeatMode.value == Player.REPEAT_MODE_ALL) {
+                prevIndex = pl.size - 1
+            } else {
+                updateCurrentPosition(0L)
+                runOnMain { runCatching { _exoPlayer?.seekTo(0L) } }
+                return false
+            }
+        }
+        if (prevIndex !in pl.indices) return false
+        val prevFile = pl[prevIndex]
+        loadAndPlayTrack(context, prevFile, pl, prevIndex)
+        return true
+    }
+
+    /**
+     * Authoritative handler invoked when a track reaches [Player.STATE_ENDED].
+     * Guarantees automatic track advancement across Mini Player, Big Player, and Background Service.
+     */
+    fun handleTrackEnded(context: Context? = _appContext): Boolean {
+        if (_sleepTimerMinutes.value == -1) {
+            runOnMain { runCatching { _exoPlayer?.pause() } }
+            setSleepTimer(0)
+            syncActivePlayerRepeatMode()
+            updateIsPlaying(false)
+            return false
+        }
+
+        val repeatVal = _repeatMode.value
+        if (repeatVal == Player.REPEAT_MODE_ONE) {
+            updateCurrentPosition(0L)
+            updateIsPlaying(true)
+            runOnMain {
+                runCatching {
+                    _exoPlayer?.seekTo(0L)
+                    _exoPlayer?.playWhenReady = true
+                    _exoPlayer?.play()
+                }
+            }
+            return true
+        }
+
+        val pl = _playlist.value
+        val curIdx = resolveCurrentPlaylistIndex(pl)
+        val hasNext = repeatVal == Player.REPEAT_MODE_ALL ||
+            (_shuffleMode.value == 1 && pl.size > 1) ||
+            (curIdx in 0 until pl.size - 1)
+        return if (hasNext) {
+            skipNext(context)
+        } else {
+            updateIsPlaying(false)
+            false
+        }
+    }
+
+    private fun resolveCurrentPlaylistIndex(pl: List<FileReference>): Int {
+        val idx = _playlistIndex.value
+        val cur = _currentFile.value
+        if (cur != null && idx in pl.indices && pl[idx].matchesMedia(cur)) {
+            return idx
+        }
+        if (cur != null) {
+            val found = pl.indexOfFirst { it.matchesMedia(cur) }
+            if (found >= 0) return found
+        }
+        return idx.coerceIn(0, (pl.size - 1).coerceAtLeast(0))
     }
 
     @Volatile
