@@ -25,60 +25,56 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/01_home_dark.png">
-  <img src="docs/screenshots/01_home_light.png" alt="OpenFile home dashboard" width="220">
+  <img src="docs/screenshots/01_home_light.png" alt="Home dashboard" width="160">
 </picture>
-&nbsp;&nbsp;
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/02_browser_dark.png">
-  <img src="docs/screenshots/02_browser_light.png" alt="File browser" width="220">
+  <img src="docs/screenshots/02_browser_light.png" alt="File browser" width="160">
 </picture>
-
-**Home dashboard** · **File browser**
-
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/03_music_dark.png">
-  <img src="docs/screenshots/03_music_light.png" alt="Built-in music player" width="220">
+  <img src="docs/screenshots/03_music_light.png" alt="Built-in music player" width="160">
 </picture>
-&nbsp;&nbsp;
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/04_video_dark.png">
-  <img src="docs/screenshots/04_video_light.png" alt="Built-in video player" width="220">
+  <img src="docs/screenshots/04_video_light.png" alt="Built-in video player" width="160">
 </picture>
 
-**Built-in music player** · **Built-in video player**
+**Home** · **File browser** · **Music player** · **Video player**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/05_document_dark.png">
-  <img src="docs/screenshots/05_document_light.png" alt="Document viewer" width="220">
+  <img src="docs/screenshots/05_document_light.png" alt="Document viewer" width="160">
 </picture>
-&nbsp;&nbsp;
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/06_archive_dark.png">
-  <img src="docs/screenshots/06_archive_light.png" alt="Archive inspector" width="220">
+  <img src="docs/screenshots/06_archive_light.png" alt="Archive inspector" width="160">
 </picture>
-
-**Document viewer** · **Archive inspector**
-
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/07_ftp_server_dark.png">
-  <img src="docs/screenshots/07_ftp_server_light.png" alt="Wi-Fi FTP server" width="220">
+  <img src="docs/screenshots/07_ftp_server_light.png" alt="Wi-Fi FTP server" width="160">
 </picture>
-&nbsp;&nbsp;
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/08_remote_ftp_dark.png">
-  <img src="docs/screenshots/08_remote_ftp_light.png" alt="Remote FTP share" width="220">
+  <img src="docs/screenshots/08_remote_ftp_light.png" alt="Remote FTP share" width="160">
 </picture>
 
-**Wi-Fi FTP server** · **Remote FTP share**
+**Document viewer** · **Archive inspector** · **Wi-Fi FTP server** · **Remote FTP share**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/09_settings_dark.png">
-  <img src="docs/screenshots/09_settings_light.png" alt="Settings and themes" width="220">
+  <img src="docs/screenshots/09_settings_light.png" alt="Settings and themes" width="160">
 </picture>
-&nbsp;&nbsp;
+&nbsp;
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/10_analyzer_dark.png">
-  <img src="docs/screenshots/10_analyzer_light.png" alt="Storage analyzer" width="220">
+  <img src="docs/screenshots/10_analyzer_light.png" alt="Storage analyzer" width="160">
 </picture>
 
 **Settings & themes** · **Storage analyzer**
