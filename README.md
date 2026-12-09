@@ -5,6 +5,15 @@
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?logo=android&logoColor=white)](https://github.com/sumon317/OpenFile)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.2%20%E2%80%A2%20Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 
+<p>
+  <a href="https://sumon317.github.io/OpenFile/">
+    <img src="docs/assets/website.svg" alt="Visit the Website" height="56" />
+  </a><a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sumon317/OpenFile">
+    <img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png"
+         alt="Get it on Obtainium" height="56" />
+  </a>
+</p>
+
 **OpenFile** (`com.openfile.manager`) is a fast, privacy-first, capability-aware file manager for Android built with **Kotlin** and **Jetpack Compose (Material 3)**. It unifies local internal storage, removable SD cards & USB OTG drives, restricted `/Android/obb` & `/Android/data` app directories, multi-format archives, LAN network shares (`FTP`, `FTPS`, `SFTP`, `SMB2/3`), and an embedded Wi-Fi FTP Server into a single 60/120fps interface.
 
 ---
