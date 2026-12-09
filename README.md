@@ -23,63 +23,53 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 
 ## 📸 Screenshots
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/01_home_dark.png">
-  <img src="docs/screenshots/01_home_light.png" alt="Home dashboard" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/02_browser_dark.png">
-  <img src="docs/screenshots/02_browser_light.png" alt="File browser" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/03_music_dark.png">
-  <img src="docs/screenshots/03_music_light.png" alt="Built-in music player" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/04_video_dark.png">
-  <img src="docs/screenshots/04_video_light.png" alt="Built-in video player" width="160">
-</picture>
-
-**Home** · **File browser** · **Music player** · **Video player**
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/05_document_dark.png">
-  <img src="docs/screenshots/05_document_light.png" alt="Document viewer" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/06_archive_dark.png">
-  <img src="docs/screenshots/06_archive_light.png" alt="Archive inspector" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/07_ftp_server_dark.png">
-  <img src="docs/screenshots/07_ftp_server_light.png" alt="Wi-Fi FTP server" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/08_remote_ftp_dark.png">
-  <img src="docs/screenshots/08_remote_ftp_light.png" alt="Remote FTP share" width="160">
-</picture>
-
-**Document viewer** · **Archive inspector** · **Wi-Fi FTP server** · **Remote FTP share**
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/09_settings_dark.png">
-  <img src="docs/screenshots/09_settings_light.png" alt="Settings and themes" width="160">
-</picture>
-&nbsp;
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/10_analyzer_dark.png">
-  <img src="docs/screenshots/10_analyzer_light.png" alt="Storage analyzer" width="160">
-</picture>
-
-**Settings & themes** · **Storage analyzer**
-
-> Screenshots use the emulator's system light/dark mode with the default *Classic Cobalt* palette. They switch automatically with your GitHub color scheme.
+<table>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 1" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-35-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 2" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-38-43_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 3" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-47-49_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 4" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-27-29-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 5" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-27-34-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 6" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-28-14-00_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 7" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-28-17-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 8" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-28-55-56_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 9" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-02-51_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 10" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-05-64_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 11" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-13-54_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 12" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-32-92_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 13" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 14" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-53-08_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 15" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-59-38_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 16" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-30-06-03_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 17" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-30-09-25_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 18" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-30-16-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 19" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 20" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-32-19-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 21" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-32-58-62_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 22" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-33-18-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 23" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-33-38-84_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 24" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 25" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-34-54-58_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 26" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-34-58-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 27" width="160"></td>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-35-05-37_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 28" width="160"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-35-09-67_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile screenshot 29" width="160"></td>
+  </tr>
+</table>
 
 ---
 
