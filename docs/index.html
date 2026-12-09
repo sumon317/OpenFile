@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>OpenFile — Privacy-First Android File Manager &amp; Media Studio</title>
+  <meta name="description" content="OpenFile is a fast, privacy-first Android file manager built with Jetpack Compose. Local &amp; SD storage, Zip-Slip hardened archives, Wi-Fi FTP server, SFTP/SMB3 clients, FFmpeg video + ASS subtitles, and an animated Music Studio in under 18 MB.">
+  <meta property="og:title" content="OpenFile — Privacy-First Android File Manager &amp; Media Studio">
+  <meta property="og:description" content="Local storage, multi-format archives, Wi-Fi FTP server, SFTP/SMB3 shares, native PDF/DOCX/Code viewers, FFmpeg video + ASS subtitles, and 12 curated themes in a signed Android APK under 18 MB.">
+  <meta property="og:image" content="screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#080a0d">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="scroll-rail" aria-hidden="true">
+    <div class="scroll-rail__fill" id="scroll-rail-fill"></div>
+  </div>
+
+  <!-- Strict 3-Zone Top Bar -->
+  <header class="site-header">
+    <div class="container header-inner">
+      <a href="#top" class="brand-wordmark" aria-label="OpenFile home">
+        <svg viewBox="0 0 108 108" width="28" height="28" aria-hidden="true">
+          <defs>
+            <linearGradient id="navIconBg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#0B57D0"/>
+              <stop offset="100%" stop-color="#062E6F"/>
+            </linearGradient>
+          </defs>
+          <rect width="108" height="108" rx="24" fill="url(#navIconBg)"/>
+          <g transform="translate(26 26) scale(2.333)">
+            <path fill="#FFB74D" d="M10,4H4C2.9,4 2.01,4.9 2.01,6L2,18C2,19.1 2.9,20 4,20H20C21.1,20 22,19.1 22,18V8C22,6.9 21.1,6 20,6H12L10,4Z"/>
+            <path fill="#FFFFFF" d="M4,9H20V18H4V9ZM6,11V13H14V11H6ZM6,14V16H18V14H6Z"/>
+          </g>
+        </svg>
+        OpenFile
+      </a>
+
+      <nav class="site-nav" aria-label="Primary navigation">
+        <a href="#capabilities">Capabilities</a>
+        <a href="#walkthrough">Media Studio</a>
+        <a href="#gallery">Screenshots</a>
+        <a href="#download">Download</a>
+        <a href="#architecture">Privacy</a>
+      </nav>
+
+      <a href="#download" class="header-cta">Download APK</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero Section -->
+    <section class="hero">
+      <div class="hero-grid-bg" aria-hidden="true">
+        <canvas id="hero-dot-canvas" class="hero-dot-canvas"></canvas>
+        <div class="hero-glow"></div>
+      </div>
+
+      <div class="container hero-layout">
+        <div class="hero-copy">
+          <div class="hero-meta">
+            <span>Android 7.0 – 16</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span>Jetpack Compose</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span>Zero Trackers</span>
+            <span class="sep" aria-hidden="true">·</span>
+            <span data-latest-version>v2.2.12</span>
+          </div>
+
+          <h1 class="hero-title">
+            <span class="line-mask"><span class="word-inner">Every</span></span>
+            <span class="line-mask"><span class="word-inner">file,</span></span>
+            <span class="line-mask"><span class="word-inner">share,</span></span>
+            <span class="line-mask"><span class="word-inner">and</span></span>
+            <span class="line-mask"><span class="word-inner accent-word">media</span></span>
+            <span class="line-mask"><span class="word-inner accent-word">stream</span></span>
+            <span class="line-mask"><span class="word-inner">in</span></span>
+            <span class="line-mask"><span class="word-inner">one</span></span>
+            <span class="line-mask"><span class="word-inner">fast</span></span>
+            <span class="line-mask"><span class="word-inner">app.</span></span>
+          </h1>
+
+          <p class="hero-subtitle">
+            OpenFile unifies local storage, SD cards, Zip-Slip hardened archives, Wi-Fi FTP &amp; SMB3 transfers, native PDF/DOCX/Code viewers, an animated Music Studio, and FFmpeg video playback with ASS subtitles inside a signed APK under 18 MB.
+          </p>
+
+          <div class="hero-actions">
+            <a href="https://github.com/sumon317/OpenFile/releases/latest" class="btn btn-primary" data-apk-download target="_blank" rel="noopener noreferrer">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Download Signed APK (<span data-latest-size>17.7 MB</span>)
+            </a>
+            <a href="#gallery" class="btn btn-secondary">Browse 29 Screenshots</a>
+            <a href="https://github.com/sumon317/OpenFile" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
+          </div>
+
+          <div class="hero-utility-row">
+            <div class="theme-switch" role="group" aria-label="Preview page theme">
+              <button type="button" data-theme-choice="dark" aria-pressed="true">Obsidian</button>
+              <button type="button" data-theme-choice="light" aria-pressed="false">Matcha Light</button>
+            </div>
+            <span class="hero-release-note">Built-in GitHub Releases auto-updater · ARM64 &amp; ARMv7</span>
+          </div>
+        </div>
+
+        <!-- Interactive 3-Phone Fanned Stage -->
+        <div class="hero-stage" aria-label="Interactive app preview gallery">
+          <div class="phone-stack">
+            <div class="hero-phone" data-slot="center" role="button" tabindex="0" aria-label="Home Dashboard screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Home Dashboard in Matcha AMOLED theme" referrerpolicy="no-referrer">
+            </div>
+            <div class="hero-phone" data-slot="left" role="button" tabindex="0" aria-label="Music Player Studio screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Full Music Player Studio with animated progress bar" referrerpolicy="no-referrer">
+            </div>
+            <div class="hero-phone" data-slot="right" role="button" tabindex="0" aria-label="Matcha Latte Light Theme screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-32-19-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Matcha Latte Daylight theme dashboard" referrerpolicy="no-referrer">
+            </div>
+          </div>
+          <div class="hero-stage-caption">
+            <div class="stage-dots" role="group" aria-label="Switch hero screenshot">
+              <button type="button" aria-label="Show Home AMOLED" aria-pressed="true"></button>
+              <button type="button" aria-label="Show Music Player" aria-pressed="false"></button>
+              <button type="button" aria-label="Show Matcha Light" aria-pressed="false"></button>
+            </div>
+            <span id="hero-stage-label">Home Dashboard (AMOLED)</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Proof Strip -->
+    <section class="metrics-strip" aria-label="Technical highlights">
+      <div class="container metrics-grid">
+        <div class="metric-cell">
+          <div class="metric-value" data-count="17.7" data-decimals="1" data-suffix=" MB" data-final="17.7 MB">17.7 MB</div>
+          <div class="metric-label">Signed release APK with bundled FFmpeg &amp; libass</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-value" data-count="12" data-suffix=" Themes" data-final="12 Themes">12 Themes</div>
+          <div class="metric-label">Professional, Cute &amp; Cozy, and Vibrant palettes</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-value" data-count="10" data-suffix=" Styles" data-final="10 Styles">10 Styles</div>
+          <div class="metric-label">Interactive animated audio progress bars</div>
+        </div>
+        <div class="metric-cell">
+          <div class="metric-value" data-count="0" data-suffix=" Trackers" data-final="0 Trackers">0 Trackers</div>
+          <div class="metric-label">No ads, analytics SDKs, or cloud telemetry</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Asymmetric Capabilities Bento -->
+    <section class="section" id="capabilities">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Core Capabilities</p>
+            <h2 class="section-title">Built for people who actually live in their file system.</h2>
+          </div>
+          <p class="section-desc">
+            Every workflow runs natively on-device with Compose 60/120fps lists, cryptographic transfer verification, and zero bloatware.
+          </p>
+        </div>
+
+        <div class="bento-grid">
+          <!-- Wide card 1 -->
+          <article class="bento-card bento-card--wide" data-reveal>
+            <div>
+              <div class="card-index">01. Storage &amp; Recursive Search</div>
+              <h3 class="card-title">Internal storage, SD cards, USB OTG, and /Android/obb.</h3>
+              <p class="card-copy">
+                Traverse internal volumes, removable drives, and scoped app directories with 1-tap SAF folder grants. Recursive search indexes nested folders instantly with query highlighting and recent search history.
+              </p>
+              <div class="card-meta-line">Soft-delete Trash · Duplicate Finder · MD5 &amp; SHA-256 Checksums</div>
+            </div>
+            <div class="card-preview-frame" data-open-shot="5" role="button" tabindex="0" aria-label="Inspect Internal Storage Explorer screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-27-34-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Internal Storage explorer with search and folder listing" loading="lazy" referrerpolicy="no-referrer">
+            </div>
+          </article>
+
+          <!-- Tall card 2 -->
+          <article class="bento-card bento-card--tall" data-reveal>
+            <div>
+              <div class="card-index">02. Multi-Format Archives</div>
+              <h3 class="card-title">Inspect ZIP, 7Z, TAR, GZ &amp; XZ without unpacking.</h3>
+              <p class="card-copy">
+                Search inside archives, check per-file compression ratios, and extract individual files safely with canonical path validation that blocks Zip-Slip traversal attacks.
+              </p>
+            </div>
+            <div class="card-preview-frame" data-open-shot="19" role="button" tabindex="0" aria-label="Inspect Archive Explorer screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Archive Inspector showing Zip-Slip Guard active" loading="lazy" referrerpolicy="no-referrer">
+            </div>
+          </article>
+
+          <!-- Half card 3 -->
+          <article class="bento-card bento-card--half" data-reveal>
+            <div>
+              <div class="card-index">03. Wi-Fi FTP Server &amp; Network Clients</div>
+              <h3 class="card-title">Transfer files to any PC, NAS, or Android device over LAN.</h3>
+              <p class="card-copy">
+                Launch a sandboxed foreground Wi-Fi FTP server exposing internal and SD storage, or scan your local network to connect to FTP, FTPS, SFTP (SSH key pinning), and SMB2/3 shares.
+              </p>
+              <div class="card-meta-line">LAN Auto-Discovery · Passive Port Config · AES-256-GCM Keystore Vault</div>
+            </div>
+            <div class="card-preview-frame" data-open-shot="1" role="button" tabindex="0" aria-label="Inspect Wi-Fi FTP Server screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-26-35-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Wi-Fi FTP Server running on local network" loading="lazy" referrerpolicy="no-referrer">
+            </div>
+          </article>
+
+          <!-- Half card 4 -->
+          <article class="bento-card bento-card--half" data-reveal>
+            <div>
+              <div class="card-index">04. Native Viewers &amp; Document Suite</div>
+              <h3 class="card-title">Read PDF, DOCX, and source code right where they live.</h3>
+              <p class="card-copy">
+                Skip bloated office suites. Open PDFs with full-screen scrubbing, read Word .docx files in Light, Dark, or Sepia paper modes, and edit code files with line numbers.
+              </p>
+              <div class="card-meta-line">PDF Scrubber · DOCX Light / Dark / Sepia · Line-Numbered Code Editor</div>
+            </div>
+            <div class="card-preview-frame" data-open-shot="11" role="button" tabindex="0" aria-label="Inspect Code Editor screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-29-13-54_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in line-numbered source code viewer and editor" loading="lazy" referrerpolicy="no-referrer">
+            </div>
+          </article>
+
+          <!-- Full-width cinematic video card 5 -->
+          <article class="bento-card bento-card--cinema" data-reveal>
+            <div>
+              <div class="card-index">05. Hardware Video &amp; ASS/SSA Subtitle Engine</div>
+              <h3 class="card-title">Smooth FFmpeg playback with styled anime subtitles and multi-audio tracks.</h3>
+              <p class="card-copy">
+                Powered by Media3 and NextLib FFmpeg + libass, OpenFile plays MKV, MP4, and high-bitrate streams with responsive seeking, instant audio track switching, local &amp; online subtitles, and Picture-in-Picture.
+              </p>
+              <div class="card-meta-line">libass Styled Rendering · Multi-Audio Streams · Lock, Aspect Ratio &amp; PiP</div>
+            </div>
+            <div class="card-preview-frame card-preview-frame--landscape" data-open-shot="24" role="button" tabindex="0" aria-label="Inspect Video Player with ASS subtitles screenshot">
+              <img src="screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile FFmpeg video player rendering styled ASS anime subtitles" loading="lazy" referrerpolicy="no-referrer">
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Feature Walkthrough + Live Music Progress Bar Lab -->
+    <section class="section section--alt" id="walkthrough">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Interactive Walkthrough</p>
+            <h2 class="section-title">Explore the Media Studio &amp; workspace up close.</h2>
+          </div>
+          <p class="section-desc">
+            Select any chapter to preview the real screen, then test OpenFile's animated audio progress bars directly below.
+          </p>
+        </div>
+
+        <div class="walkthrough-grid">
+          <div class="chapter-list" id="chapter-list" role="tablist" aria-label="Feature walkthrough chapters"></div>
+
+          <div class="walkthrough-stage">
+            <div class="stage-visual-wrap">
+              <div class="stage-device" id="stage-device" role="button" tabindex="0" aria-label="Expand current screenshot">
+                <img id="stage-image" src="screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="Selected OpenFile feature preview" referrerpolicy="no-referrer">
+              </div>
+            </div>
+            <div class="stage-meta-bar">
+              <div>
+                <strong id="stage-title">Zip-Slip Hardened Archive Explorer</strong>
+                <span id="stage-desc">Browse, search, and selectively extract ZIP, 7Z, TAR, GZ, and XZ archives.</span>
+              </div>
+              <button type="button" class="btn btn-ghost" id="stage-open-lightbox">Inspect Full Size</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Live Anime.js Progress Bar Playground -->
+        <div class="studio-lab" data-reveal>
+          <div class="studio-lab-top">
+            <div>
+              <h3>Try OpenFile's Animated Progress Bars</h3>
+              <p>Click or drag along the track to scrub, or switch between presets built into the Android Music Studio.</p>
+            </div>
+            <div class="preset-tabs" role="tablist" aria-label="Progress bar style presets">
+              <button type="button" role="tab" data-lab-preset="cat" aria-selected="true">Kawaii Cat Walk</button>
+              <button type="button" role="tab" data-lab-preset="wave" aria-selected="false">Liquid Squiggle</button>
+              <button type="button" role="tab" data-lab-preset="star" aria-selected="false">Starlight Hopper</button>
+              <button type="button" role="tab" data-lab-preset="eq" aria-selected="false">Dancing Equalizer</button>
+            </div>
+          </div>
+
+          <div class="progress-canvas-box">
+            <div class="progress-canvas-row">
+              <button type="button" class="lab-play-btn" id="lab-play-btn" aria-label="Pause progress bar preview"></button>
+              <div class="lab-track-wrap">
+                <div class="lab-track-meta">
+                  <span class="lab-style-name" id="lab-style-name">Kawaii Cat Walk · Paw-Print Trail &amp; Ear Wiggle</span>
+                  <span class="lab-time" id="lab-time">01:10 / 02:48</span>
+                </div>
+                <svg id="lab-svg" class="lab-svg" viewBox="0 0 640 54" preserveAspectRatio="none" role="slider" aria-label="Interactive music progress bar preview"></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full 29-Screenshot Gallery -->
+    <section class="section" id="gallery">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Complete App Showcase</p>
+            <h2 class="section-title">All 29 real screenshots, unedited from Android.</h2>
+          </div>
+          <p class="section-desc">
+            Filter by workflow and click any screenshot to open the full-resolution gallery viewer with keyboard and swipe controls.
+          </p>
+        </div>
+
+        <div class="gallery-toolbar">
+          <div class="filter-bar" role="group" aria-label="Filter screenshots by category">
+            <button type="button" class="filter-btn" data-gallery-filter="All" aria-pressed="true">All (29)</button>
+            <button type="button" class="filter-btn" data-gallery-filter="Storage & Files" aria-pressed="false">Storage &amp; Files</button>
+            <button type="button" class="filter-btn" data-gallery-filter="Media Studio" aria-pressed="false">Media Studio</button>
+            <button type="button" class="filter-btn" data-gallery-filter="Viewers & Docs" aria-pressed="false">Viewers &amp; Docs</button>
+            <button type="button" class="filter-btn" data-gallery-filter="Networking" aria-pressed="false">Networking</button>
+            <button type="button" class="filter-btn" data-gallery-filter="Themes & Settings" aria-pressed="false">Themes &amp; Settings</button>
+          </div>
+          <span class="gallery-count" id="gallery-count">29 of 29 real screenshots</span>
+        </div>
+
+        <div class="gallery-grid" id="gallery-grid"></div>
+      </div>
+    </section>
+
+    <!-- Download Hub -->
+    <section class="section section--alt" id="download">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Direct Download &amp; Auto-Update</p>
+            <h2 class="section-title">Get the signed production APK from GitHub Releases.</h2>
+          </div>
+          <p class="section-desc">
+            No third-party app stores required. Install once and let OpenFile's built-in GitHub Releases updater notify and update you natively.
+          </p>
+        </div>
+
+        <div class="download-grid">
+          <div class="download-card" data-reveal>
+            <div>
+              <div class="release-headline">
+                <h3 class="release-version">OpenFile <span data-latest-version>v2.2.12</span></h3>
+                <span class="release-specs" id="latest-release-date">Latest GitHub Release</span>
+              </div>
+              <p class="card-copy" style="margin-bottom: 24px;">
+                Minified with R8, signed for production distribution, and bundled with both ARM64-v8a and ARMv7a native FFmpeg &amp; libass decoders in a single download under 18 MB.
+              </p>
+
+              <div class="release-actions">
+                <a href="https://github.com/sumon317/OpenFile/releases/latest" class="btn btn-primary" data-apk-download target="_blank" rel="noopener noreferrer">
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                  Download Release APK (<span data-latest-size>17.7 MB</span>)
+                </a>
+                <a href="https://github.com/sumon317/OpenFile/releases" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">
+                  All Releases &amp; Changelogs
+                </a>
+                <a href="https://github.com/sumon317/OpenFile" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">
+                  Inspect Source Code
+                </a>
+              </div>
+            </div>
+
+            <ul class="release-checklist">
+              <li>
+                <strong>Native In-App Auto-Updater</strong>
+                Checks GitHub Releases automatically and installs updates via Android's PackageInstaller.
+              </li>
+              <li>
+                <strong>Broad Android Compatibility</strong>
+                Runs on Android 7.0 through Android 16 (API 24–36) on phones, tablets, and foldables.
+              </li>
+              <li>
+                <strong>Production Signed Only</strong>
+                R8 full-mode optimized release APK; debug builds are never distributed.
+              </li>
+              <li>
+                <strong>Offline-First Architecture</strong>
+                Works 100% offline; internet permission is used solely for optional LAN, subtitles, and GitHub update checks.
+              </li>
+            </ul>
+
+            <div class="release-history">
+              <div class="release-history-head">
+                <span>Recent Releases (Live from GitHub)</span>
+                <a href="https://github.com/sumon317/OpenFile/releases" target="_blank" rel="noopener noreferrer" style="color: var(--accent);">View all →</a>
+              </div>
+              <div class="release-list" id="release-history-list">
+                <a class="release-row" href="https://github.com/sumon317/OpenFile/releases/latest" target="_blank" rel="noopener noreferrer">
+                  <span><strong>v2.2.12</strong> · Latest Signed Release</span>
+                  <span class="release-row-meta">17.7 MB ↓</span>
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <aside class="qr-card" data-reveal>
+            <div>
+              <div class="card-index">Install on Android</div>
+              <h3 class="card-title">Scan to download on your phone</h3>
+              <p class="card-copy">
+                Point your phone's camera at the QR code to jump straight to the latest signed APK release.
+              </p>
+            </div>
+
+            <div class="qr-frame" id="qr-target" aria-label="QR code to download latest OpenFile Android APK"></div>
+
+            <ol class="install-steps">
+              <li>Download <strong>OpenFile-*-release.apk</strong> to your Android device.</li>
+              <li>Tap the downloaded APK and allow installs from your browser when prompted.</li>
+              <li>Grant <strong>All Files Access</strong> inside OpenFile for full local &amp; SD card management.</li>
+            </ol>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Architecture & Privacy Specs -->
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Architecture &amp; Privacy</p>
+            <h2 class="section-title">Transparent engineering with zero telemetry.</h2>
+          </div>
+          <p class="section-desc">
+            Every credential stays sealed inside Android's hardware Keystore and every archive extraction is validated against path traversal.
+          </p>
+        </div>
+
+        <div class="spec-grid">
+          <div class="spec-list" data-reveal>
+            <div class="spec-row">
+              <span class="spec-key">Language &amp; UI</span>
+              <span class="spec-val">Kotlin 2.2 · Jetpack Compose (Material 3) · Coroutines &amp; StateFlow</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">Media Engine</span>
+              <span class="spec-val">AndroidX Media3 ExoPlayer · NextLib FFmpeg · libass ASS/SSA</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">Archive Engine</span>
+              <span class="spec-val">Apache Commons Compress &amp; Tukaani XZ (ZIP, 7Z, TAR, GZ, BZ2, XZ)</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">Networking</span>
+              <span class="spec-val">Embedded Wi-Fi FTP Server · Apache Commons Net · JSch SFTP · SMBJ SMB2/3</span>
+            </div>
+          </div>
+
+          <div class="spec-list" data-reveal>
+            <div class="spec-row">
+              <span class="spec-key">Credential Vault</span>
+              <span class="spec-val">Android Keystore AES-256-GCM hardware-backed encryption</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">Local Persistence</span>
+              <span class="spec-val">Room Database &amp; Jetpack DataStore Preferences</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">Data Collection</span>
+              <span class="spec-val">None — zero analytics, zero ad SDKs, zero background tracking</span>
+            </div>
+            <div class="spec-row">
+              <span class="spec-key">Package ID</span>
+              <span class="spec-val" style="font-family: var(--font-mono); font-size: 0.86rem;">com.openfile.manager · API 24–36</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong style="color: var(--text); font-family: var(--font-display);">OpenFile</strong> · Open-source Android file manager &amp; media suite.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/sumon317/OpenFile" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
+        <a href="https://github.com/sumon317/OpenFile/releases" target="_blank" rel="noopener noreferrer">Releases</a>
+        <a href="https://github.com/sumon317/OpenFile/issues" target="_blank" rel="noopener noreferrer">Report Issue</a>
+        <a href="#top">Back to top</a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Full-Resolution Screenshot Lightbox -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="lightbox-shell">
+      <button type="button" class="lightbox-close" id="lightbox-close" aria-label="Close screenshot viewer">×</button>
+      <div class="lightbox-media">
+        <img id="lightbox-img" src="" alt="" referrerpolicy="no-referrer">
+      </div>
+      <div class="lightbox-info">
+        <span class="lightbox-counter" id="lightbox-counter">01 / 29</span>
+        <span class="shot-cat" id="lightbox-cat">Storage &amp; Files</span>
+        <h3 id="lightbox-title">Home Storage Dashboard</h3>
+        <p id="lightbox-caption"></p>
+        <div class="lightbox-nav">
+          <button type="button" id="lightbox-prev">← Previous</button>
+          <button type="button" id="lightbox-next">Next →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="site-toast" role="status" aria-live="polite"></div>
+
+  <!-- Anime.js v3.2.2 + compact QR encoder (graceful fallback if offline) -->
+  <script src="https://cdn.jsdelivr.net/npm/animejs@3.2.2/lib/anime.min.js" defer></script>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js" defer></script>
+  <script src="app.js" defer></script>
+</body>
+</html>
