@@ -1,0 +1,841 @@
+package com.example.core.security
+
+import android.content.Context
+import com.example.core.archive.ArchiveEngine
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.security.SecureRandom
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.coroutines.coroutineContext
+
+/**
+ * Metadata read from an `.oflock` file header without decrypting its payload.
+ */
+data class LockedContainerHeader(
+    val version: Int,
+    val isDirectory: Boolean,
+    val iterations: Int,
+    val salt: ByteArray,
+    val baseNonce: ByteArray
+)
+
+/**
+ * Result of temporarily unlocking a password-protected `.oflock` container for viewing or browsing.
+ */
+data class UnlockedTempResult(
+    val unlockedFile: File,
+    val originalName: String,
+    val isDirectory: Boolean
+)
+
+/**
+ * Thrown when a user supplies an incorrect password for a PDF or `.oflock` container.
+ */
+class WrongPasswordException(message: String = "Incorrect password") : SecurityException(message)
+
+/**
+ * Unified password protection engine supporting:
+ * 1. Native standard PDF encryption/decryption (add, change, remove, unlock for viewing) via PDFBox-Android.
+ * 2. Chunked AES-256-GCM + PBKDF2-HMAC-SHA256 `.oflock` containers for any arbitrary file or folder.
+ */
+object FilePasswordEngine {
+
+    const val LOCKED_EXTENSION = "oflock"
+    const val LOCKED_MIME_TYPE = "application/x-openfile-locked"
+
+    private val MAGIC = byteArrayOf(0x4F, 0x46, 0x4C, 0x4B) // "OFLK"
+    private const val FORMAT_VERSION: Byte = 1
+    private const val FLAG_DIRECTORY: Byte = 1
+    private const val PBKDF2_ITERATIONS = 100_000
+    private const val SALT_BYTES = 16
+    private const val NONCE_BYTES = 12
+    private const val GCM_TAG_BITS = 128
+    private const val CHUNK_SIZE = 256 * 1024 // 256 KB streaming chunks
+
+    private val pdfBoxInitialized = AtomicBoolean(false)
+
+    fun ensurePdfBoxInitialized(context: Context?) {
+        if (context == null) return
+        if (pdfBoxInitialized.compareAndSet(false, true)) {
+            runCatching {
+                PDFBoxResourceLoader.init(context.applicationContext)
+            }.onFailure {
+                pdfBoxInitialized.set(false)
+            }
+        }
+    }
+
+    /**
+     * Checks whether [file] is an OpenFile `.oflock` encrypted container (by magic bytes or extension).
+     */
+    fun isLockedContainer(file: File): Boolean {
+        if (!file.exists() || !file.isFile) {
+            return file.name.endsWith(".$LOCKED_EXTENSION", ignoreCase = true)
+        }
+        if (file.length() >= 4) {
+            val header = ByteArray(4)
+            val read = runCatching {
+                FileInputStream(file).use { it.read(header) }
+            }.getOrDefault(0)
+            if (read == 4 && header.contentEquals(MAGIC)) {
+                return true
+            }
+        }
+        return file.name.endsWith(".$LOCKED_EXTENSION", ignoreCase = true)
+    }
+
+    /**
+     * Inspects the unencrypted header of an `.oflock` container without requiring the password.
+     */
+    fun inspectLockedContainer(file: File): LockedContainerHeader? {
+        if (!file.exists() || !file.isFile || file.length() < 38) return null
+        return runCatching {
+            DataInputStream(BufferedInputStream(FileInputStream(file))).use { dis ->
+                readHeader(dis)
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * Returns true if [file] is a PDF that requires a user password to open.
+     */
+    suspend fun isPdfPasswordProtected(context: Context?, file: File): Boolean = withContext(Dispatchers.IO) {
+        if (!file.exists() || !file.isFile || !file.canRead()) return@withContext false
+        ensurePdfBoxInitialized(context)
+        try {
+            PDDocument.load(file).use { false }
+        } catch (_: InvalidPasswordException) {
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Returns true if [file] is a PDF with any encryption dictionary (user or owner password).
+     */
+    suspend fun isPdfEncrypted(context: Context?, file: File): Boolean = withContext(Dispatchers.IO) {
+        if (!file.exists() || !file.isFile || !file.canRead()) return@withContext false
+        ensurePdfBoxInitialized(context)
+        try {
+            PDDocument.load(file).use { doc -> doc.isEncrypted }
+        } catch (_: InvalidPasswordException) {
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /**
+     * Decrypts a password-protected PDF into a temporary cache file so Android's PdfRenderer and
+     * PDFBox text/OCR engines can render and search it seamlessly.
+     */
+    suspend fun decryptPdfToTempFile(
+        context: Context,
+        pdfFile: File,
+        password: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            ensurePdfBoxInitialized(context)
+            val unlockDir = File(context.cacheDir, "pdf_unlocked").apply { mkdirs() }
+            val safeBase = pdfFile.nameWithoutExtension
+                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                .take(64)
+                .ifBlank { "document" }
+            val tempOut = File(unlockDir, "${safeBase}_${UUID.randomUUID().toString().take(8)}.pdf")
+            try {
+                PDDocument.load(pdfFile, password).use { doc ->
+                    doc.isAllSecurityToBeRemoved = true
+                    doc.save(tempOut)
+                }
+                tempOut
+            } catch (e: InvalidPasswordException) {
+                runCatching { tempOut.delete() }
+                throw WrongPasswordException("Incorrect PDF password")
+            } catch (t: Throwable) {
+                runCatching { tempOut.delete() }
+                throw t
+            }
+        }
+    }
+
+    /**
+     * Adds a password to an unprotected PDF, or changes the password on an already protected PDF.
+     */
+    suspend fun addOrChangePdfPassword(
+        context: Context?,
+        pdfFile: File,
+        currentPassword: String?,
+        newPassword: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(newPassword.isNotEmpty()) { "Password cannot be empty" }
+            require(pdfFile.exists() && pdfFile.isFile) { "PDF file does not exist" }
+            ensurePdfBoxInitialized(context)
+
+            val tempFile = File(pdfFile.parentFile ?: pdfFile.absoluteFile.parentFile, ".${pdfFile.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+            try {
+                val doc = try {
+                    if (currentPassword.isNullOrEmpty()) {
+                        PDDocument.load(pdfFile)
+                    } else {
+                        PDDocument.load(pdfFile, currentPassword)
+                    }
+                } catch (_: InvalidPasswordException) {
+                    throw WrongPasswordException("Current PDF password is incorrect")
+                }
+
+                doc.use { document ->
+                    val ap = AccessPermission()
+                    val policy = StandardProtectionPolicy(newPassword, newPassword, ap).apply {
+                        encryptionKeyLength = 128
+                    }
+                    document.protect(policy)
+                    document.save(tempFile)
+                }
+
+                atomicReplace(tempFile, pdfFile)
+                pdfFile
+            } catch (t: Throwable) {
+                runCatching { if (tempFile.exists()) tempFile.delete() }
+                throw t
+            }
+        }
+    }
+
+    /**
+     * Removes password protection from a PDF file in-place.
+     */
+    suspend fun removePdfPassword(
+        context: Context?,
+        pdfFile: File,
+        currentPassword: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(pdfFile.exists() && pdfFile.isFile) { "PDF file does not exist" }
+            ensurePdfBoxInitialized(context)
+
+            val tempFile = File(pdfFile.parentFile ?: pdfFile.absoluteFile.parentFile, ".${pdfFile.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+            try {
+                val doc = try {
+                    PDDocument.load(pdfFile, currentPassword)
+                } catch (_: InvalidPasswordException) {
+                    throw WrongPasswordException("Incorrect PDF password")
+                }
+                doc.use { document ->
+                    document.isAllSecurityToBeRemoved = true
+                    document.save(tempFile)
+                }
+                atomicReplace(tempFile, pdfFile)
+                pdfFile
+            } catch (t: Throwable) {
+                runCatching { if (tempFile.exists()) tempFile.delete() }
+                throw t
+            }
+        }
+    }
+
+    /**
+     * Protects any local file or folder with a password.
+     * - For `.pdf` files: applies native standard PDF encryption directly in-place.
+     * - For any other file or folder: encrypts into an AES-256-GCM `.oflock` container.
+     */
+    suspend fun protectFileOrFolder(
+        context: Context?,
+        target: File,
+        password: String,
+        deleteOriginal: Boolean = true
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(password.isNotEmpty()) { "Password cannot be empty" }
+            require(target.exists()) { "Target does not exist: ${target.name}" }
+
+            if (target.isFile && target.extension.equals("pdf", ignoreCase = true) && !isLockedContainer(target)) {
+                return@runCatching addOrChangePdfPassword(
+                    context = context,
+                    pdfFile = target,
+                    currentPassword = null,
+                    newPassword = password
+                ).getOrThrow()
+            }
+
+            if (isLockedContainer(target)) {
+                throw IllegalStateException("File is already password-protected. Use Change Password instead.")
+            }
+
+            val parentDir = target.parentFile ?: throw IllegalStateException("Cannot resolve parent directory")
+            val outFile = resolveNonCollidingFile(parentDir, "${target.name}.$LOCKED_EXTENSION")
+            val tempOut = File(parentDir, ".${outFile.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+
+            var stagedFolderZip: File? = null
+            try {
+                val payloadSource: File = if (target.isDirectory) {
+                    val zipTmp = File(
+                        context?.cacheDir ?: parentDir,
+                        "oflock_dir_${UUID.randomUUID().toString().take(8)}.zip"
+                    )
+                    stagedFolderZip = zipTmp
+                    zipDirectoryToFile(target, zipTmp)
+                    zipTmp
+                } else {
+                    target
+                }
+
+                encryptFileToContainer(
+                    payloadFile = payloadSource,
+                    originalName = target.name,
+                    isDirectory = target.isDirectory,
+                    password = password,
+                    outputFile = tempOut
+                )
+
+                atomicReplace(tempOut, outFile)
+
+                if (deleteOriginal) {
+                    if (target.isDirectory) {
+                        target.deleteRecursively()
+                    } else {
+                        target.delete()
+                    }
+                }
+                outFile
+            } catch (t: Throwable) {
+                runCatching { tempOut.delete() }
+                throw t
+            } finally {
+                runCatching { stagedFolderZip?.delete() }
+            }
+        }
+    }
+
+    /**
+     * Temporarily unlocks an `.oflock` container into [cacheRoot] so the user can open a locked file
+     * or browse a locked folder without permanently removing its password.
+     */
+    suspend fun unlockContainerToTemp(
+        lockedFile: File,
+        password: String,
+        cacheRoot: File
+    ): Result<UnlockedTempResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(lockedFile.exists() && lockedFile.isFile) { "Locked file not found" }
+            val sessionDir = File(cacheRoot, "oflock_unlocked/${UUID.randomUUID().toString().take(8)}").apply {
+                mkdirs()
+            }
+            try {
+                decryptContainerToDestination(
+                    lockedFile = lockedFile,
+                    password = password,
+                    destinationParent = sessionDir,
+                    extractFolderIntoNamedSubdir = true
+                )
+            } catch (t: Throwable) {
+                runCatching { sessionDir.deleteRecursively() }
+                throw t
+            }
+        }
+    }
+
+    /**
+     * Permanently removes password protection from a PDF or `.oflock` container, restoring the original
+     * file or folder in the same parent directory.
+     */
+    suspend fun removePassword(
+        context: Context?,
+        target: File,
+        currentPassword: String,
+        deleteLockedContainer: Boolean = true
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(target.exists() && target.isFile) { "File not found: ${target.name}" }
+            if (target.extension.equals("pdf", ignoreCase = true) && !isLockedContainer(target)) {
+                return@runCatching removePdfPassword(context, target, currentPassword).getOrThrow()
+            }
+            if (!isLockedContainer(target)) {
+                throw IllegalArgumentException("File is not password-protected")
+            }
+            val parentDir = target.parentFile ?: throw IllegalStateException("Cannot resolve parent directory")
+            val unlocked = decryptContainerToDestination(
+                lockedFile = target,
+                password = currentPassword,
+                destinationParent = parentDir,
+                extractFolderIntoNamedSubdir = true
+            )
+            if (deleteLockedContainer) {
+                runCatching { target.delete() }
+            }
+            unlocked.unlockedFile
+        }
+    }
+
+    /**
+     * Changes the password on an existing protected PDF or `.oflock` container.
+     */
+    suspend fun changePassword(
+        context: Context?,
+        target: File,
+        currentPassword: String,
+        newPassword: String
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(newPassword.isNotEmpty()) { "New password cannot be empty" }
+            require(target.exists() && target.isFile) { "File not found: ${target.name}" }
+
+            if (target.extension.equals("pdf", ignoreCase = true) && !isLockedContainer(target)) {
+                return@runCatching addOrChangePdfPassword(
+                    context = context,
+                    pdfFile = target,
+                    currentPassword = currentPassword,
+                    newPassword = newPassword
+                ).getOrThrow()
+            }
+
+            if (!isLockedContainer(target)) {
+                throw IllegalArgumentException("File is not password-protected")
+            }
+
+            val parentDir = target.parentFile ?: throw IllegalStateException("Cannot resolve parent directory")
+            val workDir = File(context?.cacheDir ?: parentDir, "oflock_rekey_${UUID.randomUUID().toString().take(8)}").apply {
+                mkdirs()
+            }
+            val tempOut = File(parentDir, ".${target.name}.${UUID.randomUUID().toString().take(6)}.tmp")
+            try {
+                // Decrypt raw payload + metadata (without even unzipping if folder)
+                val rawPayload = File(workDir, "payload.bin")
+                val meta = decryptContainerRawPayload(target, currentPassword, rawPayload)
+                encryptFileToContainer(
+                    payloadFile = rawPayload,
+                    originalName = meta.first,
+                    isDirectory = meta.second,
+                    password = newPassword,
+                    outputFile = tempOut
+                )
+                atomicReplace(tempOut, target)
+                target
+            } catch (t: Throwable) {
+                runCatching { tempOut.delete() }
+                throw t
+            } finally {
+                runCatching { workDir.deleteRecursively() }
+            }
+        }
+    }
+
+    /**
+     * Deletes any temporary decrypted PDFs and unlocked `.oflock` previews under [cacheDir].
+     */
+    fun cleanupTempUnlockedFiles(cacheDir: File) {
+        runCatching { File(cacheDir, "pdf_unlocked").deleteRecursively() }
+        runCatching { File(cacheDir, "oflock_unlocked").deleteRecursively() }
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal AES-256-GCM Chunked Container Implementation
+    // -------------------------------------------------------------------------
+
+    private suspend fun encryptFileToContainer(
+        payloadFile: File,
+        originalName: String,
+        isDirectory: Boolean,
+        password: String,
+        outputFile: File
+    ) {
+        val rng = SecureRandom()
+        val salt = ByteArray(SALT_BYTES).also { rng.nextBytes(it) }
+        val baseNonce = ByteArray(NONCE_BYTES).also { rng.nextBytes(it) }
+        val key = deriveAesKey(password, salt, PBKDF2_ITERATIONS)
+
+        DataOutputStream(BufferedOutputStream(FileOutputStream(outputFile))).use { dos ->
+            // Write unencrypted header
+            dos.write(MAGIC)
+            dos.writeByte(FORMAT_VERSION.toInt())
+            dos.writeByte(if (isDirectory) FLAG_DIRECTORY.toInt() else 0)
+            dos.writeInt(PBKDF2_ITERATIONS)
+            dos.write(salt)
+            dos.write(baseNonce)
+
+            // Chunk 0: encrypted metadata
+            val metaPlain = ByteArrayOutputStream().apply {
+                DataOutputStream(this).use { metaOut ->
+                    val nameBytes = originalName.toByteArray(Charsets.UTF_8)
+                    metaOut.writeInt(nameBytes.size)
+                    metaOut.write(nameBytes)
+                    metaOut.writeBoolean(isDirectory)
+                }
+            }.toByteArray()
+            val metaCipher = gcmEncryptChunk(
+                key = key,
+                nonce = deriveChunkNonce(baseNonce, 0),
+                aad = "OFLK:META:0".toByteArray(Charsets.UTF_8),
+                plain = metaPlain,
+                length = metaPlain.size
+            )
+            dos.writeInt(metaCipher.size)
+            dos.write(metaCipher)
+
+            // Data chunks: 1..N
+            val buffer = ByteArray(CHUNK_SIZE)
+            var chunkIndex = 1
+            BufferedInputStream(FileInputStream(payloadFile)).use { input ->
+                var currentRead = readFullChunk(input, buffer)
+                if (currentRead == 0) {
+                    // Empty file: write 1 empty final chunk
+                    val emptyCipher = gcmEncryptChunk(
+                        key = key,
+                        nonce = deriveChunkNonce(baseNonce, chunkIndex),
+                        aad = "OFLK:DATA:$chunkIndex:1".toByteArray(Charsets.UTF_8),
+                        plain = buffer,
+                        length = 0
+                    )
+                    dos.writeByte(1)
+                    dos.writeInt(emptyCipher.size)
+                    dos.write(emptyCipher)
+                } else {
+                    val nextBuffer = ByteArray(CHUNK_SIZE)
+                    while (currentRead > 0) {
+                        coroutineContext.ensureActive()
+                        val nextRead = readFullChunk(input, nextBuffer)
+                        val isFinal = nextRead == 0
+                        val cipherChunk = gcmEncryptChunk(
+                            key = key,
+                            nonce = deriveChunkNonce(baseNonce, chunkIndex),
+                            aad = "OFLK:DATA:$chunkIndex:${if (isFinal) 1 else 0}".toByteArray(Charsets.UTF_8),
+                            plain = buffer,
+                            length = currentRead
+                        )
+                        dos.writeByte(if (isFinal) 1 else 0)
+                        dos.writeInt(cipherChunk.size)
+                        dos.write(cipherChunk)
+                        chunkIndex++
+                        if (nextRead > 0) {
+                            System.arraycopy(nextBuffer, 0, buffer, 0, nextRead)
+                        }
+                        currentRead = nextRead
+                    }
+                }
+            }
+            dos.flush()
+        }
+    }
+
+    private suspend fun decryptContainerToDestination(
+        lockedFile: File,
+        password: String,
+        destinationParent: File,
+        extractFolderIntoNamedSubdir: Boolean
+    ): UnlockedTempResult {
+        val rawTemp = File(destinationParent, ".oflk_dec_${UUID.randomUUID().toString().take(8)}.tmp")
+        try {
+            val (originalName, isDirectory) = decryptContainerRawPayload(lockedFile, password, rawTemp)
+            val safeName = sanitizeSingleSegmentName(originalName)
+            return if (isDirectory) {
+                val targetDir = if (extractFolderIntoNamedSubdir) {
+                    resolveNonCollidingFile(destinationParent, safeName)
+                } else {
+                    destinationParent
+                }
+                targetDir.mkdirs()
+                unzipFileSafely(rawTemp, targetDir)
+                rawTemp.delete()
+                UnlockedTempResult(
+                    unlockedFile = targetDir,
+                    originalName = safeName,
+                    isDirectory = true
+                )
+            } else {
+                val targetFile = resolveNonCollidingFile(destinationParent, safeName)
+                atomicReplace(rawTemp, targetFile)
+                UnlockedTempResult(
+                    unlockedFile = targetFile,
+                    originalName = safeName,
+                    isDirectory = false
+                )
+            }
+        } catch (t: Throwable) {
+            runCatching { rawTemp.delete() }
+            throw t
+        }
+    }
+
+    private suspend fun decryptContainerRawPayload(
+        lockedFile: File,
+        password: String,
+        payloadOutFile: File
+    ): Pair<String, Boolean> {
+        DataInputStream(BufferedInputStream(FileInputStream(lockedFile))).use { dis ->
+            val header = readHeader(dis)
+            val key = deriveAesKey(password, header.salt, header.iterations)
+
+            // Decrypt metadata chunk 0
+            val metaLen = dis.readInt()
+            if (metaLen <= 0 || metaLen > 1024 * 1024) {
+                throw IllegalStateException("Corrupted encrypted container metadata")
+            }
+            val metaCipher = ByteArray(metaLen)
+            dis.readFully(metaCipher)
+            val metaPlain = try {
+                gcmDecryptChunk(
+                    key = key,
+                    nonce = deriveChunkNonce(header.baseNonce, 0),
+                    aad = "OFLK:META:0".toByteArray(Charsets.UTF_8),
+                    cipherBytes = metaCipher
+                )
+            } catch (_: AEADBadTagException) {
+                throw WrongPasswordException("Incorrect password")
+            }
+
+            val (originalName, isDirectory) = DataInputStream(ByteArrayInputStream(metaPlain)).use { metaIn ->
+                val nameLen = metaIn.readInt()
+                require(nameLen in 1..4096) { "Invalid metadata name length" }
+                val nameBytes = ByteArray(nameLen)
+                metaIn.readFully(nameBytes)
+                val isDir = metaIn.readBoolean()
+                String(nameBytes, Charsets.UTF_8) to isDir
+            }
+
+            // Decrypt data chunks
+            BufferedOutputStream(FileOutputStream(payloadOutFile)).use { out ->
+                var chunkIndex = 1
+                var reachedFinal = false
+                while (!reachedFinal) {
+                    coroutineContext.ensureActive()
+                    val isFinalByte = dis.readByte().toInt()
+                    val isFinal = isFinalByte == 1
+                    val cipherLen = dis.readInt()
+                    if (cipherLen < 16 || cipherLen > CHUNK_SIZE + 1024) {
+                        throw IllegalStateException("Corrupted encrypted data chunk")
+                    }
+                    val cipherChunk = ByteArray(cipherLen)
+                    dis.readFully(cipherChunk)
+                    val plain = try {
+                        gcmDecryptChunk(
+                            key = key,
+                            nonce = deriveChunkNonce(header.baseNonce, chunkIndex),
+                            aad = "OFLK:DATA:$chunkIndex:${if (isFinal) 1 else 0}".toByteArray(Charsets.UTF_8),
+                            cipherBytes = cipherChunk
+                        )
+                    } catch (_: AEADBadTagException) {
+                        throw WrongPasswordException("Incorrect password or corrupted file")
+                    }
+                    if (plain.isNotEmpty()) {
+                        out.write(plain)
+                    }
+                    chunkIndex++
+                    reachedFinal = isFinal
+                }
+                out.flush()
+            }
+            return originalName to isDirectory
+        }
+    }
+
+    private fun readHeader(dis: DataInputStream): LockedContainerHeader {
+        val magic = ByteArray(4)
+        dis.readFully(magic)
+        if (!magic.contentEquals(MAGIC)) {
+            throw IllegalArgumentException("Not a valid OpenFile encrypted container")
+        }
+        val version = dis.readByte().toInt()
+        if (version != FORMAT_VERSION.toInt()) {
+            throw IllegalArgumentException("Unsupported encrypted container version: $version")
+        }
+        val flags = dis.readByte().toInt()
+        val isDirectory = (flags and FLAG_DIRECTORY.toInt()) != 0
+        val iterations = dis.readInt()
+        require(iterations in 10_000..1_000_000) { "Invalid key derivation parameters" }
+        val salt = ByteArray(SALT_BYTES)
+        dis.readFully(salt)
+        val baseNonce = ByteArray(NONCE_BYTES)
+        dis.readFully(baseNonce)
+        return LockedContainerHeader(
+            version = version,
+            isDirectory = isDirectory,
+            iterations = iterations,
+            salt = salt,
+            baseNonce = baseNonce
+        )
+    }
+
+    private fun deriveAesKey(password: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+        val spec = PBEKeySpec(password.toCharArray(), salt, iterations, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val keyBytes = factory.generateSecret(spec).encoded
+        spec.clearPassword()
+        return SecretKeySpec(keyBytes, "AES")
+    }
+
+    private fun deriveChunkNonce(baseNonce: ByteArray, chunkIndex: Int): ByteArray {
+        val nonce = baseNonce.copyOf()
+        val idxBytes = ByteBuffer.allocate(4).putInt(chunkIndex).array()
+        for (i in 0 until 4) {
+            nonce[NONCE_BYTES - 4 + i] = (nonce[NONCE_BYTES - 4 + i].toInt() xor idxBytes[i].toInt()).toByte()
+        }
+        return nonce
+    }
+
+    private fun gcmEncryptChunk(
+        key: SecretKeySpec,
+        nonce: ByteArray,
+        aad: ByteArray,
+        plain: ByteArray,
+        length: Int
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(plain, 0, length)
+    }
+
+    private fun gcmDecryptChunk(
+        key: SecretKeySpec,
+        nonce: ByteArray,
+        aad: ByteArray,
+        cipherBytes: ByteArray
+    ): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, nonce))
+        cipher.updateAAD(aad)
+        return cipher.doFinal(cipherBytes)
+    }
+
+    private fun readFullChunk(input: InputStream, buffer: ByteArray): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val r = input.read(buffer, total, buffer.size - total)
+            if (r < 0) break
+            total += r
+        }
+        return total
+    }
+
+    private suspend fun zipDirectoryToFile(sourceDir: File, outZip: File) {
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
+            fun addRec(current: File, relPath: String) {
+                if (current.isDirectory) {
+                    val children = current.listFiles().orEmpty()
+                    if (relPath.isNotEmpty()) {
+                        zos.putNextEntry(ZipEntry("$relPath/"))
+                        zos.closeEntry()
+                    }
+                    for (child in children) {
+                        val nextRel = if (relPath.isEmpty()) child.name else "$relPath/${child.name}"
+                        addRec(child, nextRel)
+                    }
+                } else {
+                    zos.putNextEntry(ZipEntry(relPath))
+                    FileInputStream(current).buffered().use { it.copyTo(zos, 64 * 1024) }
+                    zos.closeEntry()
+                }
+            }
+            addRec(sourceDir, "")
+        }
+    }
+
+    private suspend fun unzipFileSafely(zipFile: File, targetDir: File) {
+        val buffer = ByteArray(64 * 1024)
+        ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                coroutineContext.ensureActive()
+                val safeTarget = ArchiveEngine.validateSafeTargetFile(targetDir, entry.name)
+                if (entry.isDirectory) {
+                    safeTarget.mkdirs()
+                } else {
+                    safeTarget.parentFile?.mkdirs()
+                    BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
+                        var r = zis.read(buffer)
+                        while (r > 0) {
+                            coroutineContext.ensureActive()
+                            out.write(buffer, 0, r)
+                            r = zis.read(buffer)
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+    }
+
+    private fun sanitizeSingleSegmentName(raw: String): String {
+        val cleaned = raw.replace('\\', '/').substringAfterLast('/').trim()
+        return cleaned.ifBlank { "unlocked_item" }
+    }
+
+    private fun resolveNonCollidingFile(parentDir: File, desiredName: String): File {
+        var candidate = File(parentDir, desiredName)
+        if (!candidate.exists()) return candidate
+        val dotIndex = desiredName.lastIndexOf('.')
+        val base = if (dotIndex > 0) desiredName.substring(0, dotIndex) else desiredName
+        val ext = if (dotIndex > 0) desiredName.substring(dotIndex) else ""
+        var counter = 1
+        while (candidate.exists()) {
+            candidate = File(parentDir, "${base}_($counter)$ext")
+            counter++
+        }
+        return candidate
+    }
+
+    private fun atomicReplace(sourceTemp: File, destination: File) {
+        if (destination.exists()) {
+            val backup = File(destination.parentFile, ".${destination.name}.bak_${UUID.randomUUID().toString().take(4)}")
+            val movedOld = destination.renameTo(backup)
+            if (sourceTemp.renameTo(destination)) {
+                if (movedOld) runCatching { backup.delete() }
+                return
+            }
+            // Fallback copy if rename across mount/filesystem fails
+            try {
+                FileInputStream(sourceTemp).use { input ->
+                    FileOutputStream(destination).use { output ->
+                        input.copyTo(output, 64 * 1024)
+                    }
+                }
+                sourceTemp.delete()
+                if (movedOld) runCatching { backup.delete() }
+            } catch (t: Throwable) {
+                if (movedOld && backup.exists()) {
+                    runCatching { backup.renameTo(destination) }
+                }
+                throw t
+            }
+        } else {
+            if (!sourceTemp.renameTo(destination)) {
+                FileInputStream(sourceTemp).use { input ->
+                    FileOutputStream(destination).use { output ->
+                        input.copyTo(output, 64 * 1024)
+                    }
+                }
+                sourceTemp.delete()
+            }
+        }
+    }
+}

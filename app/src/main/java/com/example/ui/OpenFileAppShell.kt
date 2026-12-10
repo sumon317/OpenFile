@@ -83,7 +83,9 @@ import com.example.ui.components.FilePreviewScreen
 import com.example.ui.components.FilePropertiesModalSheet
 import com.example.ui.components.MiniPlayer
 import com.example.ui.components.OpenWithBottomSheet
+import com.example.ui.components.PasswordManagementDialog
 import com.example.ui.components.TransferQueueBottomSheet
+import com.example.ui.components.UnlockProtectedFileDialog
 import com.example.ui.screens.ApplicationsScreen
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.FileBrowserScreen
@@ -107,6 +109,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
     val previewState by viewModel.previewState.collectAsStateWithLifecycle()
     val propertiesFile by viewModel.propertiesFile.collectAsStateWithLifecycle()
+    val passwordDialogState by viewModel.passwordDialogState.collectAsStateWithLifecycle()
+    val unlockDialogState by viewModel.unlockDialogState.collectAsStateWithLifecycle()
     val showAppUpdateDialog by viewModel.showAppUpdateDialog.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -505,7 +509,51 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             onNavigateToSettings = {
                 viewModel.closePreviewDialog()
                 viewModel.navigateToDestination(OpenFileDestination.SETTINGS)
-            }
+            },
+            pdfPageWiseZoom = settings.pdfPageWiseZoom,
+            onTogglePdfPageWiseZoom = { viewModel.setPdfPageWiseZoom(it) },
+            dictionaryEngine = viewModel.dictionaryEngine,
+            onPasswordProtect = { viewModel.openPasswordManagementDialog(it) }
+        )
+    }
+
+    // Password Protection Management Dialog (Add / Change / Remove password on any file, folder, or PDF)
+    passwordDialogState?.let { pwdState ->
+        PasswordManagementDialog(
+            target = pwdState.target,
+            isAlreadyProtected = pwdState.isAlreadyProtected,
+            isPdfFile = pwdState.isPdfFile,
+            isBusy = pwdState.isBusy,
+            errorMessage = pwdState.errorMessage,
+            onAddPassword = { newPwd, deleteOrig ->
+                viewModel.addPasswordToTarget(newPwd, deleteOrig)
+            },
+            onChangePassword = { curPwd, newPwd ->
+                viewModel.changePasswordOnTarget(curPwd, newPwd)
+            },
+            onRemovePassword = { curPwd ->
+                viewModel.removePasswordFromTarget(curPwd)
+            },
+            onDismiss = { viewModel.dismissPasswordManagementDialog() }
+        )
+    }
+
+    // Unlock Dialog for `.oflock` Protected Files/Folders and Password-Protected ZIP Archives
+    unlockDialogState?.let { uState ->
+        UnlockProtectedFileDialog(
+            file = uState.target,
+            isFolderContainer = uState.isFolderContainer,
+            isArchive = uState.isArchive,
+            isBusy = uState.isBusy,
+            errorMessage = uState.errorMessage,
+            onUnlockAndOpen = { pwd -> viewModel.unlockAndOpenProtectedTarget(pwd) },
+            onRemovePasswordPermanently = if (!uState.isArchive && uState.target.providerType == ProviderType.LOCAL) {
+                { pwd -> viewModel.decryptProtectedTargetPermanently(pwd) }
+            } else null,
+            onManagePassword = if (!uState.isArchive && uState.target.providerType == ProviderType.LOCAL) {
+                { viewModel.switchUnlockToManagePassword() }
+            } else null,
+            onDismiss = { viewModel.dismissUnlockDialog() }
         )
     }
 
@@ -1006,6 +1054,8 @@ private fun DestinationRouter(
                 onSelectAll = { viewModel.selectAllItems() },
                 onClearSelection = { viewModel.clearSelection() },
                 onCompressSelected = { name, fmt -> viewModel.createArchiveFromSelection(name, fmt) },
+                onCompressSelectedWithPassword = { name, fmt, pwd -> viewModel.createArchiveFromSelection(name, fmt, pwd) },
+                onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
                 onExtractArchive = { archiveRef, entries -> viewModel.extractArchiveToFolder(archiveRef, entries) },
                 onCloseArchiveInspector = { viewModel.navigateUpInBrowser() },
                 onDownloadRemoteItem = { viewModel.downloadRemoteItemToDownloads(it) },
@@ -1241,6 +1291,7 @@ private fun DestinationRouter(
         OpenFileDestination.SETTINGS -> {
             val networkProfiles by viewModel.networkProfiles.collectAsStateWithLifecycle()
             val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+            val dictionaryStatus by viewModel.dictionaryEngine.status.collectAsStateWithLifecycle()
             val vaultCount by produceState(
                 initialValue = 0,
                 networkProfiles,
@@ -1283,7 +1334,11 @@ private fun DestinationRouter(
                 onOpenReleasesInBrowser = { viewModel.appUpdateEngine.openReleasesPageInBrowser() },
                 onFileOpenActionChange = { viewModel.setFileOpenAction(it) },
                 onCategoryFolderViewModeChange = { viewModel.setCategoryFolderViewMode(it) },
-                onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) }
+                onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) },
+                dictionaryStatus = dictionaryStatus,
+                onDownloadOfflineDictionary = { viewModel.downloadOfflineDictionary() },
+                onDeleteOfflineDictionary = { viewModel.deleteOfflineDictionary() },
+                onPdfPageWiseZoomChange = { viewModel.setPdfPageWiseZoom(it) }
             )
         }
     }

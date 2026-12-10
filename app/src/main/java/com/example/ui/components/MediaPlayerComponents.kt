@@ -1203,15 +1203,6 @@ fun AudioPlayerPreview(
                         )
                     }
                 }
-                if (onOpenExternal != null) {
-                    IconButton(onClick = onOpenExternal) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                            contentDescription = "Open in External Player",
-                            tint = Color.White
-                        )
-                    }
-                }
                 Box {
                     IconButton(
                         onClick = { showMoreMenu = true },
@@ -5131,15 +5122,39 @@ fun VideoPlayerPreview(
                             )
                         }
 
-                        // 6. Open with External Player
+                        // 6. More Options (3-dots menu containing Open With)
                         if (onOpenExternal != null) {
-                            IconButton(onClick = onOpenExternal) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = "Open in External Player",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
+                            var showVideoMoreMenu by remember { mutableStateOf(false) }
+                            Box {
+                                IconButton(
+                                    onClick = { showVideoMoreMenu = true },
+                                    modifier = Modifier.testTag("video_more_options_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = "More Options",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showVideoMoreMenu,
+                                    onDismissRequest = { showVideoMoreMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open With...") },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            showVideoMoreMenu = false
+                                            onOpenExternal()
+                                        }
+                                    )
+                                }
                             }
                         }
                     }

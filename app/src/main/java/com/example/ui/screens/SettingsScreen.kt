@@ -72,6 +72,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -120,10 +122,12 @@ import com.example.core.datastore.PlayerFontSize
 import com.example.core.datastore.PlayerFontStyle
 import com.example.core.datastore.PlayerThemePreset
 import com.example.core.datastore.ProgressBarPreset
+import com.example.core.dictionary.DictionaryStatus
 import com.example.core.model.ViewMode
 import com.example.core.model.formatByteSize
 import com.example.core.update.AppUpdateUiState
 import com.example.ui.components.MiniProgressBarPreview
+import com.example.ui.components.OfflineDictionaryDownloadCard
 import com.example.ui.theme.ApkGreen
 import com.example.ui.theme.AppThemeCategory
 import com.example.ui.theme.AppThemePreset
@@ -174,7 +178,11 @@ fun SettingsScreen(
     onFileOpenActionChange: (FileOpenAction) -> Unit = {},
     onCategoryFolderViewModeChange: (CategoryFolderViewMode) -> Unit = {},
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
-    onThemePresetChange: (AppThemePreset) -> Unit = {}
+    onThemePresetChange: (AppThemePreset) -> Unit = {},
+    dictionaryStatus: DictionaryStatus = DictionaryStatus(),
+    onDownloadOfflineDictionary: () -> Unit = {},
+    onDeleteOfflineDictionary: () -> Unit = {},
+    onPdfPageWiseZoomChange: (Boolean) -> Unit = {}
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.ALL) }
@@ -198,7 +206,11 @@ fun SettingsScreen(
         )
 
     val showFiles = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.FILES) &&
-        matches("file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum", "sha", "verify", "saf", "sd", "usb", "folder", "category", "open", "viewer", "external")
+        matches(
+            "file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum",
+            "sha", "verify", "saf", "sd", "usb", "folder", "category", "open", "viewer",
+            "external", "pdf", "zoom", "pgz", "page", "dictionary", "english", "ocr", "meaning", "offline"
+        )
 
     val showMusic = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.MUSIC) &&
         matches(
@@ -770,6 +782,78 @@ fun SettingsScreen(
                         checked = settings.verifyChecksumAfterTransfer,
                         onCheckedChange = onVerifyChecksumChange
                     )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.ZoomIn,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "PDF Page Zoom (PGZ)",
+                        subtitle = "ON: zoom each PDF page individually • OFF: zoom the entire PDF continuously",
+                        checked = settings.pdfPageWiseZoom,
+                        onCheckedChange = onPdfPageWiseZoomChange,
+                        switchTag = "settings_toggle_pdf_pgz"
+                    )
+
+                    SettingsCardDivider()
+
+                    // Offline English Dictionary section
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SettingsIconBadge(
+                                icon = Icons.AutoMirrored.Filled.MenuBook,
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Offline English Dictionary",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = if (dictionaryStatus.isDownloaded) {
+                                        "Installed • ${dictionaryStatus.wordCount} words (${formatByteSize(dictionaryStatus.sizeBytes)})"
+                                    } else {
+                                        "Download once for instant offline word meanings in PDFs & documents"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (dictionaryStatus.isDownloaded && !dictionaryStatus.isDownloading) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = onDeleteOfflineDictionary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_delete_dictionary_button")
+                                ) {
+                                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Remove Dictionary")
+                                }
+                            }
+                        } else {
+                            OfflineDictionaryDownloadCard(
+                                status = dictionaryStatus,
+                                onDownloadClick = onDownloadOfflineDictionary,
+                                modifier = Modifier.testTag("settings_download_dictionary_card")
+                            )
+                        }
+                    }
 
                     SettingsCardDivider()
 

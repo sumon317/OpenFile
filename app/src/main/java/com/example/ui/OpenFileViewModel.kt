@@ -59,10 +59,13 @@ import com.example.core.network.FtpServerEngine
 import com.example.core.network.FtpServerForegroundService
 import com.example.core.network.FtpServerRuntimeState
 import com.example.core.network.LanMdnsDiscovery
+import com.example.core.dictionary.DictionaryEngine
 import com.example.core.network.RemoteNetworkClients
 import com.example.core.network.SshHostKeyVerificationRequiredException
 import com.example.core.network.isAuthenticationFailureMessage
+import com.example.core.security.FilePasswordEngine
 import com.example.core.security.KeystoreCredentialVault
+import com.example.core.security.WrongPasswordException
 import com.example.core.storage.StorageAnalyzerEngine
 import com.example.core.update.AppUpdateEngine
 import com.example.core.update.AppUpdateUiState
@@ -129,6 +132,22 @@ data class FilePreviewState(
     val initialMediaIndex: Int = 0
 )
 
+data class PasswordDialogState(
+    val target: FileReference,
+    val isAlreadyProtected: Boolean,
+    val isPdfFile: Boolean,
+    val isBusy: Boolean = false,
+    val errorMessage: String? = null
+)
+
+data class UnlockDialogState(
+    val target: FileReference,
+    val isFolderContainer: Boolean,
+    val isArchive: Boolean,
+    val isBusy: Boolean = false,
+    val errorMessage: String? = null
+)
+
 class OpenFileViewModel(application: Application) : AndroidViewModel(application) {
 
     private val context = application.applicationContext
@@ -145,6 +164,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     val appManager = AppManagerEngine(context, localProvider)
     val appUpdateEngine = AppUpdateEngine(context)
     val mediaPlaybackController = MediaPlaybackController(context, viewModelScope)
+    val dictionaryEngine = DictionaryEngine(context)
 
     // In-App GitHub Releases Auto-Update State
     private val _appUpdateState = MutableStateFlow(
@@ -358,6 +378,362 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setPdfPageWiseZoom(enabled: Boolean) {
+        _settings.value = _settings.value.copy(pdfPageWiseZoom = enabled)
+        viewModelScope.launch {
+            settingsStore.setPdfPageWiseZoom(enabled)
+        }
+    }
+
+    fun downloadOfflineDictionary() {
+        viewModelScope.launch {
+            dictionaryEngine.downloadOfflineDictionary()
+                .onSuccess { status ->
+                    showStatus("Offline dictionary ready (${status.wordCount} words)")
+                }
+                .onFailure { err ->
+                    showStatus("Dictionary download failed: ${err.message ?: "Network error"}")
+                }
+        }
+    }
+
+    fun deleteOfflineDictionary() {
+        viewModelScope.launch {
+            dictionaryEngine.deleteOfflineDictionary()
+            showStatus("Offline English dictionary removed")
+        }
+    }
+
+    // Password protection & unlock dialogs
+    private val _passwordDialogState = MutableStateFlow<PasswordDialogState?>(null)
+    val passwordDialogState: StateFlow<PasswordDialogState?> = _passwordDialogState.asStateFlow()
+
+    private val _unlockDialogState = MutableStateFlow<UnlockDialogState?>(null)
+    val unlockDialogState: StateFlow<UnlockDialogState?> = _unlockDialogState.asStateFlow()
+
+    private val archivePasswords = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun openPasswordManagementDialog(item: FileReference) {
+        val localFile = resolveLocalWritableFile(item)
+        if (localFile == null || !localFile.exists()) {
+            showStatus("Password protection is available for local files and folders.")
+            return
+        }
+        viewModelScope.launch {
+            val (isLockedContainer, isPdf, isPdfProtected) = withContext(Dispatchers.IO) {
+                val locked = FilePasswordEngine.isLockedContainer(localFile)
+                val pdf = !locked && localFile.isFile && (
+                    item.extension.equals("pdf", ignoreCase = true) ||
+                        item.mimeType.equals("application/pdf", ignoreCase = true) ||
+                        item.mimeType.equals("application/x-pdf", ignoreCase = true)
+                    )
+                val pdfEnc = if (pdf) FilePasswordEngine.isPdfEncrypted(context, localFile) else false
+                Triple(locked, pdf, pdfEnc)
+            }
+            _passwordDialogState.value = PasswordDialogState(
+                target = item.copy(
+                    providerType = ProviderType.LOCAL,
+                    uriOrPath = localFile.absolutePath,
+                    isDirectory = localFile.isDirectory
+                ),
+                isAlreadyProtected = isLockedContainer || isPdfProtected,
+                isPdfFile = isPdf
+            )
+        }
+    }
+
+    fun dismissPasswordManagementDialog() {
+        _passwordDialogState.value = null
+    }
+
+    fun addPasswordToTarget(newPassword: String, deleteOriginal: Boolean) {
+        val current = _passwordDialogState.value ?: return
+        val targetFile = File(current.target.uriOrPath)
+        _passwordDialogState.value = current.copy(isBusy = true, errorMessage = null)
+        viewModelScope.launch {
+            val result = FilePasswordEngine.protectFileOrFolder(
+                context = context,
+                target = targetFile,
+                password = newPassword,
+                deleteOriginal = deleteOriginal
+            )
+            result.fold(
+                onSuccess = { lockedOut ->
+                    _passwordDialogState.value = null
+                    // If currently previewing this file, close preview so locked PDF/file reloads securely
+                    if (_previewState.value?.currentFile?.uriOrPath == current.target.uriOrPath ||
+                        _previewState.value?.currentFile?.metadata?.get("localBackingPath") == targetFile.absolutePath
+                    ) {
+                        closePreviewDialog()
+                    }
+                    categoryCache.clear()
+                    mediaStoreProvider.invalidateSupplementalCache()
+                    refreshCurrentDirectory()
+                    showStatus("Password added to '${lockedOut.name}'")
+                },
+                onFailure = { err ->
+                    _passwordDialogState.value = current.copy(
+                        isBusy = false,
+                        errorMessage = err.message ?: "Failed to add password"
+                    )
+                }
+            )
+        }
+    }
+
+    fun changePasswordOnTarget(currentPassword: String, newPassword: String) {
+        val current = _passwordDialogState.value ?: return
+        val targetFile = File(current.target.uriOrPath)
+        _passwordDialogState.value = current.copy(isBusy = true, errorMessage = null)
+        viewModelScope.launch {
+            val result = FilePasswordEngine.changePassword(
+                context = context,
+                target = targetFile,
+                currentPassword = currentPassword,
+                newPassword = newPassword
+            )
+            result.fold(
+                onSuccess = { updated ->
+                    _passwordDialogState.value = null
+                    if (_previewState.value?.currentFile?.uriOrPath == current.target.uriOrPath ||
+                        _previewState.value?.currentFile?.metadata?.get("localBackingPath") == targetFile.absolutePath
+                    ) {
+                        closePreviewDialog()
+                    }
+                    refreshCurrentDirectory()
+                    showStatus("Password updated for '${updated.name}'")
+                },
+                onFailure = { err ->
+                    val msg = if (err is WrongPasswordException) {
+                        "Incorrect current password"
+                    } else {
+                        err.message ?: "Failed to change password"
+                    }
+                    _passwordDialogState.value = current.copy(isBusy = false, errorMessage = msg)
+                }
+            )
+        }
+    }
+
+    fun removePasswordFromTarget(currentPassword: String) {
+        val current = _passwordDialogState.value ?: return
+        val targetFile = File(current.target.uriOrPath)
+        _passwordDialogState.value = current.copy(isBusy = true, errorMessage = null)
+        viewModelScope.launch {
+            val result = FilePasswordEngine.removePassword(
+                context = context,
+                target = targetFile,
+                currentPassword = currentPassword,
+                deleteLockedContainer = true
+            )
+            result.fold(
+                onSuccess = { restored ->
+                    _passwordDialogState.value = null
+                    if (_previewState.value?.currentFile?.uriOrPath == current.target.uriOrPath ||
+                        _previewState.value?.currentFile?.metadata?.get("localBackingPath") == targetFile.absolutePath
+                    ) {
+                        closePreviewDialog()
+                    }
+                    categoryCache.clear()
+                    mediaStoreProvider.invalidateSupplementalCache()
+                    refreshCurrentDirectory()
+                    showStatus("Password removed: '${restored.name}'")
+                },
+                onFailure = { err ->
+                    val msg = if (err is WrongPasswordException) {
+                        "Incorrect password"
+                    } else {
+                        err.message ?: "Failed to remove password"
+                    }
+                    _passwordDialogState.value = current.copy(isBusy = false, errorMessage = msg)
+                }
+            )
+        }
+    }
+
+    fun promptUnlockProtectedFile(item: FileReference, isArchive: Boolean = false) {
+        viewModelScope.launch {
+            val localFile = withContext(Dispatchers.IO) {
+                resolveOrCacheProtectedLocalFile(item)
+            }
+            if (localFile == null || !localFile.exists()) {
+                showStatus("Unable to read protected file '${item.displayName}'")
+                return@launch
+            }
+            val isFolderContainer = if (isArchive) {
+                false
+            } else {
+                withContext(Dispatchers.IO) {
+                    FilePasswordEngine.inspectLockedContainer(localFile)?.isDirectory == true
+                }
+            }
+            val resolvedRef = item.copy(
+                metadata = item.metadata + ("localBackingPath" to localFile.absolutePath)
+            )
+            _unlockDialogState.value = UnlockDialogState(
+                target = resolvedRef,
+                isFolderContainer = isFolderContainer,
+                isArchive = isArchive
+            )
+        }
+    }
+
+    fun dismissUnlockDialog() {
+        _unlockDialogState.value = null
+    }
+
+    fun switchUnlockToManagePassword() {
+        val target = _unlockDialogState.value?.target ?: return
+        _unlockDialogState.value = null
+        openPasswordManagementDialog(target)
+    }
+
+    fun unlockAndOpenProtectedTarget(password: String) {
+        val current = _unlockDialogState.value ?: return
+        val localPath = current.target.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: current.target.uriOrPath
+        val targetFile = File(localPath)
+        _unlockDialogState.value = current.copy(isBusy = true, errorMessage = null)
+
+        viewModelScope.launch {
+            if (current.isArchive) {
+                val verifyResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val entries = ArchiveEngine.listArchiveEntries(targetFile, password).getOrThrow()
+                        val firstFile = entries.firstOrNull { !it.isDirectory }
+                        if (firstFile != null) {
+                            // Verify password actually decrypts an entry
+                            ArchiveEngine.extractSingleEntryToCache(
+                                archiveFile = targetFile,
+                                entryPath = firstFile.entryPath,
+                                cacheDir = context.cacheDir,
+                                password = password
+                            ).getOrThrow()
+                        }
+                        entries
+                    }
+                }
+                verifyResult.fold(
+                    onSuccess = { entries ->
+                        archivePasswords[targetFile.absolutePath] = password
+                        _unlockDialogState.value = null
+                        _currentDestination.value = OpenFileDestination.INTERNAL_STORAGE
+                        _browserState.value = _browserState.value.copy(
+                            inspectArchiveFile = current.target.copy(uriOrPath = targetFile.absolutePath),
+                            archiveEntries = entries,
+                            archiveSubPath = "",
+                            isLoading = false
+                        )
+                    },
+                    onFailure = { err ->
+                        _unlockDialogState.value = current.copy(
+                            isBusy = false,
+                            errorMessage = err.message?.takeIf { it.isNotBlank() } ?: "Incorrect archive password"
+                        )
+                    }
+                )
+            } else {
+                val unlockResult = FilePasswordEngine.unlockContainerToTemp(
+                    lockedFile = targetFile,
+                    password = password,
+                    cacheRoot = context.cacheDir
+                )
+                unlockResult.fold(
+                    onSuccess = { unlocked ->
+                        _unlockDialogState.value = null
+                        if (unlocked.isDirectory) {
+                            _currentDestination.value = OpenFileDestination.INTERNAL_STORAGE
+                            openDirectory(localProvider.toFileReference(unlocked.unlockedFile))
+                            showStatus("Unlocked folder '${unlocked.originalName}' for browsing")
+                        } else {
+                            val unlockedRef = localProvider.toFileReference(unlocked.unlockedFile)
+                            openIncomingExternalFile(unlockedRef)
+                        }
+                    },
+                    onFailure = { err ->
+                        val msg = if (err is WrongPasswordException) {
+                            "Incorrect password"
+                        } else {
+                            err.message ?: "Failed to unlock file"
+                        }
+                        _unlockDialogState.value = current.copy(isBusy = false, errorMessage = msg)
+                    }
+                )
+            }
+        }
+    }
+
+    fun decryptProtectedTargetPermanently(password: String) {
+        val current = _unlockDialogState.value ?: return
+        if (current.isArchive) return
+        val localFile = resolveLocalWritableFile(current.target)
+        if (localFile == null || !localFile.exists()) {
+            _unlockDialogState.value = current.copy(errorMessage = "Only local files can be decrypted permanently in-place.")
+            return
+        }
+        _unlockDialogState.value = current.copy(isBusy = true, errorMessage = null)
+        viewModelScope.launch {
+            FilePasswordEngine.removePassword(
+                context = context,
+                target = localFile,
+                currentPassword = password,
+                deleteLockedContainer = true
+            ).fold(
+                onSuccess = { restored ->
+                    _unlockDialogState.value = null
+                    categoryCache.clear()
+                    mediaStoreProvider.invalidateSupplementalCache()
+                    refreshCurrentDirectory()
+                    showStatus("Decrypted '${restored.name}' permanently")
+                },
+                onFailure = { err ->
+                    val msg = if (err is WrongPasswordException) {
+                        "Incorrect password"
+                    } else {
+                        err.message ?: "Decryption failed"
+                    }
+                    _unlockDialogState.value = current.copy(isBusy = false, errorMessage = msg)
+                }
+            )
+        }
+    }
+
+    private fun resolveLocalWritableFile(item: FileReference): File? {
+        if (item.providerType == ProviderType.LOCAL) {
+            return File(item.uriOrPath)
+        }
+        if (item.providerType == ProviderType.MEDIA_STORE && item.uriOrPath.startsWith("/")) {
+            return File(item.uriOrPath)
+        }
+        return null
+    }
+
+    private fun resolveOrCacheProtectedLocalFile(item: FileReference): File? {
+        val backing = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+        if (backing != null && backing.exists() && backing.isFile) return backing
+        if (item.providerType == ProviderType.LOCAL || item.uriOrPath.startsWith("/")) {
+            val direct = File(item.uriOrPath)
+            if (direct.exists()) return direct
+        }
+        if (item.uriOrPath.startsWith("content://", ignoreCase = true)) {
+            return runCatching {
+                val uri = Uri.parse(item.uriOrPath)
+                val cacheDir = File(context.cacheDir, "protected_cache").apply { mkdirs() }
+                val safeName = item.displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "locked.oflock" }
+                val outFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+                val inputStream = context.contentResolver.openInputStream(uri)
+                    ?: context.contentResolver.openFileDescriptor(uri, "r")?.let {
+                        android.os.ParcelFileDescriptor.AutoCloseInputStream(it)
+                    }
+                inputStream?.use { input ->
+                    outFile.outputStream().use { output -> input.copyTo(output) }
+                }
+                if (outFile.exists() && outFile.length() > 0L) outFile else null
+            }.getOrNull()
+        }
+        return null
+    }
+
     private val _extractedArchiveImageCache = java.util.concurrent.ConcurrentHashMap<String, File>()
 
     suspend fun getOrExtractArchiveEntry(
@@ -375,7 +751,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         ArchiveEngine.extractSingleEntryToCache(
             archiveFile = archiveFile,
             entryPath = entry.entryPath,
-            cacheDir = context.cacheDir
+            cacheDir = context.cacheDir,
+            password = archivePasswords[archiveFile.absolutePath]
         ).getOrNull()?.also {
             _extractedArchiveImageCache[key] = it
         }
@@ -484,9 +861,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 showStatus(msg)
             }
         }
-        // Clean up any old downloaded update APKs from previous updates so app cache & storage stays minimal
+        // Clean up any old downloaded update APKs and stale unlocked temporary files
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                FilePasswordEngine.ensurePdfBoxInitialized(context)
+                FilePasswordEngine.cleanupTempUnlockedFiles(context.cacheDir)
                 appUpdateEngine.cleanDownloadedUpdateApks()
             }
         }
@@ -558,9 +937,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             val stalePaths = mutableListOf<String>()
                             val openedPairs = recentFiles.value.mapNotNull { rec ->
                                 if (rec.providerType == ProviderType.SAF.name) {
-                                    runCatching {
-                                        safProvider.fromTreeUri(Uri.parse(rec.uriOrPath), rec.displayName) to rec.lastAccessedAt
-                                    }.getOrNull()
+                                    resolveRecentSafReference(rec)?.let { it to rec.lastAccessedAt }
                                 } else {
                                     val f = File(rec.uriOrPath)
                                     if (f.exists() && f.canRead() && !f.isDirectory) {
@@ -1194,10 +1571,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             val stalePaths = mutableListOf<String>()
                             val openedPairs = recentFiles.value.mapNotNull { rec ->
                                 if (rec.providerType == ProviderType.SAF.name) {
-                                    runCatching {
-                                        val ref = safProvider.fromTreeUri(Uri.parse(rec.uriOrPath), rec.displayName)
-                                        ref to rec.lastAccessedAt
-                                    }.getOrNull()
+                                    resolveRecentSafReference(rec)?.let { it to rec.lastAccessedAt }
                                 } else {
                                     val f = File(rec.uriOrPath)
                                     if (f.exists() && f.canRead() && !f.isDirectory) {
@@ -1406,6 +1780,137 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     // File Click, Open, Preview, Selection & Search
     // ---------------------------------------------------------------------------------------------
 
+    private fun isLockedFile(item: FileReference): Boolean {
+        if (item.extension.equals(FilePasswordEngine.LOCKED_EXTENSION, ignoreCase = true) ||
+            item.mimeType.equals(FilePasswordEngine.LOCKED_MIME_TYPE, ignoreCase = true)
+        ) {
+            return true
+        }
+        val localPath = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (item.providerType == ProviderType.LOCAL) item.uriOrPath else null
+        return localPath != null && FilePasswordEngine.isLockedContainer(File(localPath))
+    }
+
+    private fun isArchiveItem(item: FileReference): Boolean {
+        val ext = item.extension.lowercase()
+        val mime = item.mimeType.lowercase()
+        val archiveExts = FileCategory.ARCHIVES.extensions + setOf("zip", "jar", "7z", "tar", "gz", "xz", "tgz", "txz")
+        return ext in archiveExts || mime in setOf(
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/x-7z-compressed",
+            "application/x-tar",
+            "application/gzip",
+            "application/x-gzip",
+            "application/x-xz"
+        )
+    }
+
+    private fun isBuiltInDocumentItem(item: FileReference): Boolean {
+        val ext = item.extension.lowercase()
+        val mime = item.mimeType.lowercase()
+        val builtInDocumentExtensions = setOf(
+            "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "odf",
+            "pdf", "cbz", "cbr", "md", "markdown",
+            "txt", "log", "ini", "conf", "kt", "java", "py", "js", "ts", "sh",
+            "yaml", "yml", "json", "xml", "html", "htm", "csv", "tsv", "c", "cpp", "h",
+            "hpp", "rs", "go", "rb", "php", "sql", "gradle", "properties", "toml"
+        )
+        val builtInDocumentMimes = setOf(
+            "application/pdf",
+            "application/x-pdf",
+            "application/acrobat",
+            "application/vnd.pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/vnd.oasis.opendocument.text",
+            "application/vnd.oasis.opendocument.spreadsheet",
+            "application/vnd.oasis.opendocument.presentation",
+            "application/rtf",
+            "application/json",
+            "application/xml",
+            "application/csv",
+            "application/x-cbz",
+            "application/x-cbr"
+        )
+        return ext in builtInDocumentExtensions || mime in builtInDocumentMimes || mime.startsWith("text/")
+    }
+
+    private fun isImageItem(item: FileReference): Boolean {
+        val ext = item.extension.lowercase()
+        return ext in FileCategory.IMAGES.extensions || item.mimeType.startsWith("image/", ignoreCase = true)
+    }
+
+    private fun isAudioItem(item: FileReference): Boolean {
+        val ext = item.extension.lowercase()
+        return ext in FileCategory.AUDIO.extensions || item.mimeType.startsWith("audio/", ignoreCase = true)
+    }
+
+    private fun isVideoItem(item: FileReference): Boolean {
+        val ext = item.extension.lowercase()
+        return ext in FileCategory.VIDEOS.extensions || item.mimeType.startsWith("video/", ignoreCase = true)
+    }
+
+    /**
+     * Direct entry point for external VIEW/EDIT/SEND intents (e.g. Android Print-to-PDF "View",
+     * Downloads, WhatsApp, Gmail, or unlocking an `.oflock` file).
+     * Always opens directly inside OpenFile's built-in viewer without triggering multi-select or
+     * looping back to an external app chooser.
+     */
+    fun openIncomingExternalFile(item: FileReference) {
+        if (_browserState.value.isMultiSelectActive) {
+            clearSelection()
+        }
+        dismissOpenWith()
+        closePropertiesSheet()
+
+        // Record in Recent Files
+        viewModelScope.launch {
+            runCatching {
+                dao.upsertRecentFile(
+                    RecentFileEntity(
+                        uriOrPath = item.uriOrPath,
+                        providerType = item.providerType.name,
+                        displayName = item.displayName,
+                        parentUriOrPath = item.parentUriOrPath,
+                        mimeType = item.mimeType,
+                        sizeBytes = item.sizeBytes,
+                        lastModifiedAt = item.lastModifiedEpochMs
+                    )
+                )
+            }
+        }
+
+        if (isLockedFile(item)) {
+            promptUnlockProtectedFile(item, isArchive = false)
+            return
+        }
+        if (isApkFile(item)) {
+            installApkItem(item, openPropertiesOnFailure = true)
+            return
+        }
+        if (isArchiveItem(item)) {
+            inspectArchive(item)
+            return
+        }
+        if (isAudioItem(item)) {
+            val (mediaList, idx) = resolveSiblingMediaPlaylist(item, FileCategory.AUDIO, "audio/")
+            mediaPlaybackController.play(item, mediaList, idx)
+            openMediaPreview(item)
+            return
+        }
+        if (canPreviewBuiltIn(item)) {
+            openBuiltInPreview(item)
+            return
+        }
+        // Fallback: open in built-in preview screen anyway so external clicks never dead-end
+        openBuiltInPreview(item)
+    }
+
     fun onFileItemClicked(item: FileReference) {
         val state = _browserState.value
         if (state.isMultiSelectActive) {
@@ -1432,6 +1937,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
+        // Password-protected `.oflock` containers always open through OpenFile's unlock flow
+        if (isLockedFile(item)) {
+            promptUnlockProtectedFile(item, isArchive = false)
+            return
+        }
+
         // Record in Recent Files
         viewModelScope.launch {
             dao.upsertRecentFile(
@@ -1454,13 +1965,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (currentAction == FileOpenAction.ALWAYS_EXTERNAL) {
-            openWithExternalApp(item, forceChooser = true)
+            // Fall back to OpenFile's built-in viewer if no other external viewer app is installed
+            openWithExternalApp(item, forceChooser = true, fallbackToBuiltInPreview = true)
             return
         }
 
         // 1. Check if supported archive (ZIP, TAR, GZ, XZ, 7Z, JAR) -> open native zip viewer
-        val archiveExts = FileCategory.ARCHIVES.extensions + setOf("zip", "jar", "7z", "tar", "gz", "xz", "tgz", "txz")
-        if (item.extension.lowercase() in archiveExts) {
+        if (isArchiveItem(item)) {
             inspectArchive(item)
             return
         }
@@ -1471,30 +1982,20 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // 3. Built-in readers for docx, ppt/pptx, xlsx/xls, odf/odt/ods/odp, pdf, cbz/cbr, .md, .txt, code & spreadsheets
-        val builtInDocumentExtensions = setOf(
-            "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "odf",
-            "pdf", "cbz", "cbr", "md", "markdown",
-            "txt", "log", "ini", "conf", "kt", "java", "py", "js", "ts", "sh",
-            "yaml", "yml", "json", "xml", "html", "htm", "csv", "tsv", "c", "cpp", "h",
-            "hpp", "rs", "go", "rb", "php", "sql", "gradle", "properties", "toml"
-        )
-        if (item.extension.lowercase() in builtInDocumentExtensions) {
+        // 3. Built-in readers for PDF, Office docs, spreadsheets, presentations, CBZ, Markdown, text & code (by extension OR MIME type)
+        if (isBuiltInDocumentItem(item)) {
             openBuiltInPreview(item)
             return
         }
 
-        // 4. For images, open in built-in image viewer with swipe support (just like File Manager +)
-        if (item.extension.lowercase() in FileCategory.IMAGES.extensions) {
+        // 4. For images, open in built-in image viewer with swipe support
+        if (isImageItem(item)) {
             openBuiltInPreview(item)
             return
         }
 
         // 5. For audio & video, open in built-in media player
-        if (item.extension.lowercase() in FileCategory.AUDIO.extensions ||
-            item.extension.lowercase() in FileCategory.VIDEOS.extensions ||
-            item.mimeType.startsWith("audio/") ||
-            item.mimeType.startsWith("video/")) {
+        if (isAudioItem(item) || isVideoItem(item)) {
             openBuiltInPreview(item)
             return
         }
@@ -1506,17 +2007,16 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
 
         // 7. Standard File Manager behavior: launch external / system handler
-        // Falls back to built-in previewer ONLY if no external app is installed for this file type.
+        // Falls back to built-in previewer if no other external app is installed for this file type.
         openWithExternalApp(item, forceChooser = false, fallbackToBuiltInPreview = true)
     }
 
     fun openBuiltInPreview(item: FileReference) {
-        val ext = item.extension.lowercase()
-        val isAudio = ext in FileCategory.AUDIO.extensions || item.mimeType.startsWith("audio/")
-        val isVideo = ext in FileCategory.VIDEOS.extensions || item.mimeType.startsWith("video/")
-        if (ext in FileCategory.IMAGES.extensions) {
+        val isAudio = isAudioItem(item)
+        val isVideo = isVideoItem(item)
+        if (isImageItem(item)) {
             val currentItems = _browserState.value.items
-            val images = currentItems.filter { it.extension.lowercase() in FileCategory.IMAGES.extensions }
+            val images = currentItems.filter { isImageItem(it) }
             val idx = images.indexOfFirst { it.uriOrPath == item.uriOrPath }.coerceAtLeast(0)
             _previewState.value = FilePreviewState(
                 currentFile = item,
@@ -1836,20 +2336,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun canPreviewBuiltIn(item: FileReference): Boolean {
-        val ext = item.extension.lowercase()
-        val textExtensions = setOf(
-            "txt", "md", "log", "ini", "conf", "kt", "java", "py", "js", "ts", "sh",
-            "yaml", "yml", "json", "xml", "html", "htm", "csv", "c", "cpp", "h",
-            "hpp", "rs", "go", "rb", "php", "sql", "gradle", "properties", "toml"
-        )
-        return ext in textExtensions ||
-            ext == "pdf" ||
-            ext in FileCategory.IMAGES.extensions ||
-            ext in FileCategory.AUDIO.extensions ||
-            ext in FileCategory.VIDEOS.extensions ||
-            item.mimeType.startsWith("video/") ||
-            item.mimeType.startsWith("audio/") ||
-            ext in setOf("docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "odf", "cbz", "cbr", "md")
+        return isBuiltInDocumentItem(item) ||
+            isImageItem(item) ||
+            isAudioItem(item) ||
+            isVideoItem(item)
     }
 
     private fun resolveMimeType(item: FileReference): String {
@@ -2548,11 +3038,32 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun resolveRecentSafReference(recent: RecentFileEntity): FileReference? {
+        val uri = runCatching { Uri.parse(recent.uriOrPath) }.getOrNull() ?: return null
+        if (android.provider.DocumentsContract.isTreeUri(uri)) {
+            return runCatching { safProvider.fromTreeUri(uri, recent.displayName) }.getOrNull()
+        }
+        val canReadUri = runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        }.getOrDefault(false)
+        if (!canReadUri) return null
+        return FileReference(
+            providerType = ProviderType.SAF,
+            uriOrPath = recent.uriOrPath,
+            displayName = recent.displayName,
+            parentUriOrPath = recent.parentUriOrPath,
+            isDirectory = false,
+            sizeBytes = recent.sizeBytes,
+            lastModifiedEpochMs = recent.lastModifiedAt,
+            mimeType = recent.mimeType
+        )
+    }
+
     fun openRecentFile(recent: RecentFileEntity) {
         viewModelScope.launch {
             val ref = withContext(Dispatchers.IO) {
                 if (recent.providerType == ProviderType.SAF.name) {
-                    runCatching { safProvider.fromTreeUri(Uri.parse(recent.uriOrPath), recent.displayName) }.getOrNull()
+                    resolveRecentSafReference(recent)
                 } else {
                     val file = File(recent.uriOrPath)
                     if (file.exists() && file.canRead() && !file.isDirectory) {
@@ -2774,22 +3285,29 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     // Archive Management (Browse, Extract, Create, Verify)
     // ---------------------------------------------------------------------------------------------
 
-    fun inspectArchive(archiveRef: FileReference) {
+    fun inspectArchive(archiveRef: FileReference, password: String? = null) {
         viewModelScope.launch {
             _browserState.value = _browserState.value.copy(isLoading = true, errorMessage = null)
-            val file = if (archiveRef.providerType == ProviderType.SAF && !File(archiveRef.uriOrPath).exists()) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val uri = Uri.parse(archiveRef.uriOrPath)
-                        val cacheFile = File(context.cacheDir, "saf_archive_temp_${archiveRef.displayName}")
-                        context.contentResolver.openInputStream(uri)?.use { input ->
-                            cacheFile.outputStream().use { out -> input.copyTo(out) }
-                        }
-                        cacheFile
-                    }.getOrNull()
-                } ?: File(archiveRef.uriOrPath)
-            } else {
-                File(archiveRef.uriOrPath)
+            val backingFromMeta = archiveRef.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+            val file = when {
+                backingFromMeta != null && backingFromMeta.exists() -> backingFromMeta
+                archiveRef.providerType == ProviderType.SAF && !File(archiveRef.uriOrPath).exists() -> {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val uri = Uri.parse(archiveRef.uriOrPath)
+                            val cacheFile = File(context.cacheDir, "saf_archive_temp_${archiveRef.displayName}")
+                            val stream = context.contentResolver.openInputStream(uri)
+                                ?: context.contentResolver.openFileDescriptor(uri, "r")?.let {
+                                    android.os.ParcelFileDescriptor.AutoCloseInputStream(it)
+                                }
+                            stream?.use { input ->
+                                cacheFile.outputStream().use { out -> input.copyTo(out) }
+                            }
+                            cacheFile
+                        }.getOrNull()
+                    } ?: File(archiveRef.uriOrPath)
+                }
+                else -> File(archiveRef.uriOrPath)
             }
 
             if (!file.exists()) {
@@ -2797,7 +3315,24 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 showStatus("Cannot locate archive file: ${archiveRef.displayName}")
                 return@launch
             }
-            ArchiveEngine.listArchiveEntries(file).fold(
+
+            val effectivePassword = password ?: archivePasswords[file.absolutePath]
+            val isEncryptedZip = withContext(Dispatchers.IO) {
+                ArchiveEngine.isZipPasswordProtected(file)
+            }
+            if (isEncryptedZip && effectivePassword.isNullOrEmpty()) {
+                _browserState.value = _browserState.value.copy(isLoading = false)
+                promptUnlockProtectedFile(
+                    archiveRef.copy(metadata = archiveRef.metadata + ("localBackingPath" to file.absolutePath)),
+                    isArchive = true
+                )
+                return@launch
+            }
+            if (!effectivePassword.isNullOrEmpty()) {
+                archivePasswords[file.absolutePath] = effectivePassword
+            }
+
+            ArchiveEngine.listArchiveEntries(file, effectivePassword).fold(
                 onSuccess = { entries ->
                     _currentDestination.value = OpenFileDestination.INTERNAL_STORAGE
                     _browserState.value = _browserState.value.copy(
@@ -2843,7 +3378,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             _browserState.value = _browserState.value.copy(isLoading = false)
 
             if (extracted == null) {
-                showStatus("Cannot view file: ${entry.displayName}")
+                if (ArchiveEngine.isZipPasswordProtected(archiveFile)) {
+                    archivePasswords.remove(archiveFile.absolutePath)
+                    promptUnlockProtectedFile(archiveRef, isArchive = true)
+                } else {
+                    showStatus("Cannot view file: ${entry.displayName}")
+                }
                 return@launch
             }
 
@@ -2851,6 +3391,20 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 displayName = entry.displayName,
                 sizeBytes = entry.uncompressedSize
             )
+
+            if (isLockedFile(ref)) {
+                promptUnlockProtectedFile(ref, isArchive = false)
+                return@launch
+            }
+            if (isApkFile(ref)) {
+                installApkItem(ref, openPropertiesOnFailure = true)
+                return@launch
+            }
+            if (isAudioItem(ref)) {
+                mediaPlaybackController.play(ref, listOf(ref), 0)
+                openMediaPreview(ref)
+                return@launch
+            }
 
             val ext = entry.displayName.substringAfterLast('.', "").lowercase()
             if (ext in FileCategory.IMAGES.extensions) {
@@ -2896,13 +3450,19 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 showStatus("Archive file not found")
                 return@launch
             }
+            val password = archivePasswords[archiveFile.absolutePath]
+            if (ArchiveEngine.isZipPasswordProtected(archiveFile) && password.isNullOrEmpty()) {
+                promptUnlockProtectedFile(archiveRef, isArchive = true)
+                return@launch
+            }
             val baseName = archiveFile.name.substringBeforeLast('.')
             val destDir = File(archiveFile.parentFile ?: localProvider.getPrimaryRootDirectory(), "${baseName}_extracted")
             showStatus("Extracting ${archiveFile.name}...")
             ArchiveEngine.extractArchive(
                 archiveFile = archiveFile,
                 destinationDir = destDir,
-                selectedEntryPaths = selectedEntries
+                selectedEntryPaths = selectedEntries,
+                password = password
             ).fold(
                 onSuccess = { count ->
                     showStatus("Extracted $count file(s) to ${destDir.name}")
@@ -2921,15 +3481,17 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     fun createArchiveFromSelection(
         archiveNameWithoutExt: String,
-        format: ArchiveCreationFormat
+        format: ArchiveCreationFormat,
+        password: String? = null
     ) {
-        createArchiveFromItems(getSelectedFileReferences(), archiveNameWithoutExt, format)
+        createArchiveFromItems(getSelectedFileReferences(), archiveNameWithoutExt, format, password)
     }
 
     fun createArchiveFromItems(
         selected: List<FileReference>,
         archiveNameWithoutExt: String,
-        format: ArchiveCreationFormat
+        format: ArchiveCreationFormat,
+        password: String? = null
     ) {
         val currentDir = _browserState.value.currentDirectory
         if (selected.isEmpty()) {
@@ -2954,13 +3516,15 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             ArchiveEngine.createArchive(
                 sourceFiles = sources,
                 outputArchiveFile = outFile,
-                format = format
+                format = format,
+                password = password?.takeIf { it.isNotEmpty() }
             ).fold(
                 onSuccess = { created ->
                     clearSelection()
                     categoryCache.clear()
                     mediaStoreProvider.invalidateSupplementalCache()
-                    showStatus("Created archive ${created.name} in ${destinationFolder.name}")
+                    val lockNote = if (!password.isNullOrEmpty() && format == ArchiveCreationFormat.ZIP) " (password-protected)" else ""
+                    showStatus("Created archive ${created.name}$lockNote in ${destinationFolder.name}")
                     if (currentDir != null) {
                         refreshCurrentDirectory()
                     }

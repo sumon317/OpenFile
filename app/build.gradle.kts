@@ -159,6 +159,13 @@ dependencies {
   implementation(libs.androidx.media3.session)
   implementation(libs.nextlib.media3ext)
   implementation(libs.androidx.media)
+  implementation(libs.pdfbox.android) {
+    exclude(group = "org.bouncycastle", module = "bcprov-jdk15to18")
+    exclude(group = "org.bouncycastle", module = "bcpkix-jdk15to18")
+    exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
+  }
+  implementation(libs.mlkit.text.recognition)
+  implementation(libs.zip4j)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)

@@ -5,7 +5,9 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,8 +19,11 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.core.document.DetectedDocumentType
+import com.example.core.document.DocumentFormatDetector
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
+import com.example.core.security.FilePasswordEngine
 import com.example.ui.OpenFileAppShell
 import com.example.ui.OpenFileViewModel
 import com.example.ui.theme.OpenFileTheme
@@ -26,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
 
 class MainActivity : ComponentActivity() {
 
@@ -47,6 +54,7 @@ class MainActivity : ComponentActivity() {
         }
         window.decorView.setBackgroundColor(bgColor)
         super.onCreate(savedInstanceState)
+        FilePasswordEngine.ensurePdfBoxInitialized(applicationContext)
         configureFastImageLoader()
         enableEdgeToEdge()
         setContent {
@@ -70,8 +78,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        val clipFirstUri: Uri? = runCatching {
+            intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+        }.getOrNull()
+
         val uris: List<Uri> = when (intent.action) {
-            Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            Intent.ACTION_VIEW, Intent.ACTION_EDIT -> listOfNotNull(intent.data ?: clipFirstUri)
             Intent.ACTION_SEND -> {
                 val singleUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
@@ -79,15 +91,16 @@ class MainActivity : ComponentActivity() {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri
                 }
-                listOfNotNull(singleUri ?: intent.data)
+                listOfNotNull(singleUri ?: intent.data ?: clipFirstUri)
             }
             Intent.ACTION_SEND_MULTIPLE -> {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val extraList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                } ?: emptyList()
+                }
+                extraList?.takeIf { it.isNotEmpty() } ?: listOfNotNull(clipFirstUri)
             }
             else -> emptyList()
         }
@@ -102,17 +115,23 @@ class MainActivity : ComponentActivity() {
                     val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                     val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
                     if (cursor.moveToFirst()) {
-                        if (nameIdx != -1) name = cursor.getString(nameIdx) ?: name
-                        if (sizeIdx != -1) size = cursor.getLong(sizeIdx)
+                        if (nameIdx != -1) {
+                            val queried = cursor.getString(nameIdx)
+                            if (!queried.isNullOrBlank()) name = queried
+                        }
+                        if (sizeIdx != -1 && !cursor.isNull(sizeIdx)) {
+                            size = cursor.getLong(sizeIdx)
+                        }
                     }
                 }
             } catch (_: Exception) {}
 
             if (name == "Document" && targetUri.lastPathSegment != null) {
-                name = targetUri.lastPathSegment?.substringAfterLast('/') ?: "Document"
+                name = targetUri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast(':')?.ifBlank { "Document" } ?: "Document"
             }
 
-            // Cache incoming content stream to a local temp file so random-access readers (PDF, ZIP, Video, Office) work reliably
+            // Cache incoming content stream to a local temp file so random-access readers
+            // (PdfRenderer, PDFBox, ZIP, Video, Office, Print-to-PDF) work reliably
             var localBackingPath: String? = null
             if (targetUri.scheme.equals("file", ignoreCase = true)) {
                 val rawPath = targetUri.path
@@ -130,6 +149,7 @@ class MainActivity : ComponentActivity() {
                     return@launch
                 }
                 localBackingPath = rawPath
+                if (size == 0L) size = File(rawPath).length()
             } else if (targetUri.scheme.equals("content", ignoreCase = true)) {
                 runCatching {
                     val safeDir = File(cacheDir, "opened_externally").apply { mkdirs() }
@@ -144,7 +164,19 @@ class MainActivity : ComponentActivity() {
                     var copiedBytes = 0L
                     var exceededCap = false
                     try {
-                        contentResolver.openInputStream(targetUri)?.use { input ->
+                        val stream: InputStream? = runCatching {
+                            contentResolver.openInputStream(targetUri)
+                        }.getOrNull()
+                            ?: runCatching {
+                                contentResolver.openFileDescriptor(targetUri, "r")?.let { pfd ->
+                                    ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                                }
+                            }.getOrNull()
+                            ?: runCatching {
+                                contentResolver.openAssetFileDescriptor(targetUri, "r")?.createInputStream()
+                            }.getOrNull()
+
+                        stream?.use { input ->
                             tempFile.outputStream().use { output ->
                                 val buffer = ByteArray(16 * 1024)
                                 while (true) {
@@ -174,9 +206,31 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            val resolvedPath = localBackingPath
-            val meta: Map<String, String> = if (!resolvedPath.isNullOrBlank()) {
-                mapOf("localBackingPath" to resolvedPath)
+            val resolverMime = runCatching { contentResolver.getType(targetUri) }.getOrNull()
+            val cachedFile = localBackingPath?.let { File(it) }?.takeIf { it.exists() && it.isFile }
+            val (resolvedMime, resolvedDisplayName, inferredExt) = resolveIncomingMimeAndFilename(
+                rawName = name,
+                intentType = intent.type,
+                resolverType = resolverMime,
+                backingFile = cachedFile
+            )
+
+            // If the cached temp file lacks the inferred extension (e.g., Android Print-to-PDF named "Document"),
+            // rename the temp file to include the proper extension so downstream readers identify it cleanly.
+            var finalBackingPath = localBackingPath
+            if (cachedFile != null &&
+                targetUri.scheme.equals("content", ignoreCase = true) &&
+                inferredExt.isNotBlank() &&
+                !cachedFile.name.endsWith(".$inferredExt", ignoreCase = true)
+            ) {
+                val renamed = File(cachedFile.parentFile, "${cachedFile.name}.$inferredExt")
+                if (cachedFile.renameTo(renamed)) {
+                    finalBackingPath = renamed.absolutePath
+                }
+            }
+
+            val meta: Map<String, String> = if (!finalBackingPath.isNullOrBlank()) {
+                mapOf("localBackingPath" to finalBackingPath)
             } else {
                 emptyMap()
             }
@@ -184,16 +238,16 @@ class MainActivity : ComponentActivity() {
             val ref = FileReference(
                 providerType = ProviderType.SAF,
                 uriOrPath = targetUri.toString(),
-                displayName = name,
+                displayName = resolvedDisplayName,
                 parentUriOrPath = null,
                 isDirectory = false,
                 sizeBytes = size,
-                mimeType = intent.type ?: contentResolver.getType(targetUri) ?: "application/octet-stream",
+                mimeType = resolvedMime,
                 metadata = meta
             )
 
             withContext(Dispatchers.Main) {
-                viewModel.onFileItemClicked(ref)
+                viewModel.openIncomingExternalFile(ref)
             }
         }
     }
@@ -237,6 +291,157 @@ class MainActivity : ComponentActivity() {
 
         @Volatile
         private var imageLoaderConfigured = false
+
+        private fun isGenericMime(mime: String?): Boolean {
+            if (mime.isNullOrBlank()) return true
+            val normalized = mime.trim().lowercase()
+            return normalized == "*/*" || normalized == "application/octet-stream" || normalized == "binary/octet-stream"
+        }
+
+        /**
+         * Resolves the true MIME type, display name (appending an inferred extension when missing,
+         * such as Android Print-to-PDF URIs named "Document"), and inferred extension from intent
+         * metadata + file magic bytes.
+         */
+        internal fun resolveIncomingMimeAndFilename(
+            rawName: String,
+            intentType: String?,
+            resolverType: String?,
+            backingFile: File?
+        ): Triple<String, String, String> {
+            var mime = when {
+                !isGenericMime(resolverType) -> resolverType!!.trim()
+                !isGenericMime(intentType) -> intentType!!.trim()
+                else -> "application/octet-stream"
+            }
+            var inferredExt = ""
+
+            // Inspect file magic bytes whenever a local file is available (critical for Print-to-PDF,
+            // Downloads, and cloud providers that omit extensions or pass generic MIME types).
+            if (backingFile != null && backingFile.exists() && backingFile.isFile && backingFile.length() >= 4) {
+                val header = ByteArray(16)
+                val read = runCatching {
+                    FileInputStream(backingFile).use { it.read(header) }
+                }.getOrDefault(0)
+
+                if (read >= 4) {
+                    when {
+                        // %PDF-
+                        header[0] == 0x25.toByte() && header[1] == 0x50.toByte() &&
+                            header[2] == 0x44.toByte() && header[3] == 0x46.toByte() -> {
+                            mime = "application/pdf"
+                            inferredExt = "pdf"
+                        }
+                        // OFLK (OpenFile password-protected container)
+                        header[0] == 0x4F.toByte() && header[1] == 0x46.toByte() &&
+                            header[2] == 0x4C.toByte() && header[3] == 0x4B.toByte() -> {
+                            mime = FilePasswordEngine.LOCKED_MIME_TYPE
+                            inferredExt = FilePasswordEngine.LOCKED_EXTENSION
+                        }
+                        // PNG
+                        header[0] == 0x89.toByte() && header[1] == 0x50.toByte() &&
+                            header[2] == 0x4E.toByte() && header[3] == 0x47.toByte() -> {
+                            mime = "image/png"
+                            inferredExt = "png"
+                        }
+                        // JPEG
+                        header[0] == 0xFF.toByte() && header[1] == 0xD8.toByte() && header[2] == 0xFF.toByte() -> {
+                            mime = "image/jpeg"
+                            inferredExt = "jpg"
+                        }
+                        // GIF
+                        header[0] == 0x47.toByte() && header[1] == 0x49.toByte() &&
+                            header[2] == 0x46.toByte() && header[3] == 0x38.toByte() -> {
+                            mime = "image/gif"
+                            inferredExt = "gif"
+                        }
+                        // WEBP (RIFF....WEBP)
+                        read >= 12 &&
+                            header[0] == 0x52.toByte() && header[1] == 0x49.toByte() &&
+                            header[2] == 0x46.toByte() && header[3] == 0x46.toByte() &&
+                            header[8] == 0x57.toByte() && header[9] == 0x45.toByte() &&
+                            header[10] == 0x42.toByte() && header[11] == 0x50.toByte() -> {
+                            mime = "image/webp"
+                            inferredExt = "webp"
+                        }
+                        // ZIP-based Office / ODF / ZIP archive
+                        header[0] == 0x50.toByte() && header[1] == 0x4B.toByte() &&
+                            (header[2] == 0x03.toByte() || header[2] == 0x05.toByte() || header[2] == 0x07.toByte()) -> {
+                            when (runCatching { DocumentFormatDetector.detect(backingFile) }.getOrNull()) {
+                                DetectedDocumentType.Docx -> {
+                                    mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                                    inferredExt = "docx"
+                                }
+                                DetectedDocumentType.Xlsx -> {
+                                    mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                                    inferredExt = "xlsx"
+                                }
+                                DetectedDocumentType.Pptx -> {
+                                    mime = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+                                    inferredExt = "pptx"
+                                }
+                                DetectedDocumentType.Odt -> {
+                                    mime = "application/vnd.oasis.opendocument.text"
+                                    inferredExt = "odt"
+                                }
+                                DetectedDocumentType.Ods -> {
+                                    mime = "application/vnd.oasis.opendocument.spreadsheet"
+                                    inferredExt = "ods"
+                                }
+                                DetectedDocumentType.Odp -> {
+                                    mime = "application/vnd.oasis.opendocument.presentation"
+                                    inferredExt = "odp"
+                                }
+                                DetectedDocumentType.Cbz -> {
+                                    mime = "application/x-cbz"
+                                    inferredExt = "cbz"
+                                }
+                                else -> {
+                                    if (isGenericMime(mime)) {
+                                        mime = "application/zip"
+                                    }
+                                    if (inferredExt.isBlank()) inferredExt = "zip"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (inferredExt.isBlank() && !isGenericMime(mime)) {
+                inferredExt = when (mime.lowercase()) {
+                    "application/pdf", "application/x-pdf", "application/acrobat", "application/vnd.pdf" -> "pdf"
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+                    "application/msword" -> "doc"
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+                    "application/vnd.ms-excel" -> "xls"
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation" -> "pptx"
+                    "application/vnd.ms-powerpoint" -> "ppt"
+                    "application/vnd.oasis.opendocument.text" -> "odt"
+                    "application/vnd.oasis.opendocument.spreadsheet" -> "ods"
+                    "application/vnd.oasis.opendocument.presentation" -> "odp"
+                    "text/plain" -> "txt"
+                    "text/markdown", "text/x-markdown" -> "md"
+                    "text/csv", "application/csv" -> "csv"
+                    "application/json" -> "json"
+                    "application/xml", "text/xml" -> "xml"
+                    FilePasswordEngine.LOCKED_MIME_TYPE -> FilePasswordEngine.LOCKED_EXTENSION
+                    else -> runCatching {
+                        MimeTypeMap.getSingleton().getExtensionFromMimeType(mime.lowercase())
+                    }.getOrNull().orEmpty()
+                }
+            }
+
+            val cleanName = rawName.trim().ifBlank { "Document" }
+            val existingExt = cleanName.substringAfterLast('.', "").takeIf { cleanName.contains('.') }.orEmpty()
+            val displayName = if (existingExt.isBlank() && inferredExt.isNotBlank()) {
+                "$cleanName.$inferredExt"
+            } else {
+                cleanName
+            }
+
+            return Triple(mime, displayName, inferredExt.ifBlank { existingExt.lowercase() })
+        }
 
         internal fun isPathInsideAppPrivateDir(path: String, privateDirs: List<File>): Boolean {
             if (path.contains('\u0000')) return true

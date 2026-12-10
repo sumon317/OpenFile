@@ -1002,6 +1002,8 @@ fun FileBrowserScreen(
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
     onCompressSelected: (String, ArchiveCreationFormat) -> Unit,
+    onCompressSelectedWithPassword: ((String, ArchiveCreationFormat, String?) -> Unit)? = null,
+    onPasswordProtect: ((FileReference) -> Unit)? = null,
     onExtractArchive: (FileReference, Set<String>?) -> Unit,
     onCloseArchiveInspector: () -> Unit,
     onDownloadRemoteItem: (FileReference) -> Unit,
@@ -2222,6 +2224,7 @@ fun FileBrowserScreen(
                                         onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(item) }) else null,
                                         onOpenParentFolder = if ((browserState.currentDirectory == null || isRecursiveSearchActive) && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
                                         onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
+                                        onPasswordProtect = if (onPasswordProtect != null && !isRemote && item.providerType == ProviderType.LOCAL) ({ onPasswordProtect(item) }) else null,
                                         showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
                                         highlightQuery = browserState.searchQuery,
                                         context = context
@@ -2568,6 +2571,7 @@ fun FileBrowserScreen(
     if (showCompressDialog) {
         var archiveBaseName by remember { mutableStateOf("Archive_${System.currentTimeMillis() / 1000}") }
         var selectedFormat by remember { mutableStateOf(ArchiveCreationFormat.ZIP) }
+        var archivePassword by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
             title = { Text("Create Archive") },
@@ -2577,7 +2581,8 @@ fun FileBrowserScreen(
                         value = archiveBaseName,
                         onValueChange = { archiveBaseName = it },
                         label = { Text("Archive name") },
-                        singleLine = true
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
                     )
                     Text("Format (7Z is extract-only on mobile):", style = MaterialTheme.typography.labelMedium)
                     ArchiveCreationFormat.entries.forEach { fmt ->
@@ -2595,12 +2600,29 @@ fun FileBrowserScreen(
                             )
                         }
                     }
+                    if (selectedFormat == ArchiveCreationFormat.ZIP) {
+                        OutlinedTextField(
+                            value = archivePassword,
+                            onValueChange = { archivePassword = it },
+                            label = { Text("Password (optional, AES-256)") },
+                            singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("compress_archive_password_input")
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onCompressSelected(archiveBaseName, selectedFormat)
+                        val pwd = archivePassword.takeIf { it.isNotEmpty() && selectedFormat == ArchiveCreationFormat.ZIP }
+                        if (onCompressSelectedWithPassword != null) {
+                            onCompressSelectedWithPassword(archiveBaseName, selectedFormat, pwd)
+                        } else {
+                            onCompressSelected(archiveBaseName, selectedFormat)
+                        }
                         showCompressDialog = false
                     }
                 ) {

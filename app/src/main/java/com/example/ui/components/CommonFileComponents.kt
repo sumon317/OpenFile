@@ -52,6 +52,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -85,8 +86,22 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DocumentScanner
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Save
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.dictionary.DictionaryEngine
+import com.example.core.document.DocumentOcrAndTextEngine
+import com.example.core.document.PageTextContent
+import com.example.core.security.FilePasswordEngine
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -346,6 +361,7 @@ fun FileIconBadge(
     val (icon, tintColor) = remember(file.isDirectory, ext, defaultSecondaryColor) {
         when {
             file.isDirectory -> Icons.Filled.Folder to FolderAmber
+            ext == FilePasswordEngine.LOCKED_EXTENSION -> Icons.Filled.Lock to DocumentIndigo
             ext in FileCategory.ARCHIVES.extensions -> Icons.Filled.FolderZip to ArchiveBrown
             ext in FileCategory.IMAGES.extensions -> Icons.Filled.Image to MediaTeal
             ext in FileCategory.VIDEOS.extensions -> Icons.Filled.VideoFile to VideoCoral
@@ -497,6 +513,7 @@ fun FileItemRow(
     onViewArchive: (() -> Unit)? = null,
     onOpenParentFolder: (() -> Unit)? = null,
     onCompress: (() -> Unit)? = null,
+    onPasswordProtect: (() -> Unit)? = null,
     onDrillDownAnalyze: (() -> Unit)? = null,
     showParentPath: Boolean = false,
     highlightQuery: String = "",
@@ -749,6 +766,19 @@ fun FileItemRow(
                                 onClick = {
                                     menuExpanded = false
                                     onCompress()
+                                }
+                            )
+                        }
+                        if (onPasswordProtect != null) {
+                            val isLocked = file.extension.equals(FilePasswordEngine.LOCKED_EXTENSION, ignoreCase = true)
+                            DropdownMenuItem(
+                                text = {
+                                    Text(if (isLocked) "Unlock / Manage Password" else "Password Protection...")
+                                },
+                                leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPasswordProtect()
                                 }
                             )
                         }
@@ -1189,15 +1219,47 @@ fun FilePreviewScreen(
     isFavorite: Boolean = false,
     onToggleFavorite: ((FileReference) -> Unit)? = null,
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
-    onNavigateToSettings: (() -> Unit)? = null
+    onNavigateToSettings: (() -> Unit)? = null,
+    pdfPageWiseZoom: Boolean = true,
+    onTogglePdfPageWiseZoom: ((Boolean) -> Unit)? = null,
+    dictionaryEngine: DictionaryEngine? = null,
+    onPasswordProtect: ((FileReference) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val file = state.currentFile
     val ext = file.extension.lowercase()
-    val isImage = ext in FileCategory.IMAGES.extensions || state.archiveContext != null
-    val isAudio = ext in FileCategory.AUDIO.extensions || file.mimeType.startsWith("audio/")
-    val isVideo = ext in FileCategory.VIDEOS.extensions || file.mimeType.startsWith("video/")
+    val mime = file.mimeType.lowercase()
+
+    val isPdf = ext == "pdf" || mime in setOf(
+        "application/pdf",
+        "application/x-pdf",
+        "application/acrobat",
+        "application/vnd.pdf"
+    )
+    val isImage = ext in FileCategory.IMAGES.extensions ||
+        mime.startsWith("image/") ||
+        state.archiveContext != null
+    val isAudio = ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/")
+    val isVideo = ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/")
+    val isDocx = ext in setOf("docx", "doc", "odt", "odf") ||
+        mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
+        mime == "application/msword" ||
+        mime == "application/vnd.oasis.opendocument.text"
+    val isPptx = ext in setOf("pptx", "ppt", "odp") ||
+        mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation" ||
+        mime == "application/vnd.ms-powerpoint" ||
+        mime == "application/vnd.oasis.opendocument.presentation"
+    val isSpreadsheet = ext in setOf("xlsx", "xls", "ods", "csv", "tsv") ||
+        mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" ||
+        mime == "application/vnd.ms-excel" ||
+        mime == "application/vnd.oasis.opendocument.spreadsheet" ||
+        mime == "text/csv" || mime == "application/csv"
+    val isCbz = ext in setOf("cbz", "cbr")
+    val isMarkdown = ext in setOf("md", "markdown") || mime == "text/markdown"
     val isMedia = isAudio || isVideo
-    val isImageOrDarkMedia = isImage || isVideo || isAudio || ext in setOf("cbz", "cbr")
+    val isImageOrDarkMedia = isImage || isVideo || isAudio || isCbz
+    val isPlainTextLike = !isPdf && !isImage && !isAudio && !isVideo && !isDocx && !isPptx && !isSpreadsheet && !isCbz && !isMarkdown
 
     val currentMediaIndex = state.siblingMedia.indexOfFirst { it.matchesMedia(file) }.let {
         if (it >= 0) it else state.initialMediaIndex.coerceIn(0, (state.siblingMedia.size - 1).coerceAtLeast(0))
@@ -1216,9 +1278,43 @@ fun FilePreviewScreen(
         )
     }
 
-    // Immersive mode state for PDF viewer (hides top + bottom bars on tap)
+    // Overflow 3-dots menu & viewer tool states
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var isPdfImmersive by remember(file) { mutableStateOf(false) }
-    val isPdf = ext == "pdf"
+    var localPageWiseZoom by remember(pdfPageWiseZoom) { mutableStateOf(pdfPageWiseZoom) }
+    var showSearchBar by remember(file) { mutableStateOf(false) }
+    var pdfOcrTriggerNonce by remember(file) { mutableIntStateOf(0) }
+    var pdfSelectTextTriggerNonce by remember(file) { mutableIntStateOf(0) }
+    var showDictionaryDialog by remember { mutableStateOf(false) }
+
+    // Image OCR state
+    var showImageOcrSheet by remember(file) { mutableStateOf(false) }
+    var imageOcrResult by remember(file) { mutableStateOf<PageTextContent?>(null) }
+    var isRunningImageOcr by remember(file) { mutableStateOf(false) }
+
+    fun triggerImageOcr() {
+        showImageOcrSheet = true
+        isRunningImageOcr = true
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val localImg = resolveOrCacheLocalFile(file, context) ?: return@withContext null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(localImg.absolutePath, bounds)
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                var sample = 1
+                while (maxDim / (sample * 2) >= 1600) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = BitmapFactory.decodeFile(localImg.absolutePath, opts) ?: return@withContext null
+                try {
+                    DocumentOcrAndTextEngine.runOcrOnBitmap(bmp, 0).getOrNull()
+                } finally {
+                    runCatching { bmp.recycle() }
+                }
+            }
+            imageOcrResult = result
+            isRunningImageOcr = false
+        }
+    }
 
     // Intercept back gesture immediately to dismiss the preview
     BackHandler {
@@ -1268,18 +1364,141 @@ fun FilePreviewScreen(
                             }
                         },
                         actions = {
-                            TextButton(onClick = { onOpenExternal(file) }) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    "Open With",
-                                    color = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.primary
-                                )
+                            Box {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    modifier = Modifier.testTag("preview_more_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.MoreVert,
+                                        contentDescription = "More viewer options",
+                                        tint = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open With...") },
+                                        leadingIcon = {
+                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            onOpenExternal(file)
+                                        },
+                                        modifier = Modifier.testTag("preview_menu_open_with")
+                                    )
+
+                                    if (isPdf) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column {
+                                                    Text(
+                                                        text = "PGZ (Page Zoom): ${if (localPageWiseZoom) "On" else "Off"}",
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                    Text(
+                                                        text = if (localPageWiseZoom) "Zoom individual pages" else "Zoom entire PDF",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = if (localPageWiseZoom) Icons.Filled.Check else Icons.Filled.ZoomIn,
+                                                    contentDescription = null,
+                                                    tint = if (localPageWiseZoom) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            },
+                                            onClick = {
+                                                val next = !localPageWiseZoom
+                                                localPageWiseZoom = next
+                                                onTogglePdfPageWiseZoom?.invoke(next)
+                                                showOverflowMenu = false
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_pgz")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Search Text") },
+                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showSearchBar = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_search")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Select Page Text") },
+                                            leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                pdfSelectTextTriggerNonce++
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_select_text")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("OCR Scan Page") },
+                                            leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                pdfOcrTriggerNonce++
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_ocr")
+                                        )
+                                    }
+
+                                    if (isImage) {
+                                        DropdownMenuItem(
+                                            text = { Text("Extract Text (OCR)") },
+                                            leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                triggerImageOcr()
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_image_ocr")
+                                        )
+                                    }
+
+                                    if (isMarkdown || isPlainTextLike) {
+                                        DropdownMenuItem(
+                                            text = { Text("Search Text") },
+                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showSearchBar = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_search")
+                                        )
+                                    }
+
+                                    if (onPasswordProtect != null && resolveLocalBackingFile(file) != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Password Protection...") },
+                                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onPasswordProtect(file)
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_password")
+                                        )
+                                    }
+
+                                    if (dictionaryEngine != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Offline Dictionary") },
+                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showDictionaryDialog = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_dictionary")
+                                        )
+                                    }
+                                }
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
@@ -1300,7 +1519,7 @@ fun FilePreviewScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(if (isImage || isVideo || isAudio || ext in setOf("cbz", "cbr", "pdf", "docx", "doc", "odt", "odf")) 0.dp else 12.dp)
+                    .padding(if (isImage || isVideo || isAudio || isCbz || isPdf || isDocx) 0.dp else 12.dp)
             ) {
                 when {
                     isImage -> {
@@ -1313,28 +1532,40 @@ fun FilePreviewScreen(
                             }
                         )
                     }
-                    ext == "pdf" -> {
+                    isPdf -> {
                         PdfDocumentViewer(
                             file = file,
                             isBarsVisible = !isPdfImmersive,
                             onToggleImmersive = { isPdfImmersive = !isPdfImmersive },
-                            onOpenExternal = { onOpenExternal(file) }
+                            onOpenExternal = { onOpenExternal(file) },
+                            isPageWiseZoom = localPageWiseZoom,
+                            dictionaryEngine = dictionaryEngine,
+                            showSearchBar = showSearchBar,
+                            onShowSearchBarChange = { showSearchBar = it },
+                            ocrTriggerNonce = pdfOcrTriggerNonce,
+                            selectTextTriggerNonce = pdfSelectTextTriggerNonce
                         )
                     }
-                    ext in setOf("docx", "doc", "odt", "odf") -> {
-                        DocxDocumentPreview(file)
+                    isDocx -> {
+                        DocxDocumentPreview(file = file, dictionaryEngine = dictionaryEngine)
                     }
-                    ext in setOf("pptx", "ppt", "odp") -> {
-                        PptxDocumentPreview(file)
+                    isPptx -> {
+                        PptxDocumentPreview(file = file, dictionaryEngine = dictionaryEngine)
                     }
-                    ext in setOf("xlsx", "xls", "ods", "csv", "tsv") -> {
+                    isSpreadsheet -> {
                         SpreadsheetPreview(file)
                     }
-                    ext in setOf("cbz", "cbr") -> {
+                    isCbz -> {
                         CbzComicPreview(file)
                     }
-                    ext in setOf("md", "markdown") -> {
-                        MarkdownDocumentPreview(file = file, onSaveText = onSaveTextContent)
+                    isMarkdown -> {
+                        MarkdownDocumentPreview(
+                            file = file,
+                            onSaveText = onSaveTextContent,
+                            dictionaryEngine = dictionaryEngine,
+                            showSearchBar = showSearchBar,
+                            onShowSearchBarChange = { showSearchBar = it }
+                        )
                     }
                     isAudio -> {
                         AudioPlayerPreview(
@@ -1368,11 +1599,69 @@ fun FilePreviewScreen(
                         )
                     }
                     else -> {
-                        TextAndCodePreview(file = file, onSaveTextContent = onSaveTextContent)
+                        TextAndCodePreview(
+                            file = file,
+                            onSaveTextContent = onSaveTextContent,
+                            dictionaryEngine = dictionaryEngine,
+                            showSearchBar = showSearchBar,
+                            onShowSearchBarChange = { showSearchBar = it }
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (showImageOcrSheet) {
+        SelectablePageTextSheet(
+            title = "Extracted Image Text (OCR)",
+            pageText = imageOcrResult,
+            isProcessing = isRunningImageOcr,
+            dictionaryEngine = dictionaryEngine,
+            onRunOcr = { triggerImageOcr() },
+            onDismiss = { showImageOcrSheet = false }
+        )
+    }
+
+    if (showDictionaryDialog && dictionaryEngine != null) {
+        val dictStatus by dictionaryEngine.status.collectAsStateWithLifecycle()
+        AlertDialog(
+            onDismissRequest = { showDictionaryDialog = false },
+            title = { Text("Offline English Dictionary") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (dictStatus.isDownloaded) {
+                        Text(
+                            text = "Installed (${dictStatus.wordCount} entries • ${formatByteSize(dictStatus.sizeBytes)}). Long-press any word in a PDF or select text in any document to view definitions offline.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    } else {
+                        OfflineDictionaryDownloadCard(
+                            status = dictStatus,
+                            onDownloadClick = {
+                                coroutineScope.launch { dictionaryEngine.downloadOfflineDictionary() }
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDictionaryDialog = false }) {
+                    Text("Close")
+                }
+            },
+            dismissButton = if (dictStatus.isDownloaded) {
+                {
+                    TextButton(
+                        onClick = {
+                            coroutineScope.launch { dictionaryEngine.deleteOfflineDictionary() }
+                        }
+                    ) {
+                        Text("Remove", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            } else null
+        )
     }
 }
 
@@ -1622,31 +1911,37 @@ private fun ZoomableImagePreview(
 @Composable
 private fun TextAndCodePreview(
     file: FileReference,
-    onSaveTextContent: ((FileReference, String) -> Unit)? = null
+    onSaveTextContent: ((FileReference, String) -> Unit)? = null,
+    dictionaryEngine: DictionaryEngine? = null,
+    showSearchBar: Boolean = false,
+    onShowSearchBarChange: (Boolean) -> Unit = {}
 ) {
-    var contentLines by remember { mutableStateOf<List<String>>(emptyList()) }
-    var editableText by remember { mutableStateOf("") }
-    var isEditing by remember { mutableStateOf(false) }
-    var canEditFile by remember { mutableStateOf(false) }
-    var isLoading by remember { mutableStateOf(true) }
+    val context = LocalContext.current
+    var contentLines by remember(file) { mutableStateOf<List<String>>(emptyList()) }
+    var editableText by remember(file) { mutableStateOf("") }
+    var isEditing by remember(file) { mutableStateOf(false) }
+    var canEditFile by remember(file) { mutableStateOf(false) }
+    var isLoading by remember(file) { mutableStateOf(true) }
+    var searchQuery by remember(file) { mutableStateOf("") }
+    var lookupWordText by remember(file) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(file) {
         withContext(Dispatchers.IO) {
             runCatching {
-                val targetFile = resolveLocalBackingFile(file)
+                val targetFile = resolveLocalBackingFile(file) ?: resolveOrCacheLocalFile(file, context)
                 if (targetFile != null && targetFile.exists()) {
                     val sampleBuffer = ByteArray(4096)
                     val bytesRead = targetFile.inputStream().use { it.read(sampleBuffer) }
                     val isBinary = bytesRead > 0 && sampleBuffer.take(bytesRead).any { it == 0.toByte() }
                     if (isBinary) {
                         canEditFile = false
-                        contentLines = listOf("Binary file: Cannot preview as text. Use 'Open With' above to open with an external application.")
+                        contentLines = listOf("Binary file: Cannot preview as text. Open the 3-dots menu above and choose 'Open With...' to open with an external application.")
                     } else {
                         val raw = targetFile.inputStream().bufferedReader().use { reader ->
                             val lines = mutableListOf<String>()
                             var count = 0
                             var line = reader.readLine()
-                            while (line != null && count < 800) {
+                            while (line != null && count < 1200) {
                                 lines.add(line)
                                 count++
                                 line = reader.readLine()
@@ -1654,7 +1949,7 @@ private fun TextAndCodePreview(
                             lines
                         }
                         editableText = raw.joinToString("\n")
-                        canEditFile = true
+                        canEditFile = resolveLocalBackingFile(file) != null
                         contentLines = raw.ifEmpty { listOf("(Empty file)") }
                     }
                 } else {
@@ -1669,12 +1964,55 @@ private fun TextAndCodePreview(
         }
     }
 
+    val filteredIndexedLines = remember(contentLines, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            contentLines.mapIndexed { idx, line -> idx to line }
+        } else {
+            contentLines.mapIndexedNotNull { idx, line ->
+                if (line.contains(q, ignoreCase = true)) idx to line else null
+            }
+        }
+    }
+
     if (isLoading) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator()
         }
     } else {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (showSearchBar && !isEditing) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search text...") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (searchQuery.isNotBlank()) {
+                        Text(
+                            text = "${filteredIndexedLines.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(onClick = {
+                        searchQuery = ""
+                        onShowSearchBarChange(false)
+                    }) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close search")
+                    }
+                }
+            }
+
             if (canEditFile && onSaveTextContent != null) {
                 Row(
                     modifier = Modifier
@@ -1684,9 +2022,10 @@ private fun TextAndCodePreview(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (isEditing) "Editing ${file.displayName} (${file.providerType.label})" else "Read-only view • Tap Edit to modify",
+                        text = if (isEditing) "Editing ${file.displayName} (${file.providerType.label})" else "Read-only • Select text to copy or define",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (isEditing) {
@@ -1703,7 +2042,7 @@ private fun TextAndCodePreview(
                             ) {
                                 Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save to ${file.providerType.label}")
+                                Text("Save")
                             }
                         } else {
                             FilledTonalButton(
@@ -1729,36 +2068,69 @@ private fun TextAndCodePreview(
                         .testTag("text_editor_field")
                 )
             } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            MaterialTheme.colorScheme.surfaceContainerLowest,
-                            RoundedCornerShape(10.dp)
-                        )
-                        .padding(10.dp)
+                val highlightStyle = SpanStyle(
+                    background = MaterialTheme.colorScheme.tertiaryContainer,
+                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                    fontWeight = FontWeight.Bold
+                )
+                WordLookupTextToolbarProvider(
+                    onLookupSelectedText = { text -> lookupWordText = text },
+                    onSearchInDocument = { q ->
+                        searchQuery = q
+                        onShowSearchBarChange(true)
+                    },
+                    modifier = Modifier.weight(1f)
                 ) {
-                    items(
-                        count = contentLines.size,
-                        key = { it },
-                        contentType = { "code_line" }
-                    ) { index ->
-                        Row(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "%4d  ".format(index + 1),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                            Text(
-                                text = contentLines[index],
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = JetBrainsMonoFamily
-                            )
+                    SelectionContainer {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(
+                                    MaterialTheme.colorScheme.surfaceContainerLowest,
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .padding(10.dp)
+                        ) {
+                            items(
+                                count = filteredIndexedLines.size,
+                                key = { filteredIndexedLines[it].first },
+                                contentType = { "code_line" }
+                            ) { itemIdx ->
+                                val (lineIndex, lineText) = filteredIndexedLines[itemIdx]
+                                val displayLine = remember(lineText, searchQuery, highlightStyle) {
+                                    buildSearchHighlightedText(lineText, searchQuery, highlightStyle)
+                                }
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "%4d  ".format(lineIndex + 1),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                    Text(
+                                        text = displayLine,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontFamily = JetBrainsMonoFamily
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (lookupWordText != null && dictionaryEngine != null) {
+        WordActionPopupSheet(
+            selectedText = lookupWordText!!,
+            dictionaryEngine = dictionaryEngine,
+            onDismiss = { lookupWordText = null },
+            onSearchInDocument = { q ->
+                lookupWordText = null
+                searchQuery = q
+                onShowSearchBarChange(true)
+            }
+        )
     }
 }
 

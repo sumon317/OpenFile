@@ -7,6 +7,11 @@ import com.example.core.model.ProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import net.lingala.zip4j.ZipFile
+import net.lingala.zip4j.exception.ZipException
+import net.lingala.zip4j.model.ZipParameters
+import net.lingala.zip4j.model.enums.AesKeyStrength
+import net.lingala.zip4j.model.enums.EncryptionMethod
 import org.apache.commons.compress.archivers.ArchiveEntry
 import org.apache.commons.compress.archivers.ArchiveInputStream
 import org.apache.commons.compress.archivers.sevenz.SevenZFile
@@ -104,14 +109,35 @@ object ArchiveEngine {
     }
 
     /**
-     * Lists all entries inside a `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.gz`, `.xz`, or `.7z` file.
+     * Checks whether a `.zip` archive contains any password-encrypted entries.
      */
-    suspend fun listArchiveEntries(archiveFile: File): Result<List<ArchiveEntryItem>> = withContext(Dispatchers.IO) {
+    fun isZipPasswordProtected(archiveFile: File): Boolean {
+        if (!archiveFile.exists() || !archiveFile.isFile) return false
+        val lower = archiveFile.name.lowercase()
+        if (!lower.endsWith(".zip") && !lower.endsWith(".jar") && !lower.endsWith(".apk")) return false
+        return runCatching {
+            ZipFile(archiveFile).use { zf -> zf.isEncrypted }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Lists all entries inside a `.zip`, `.tar`, `.tar.gz`, `.tgz`, `.tar.xz`, `.txz`, `.gz`, `.xz`, or `.7z` file.
+     * Supports password-protected ZIP archives when [password] is supplied (header listing works even for encrypted entries).
+     */
+    suspend fun listArchiveEntries(
+        archiveFile: File,
+        password: String? = null
+    ): Result<List<ArchiveEntryItem>> = withContext(Dispatchers.IO) {
         runCatching {
             require(archiveFile.exists() && archiveFile.canRead()) {
                 "Archive file is not readable: ${archiveFile.name}"
             }
             val lowerName = archiveFile.name.lowercase()
+            if ((lowerName.endsWith(".zip") || lowerName.endsWith(".jar") || lowerName.endsWith(".apk")) &&
+                (!password.isNullOrEmpty() || isZipPasswordProtected(archiveFile))
+            ) {
+                return@runCatching listZip4jEntries(archiveFile, password)
+            }
             if (lowerName.endsWith(".7z")) {
                 return@runCatching listSevenZEntries(archiveFile)
             }
@@ -169,6 +195,25 @@ object ArchiveEngine {
         }
     }
 
+    private fun listZip4jEntries(archiveFile: File, password: String?): List<ArchiveEntryItem> {
+        val zf = if (!password.isNullOrEmpty()) ZipFile(archiveFile, password.toCharArray()) else ZipFile(archiveFile)
+        return zf.use { zip ->
+            zip.fileHeaders.map { header ->
+                val rawName = header.fileName ?: "entry"
+                val cleanName = rawName.trimEnd('/').substringAfterLast('/')
+                ArchiveEntryItem(
+                    entryPath = rawName,
+                    displayName = cleanName.ifEmpty { rawName },
+                    isDirectory = header.isDirectory,
+                    uncompressedSize = header.uncompressedSize.coerceAtLeast(0L),
+                    compressedSize = header.compressedSize.coerceAtLeast(0L),
+                    lastModifiedEpochMs = header.lastModifiedTimeEpoch.takeIf { it > 0L } ?: archiveFile.lastModified(),
+                    isSuspiciousPath = isSuspiciousEntryName(rawName)
+                )
+            }
+        }
+    }
+
     private fun listSevenZEntries(archiveFile: File): List<ArchiveEntryItem> {
         val entries = mutableListOf<ArchiveEntryItem>()
         SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
@@ -202,6 +247,7 @@ object ArchiveEngine {
         destinationDir: File,
         selectedEntryPaths: Set<String>? = null,
         maxAllowedBytes: Long = DEFAULT_MAX_EXTRACT_BYTES,
+        password: String? = null,
         onProgress: (extractedFiles: Int, totalExtractedBytes: Long, currentEntry: String) -> Unit = { _, _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
@@ -209,6 +255,18 @@ object ArchiveEngine {
                 throw IllegalStateException("Cannot create extraction directory: ${destinationDir.absolutePath}")
             }
             val lowerName = archiveFile.name.lowercase()
+            if ((lowerName.endsWith(".zip") || lowerName.endsWith(".jar") || lowerName.endsWith(".apk")) &&
+                (!password.isNullOrEmpty() || isZipPasswordProtected(archiveFile))
+            ) {
+                return@runCatching extractZip4j(
+                    archiveFile = archiveFile,
+                    destinationDir = destinationDir,
+                    selectedEntryPaths = selectedEntryPaths,
+                    maxAllowedBytes = maxAllowedBytes,
+                    password = password,
+                    onProgress = onProgress
+                )
+            }
             if (lowerName.endsWith(".7z")) {
                 return@runCatching extractSevenZ(
                     archiveFile = archiveFile,
@@ -311,7 +369,8 @@ object ArchiveEngine {
         archiveFile: File,
         entryPath: String,
         cacheDir: File,
-        maxAllowedBytes: Long = DEFAULT_MAX_SINGLE_ENTRY_CACHE_BYTES
+        maxAllowedBytes: Long = DEFAULT_MAX_SINGLE_ENTRY_CACHE_BYTES,
+        password: String? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             if (isSuspiciousEntryName(entryPath)) {
@@ -334,6 +393,31 @@ object ArchiveEngine {
 
             val lowerName = archiveFile.name.lowercase()
             try {
+                if ((lowerName.endsWith(".zip") || lowerName.endsWith(".jar") || lowerName.endsWith(".apk")) &&
+                    (!password.isNullOrEmpty() || isZipPasswordProtected(archiveFile))
+                ) {
+                    val zf = if (!password.isNullOrEmpty()) ZipFile(archiveFile, password.toCharArray()) else ZipFile(archiveFile)
+                    zf.use { zip ->
+                        val header = zip.getFileHeader(entryPath)
+                            ?: throw NoSuchElementException("Entry '$entryPath' not found in ZIP archive")
+                        if (header.isEncrypted && password.isNullOrEmpty()) {
+                            throw SecurityException("Password required to open encrypted ZIP entry")
+                        }
+                        try {
+                            zip.getInputStream(header).use { input ->
+                                targetFile.outputStream().use { out ->
+                                    copyLimited(input, out, maxAllowedBytes)
+                                }
+                            }
+                        } catch (ze: ZipException) {
+                            if (ze.type == ZipException.Type.WRONG_PASSWORD) {
+                                throw SecurityException("Incorrect archive password")
+                            }
+                            throw ze
+                        }
+                    }
+                    return@runCatching targetFile
+                }
                 if (lowerName.endsWith(".7z")) {
                     SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
                         var entry = sevenZ.nextEntry
@@ -569,13 +653,73 @@ object ArchiveEngine {
         return extractedCount
     }
 
+    private suspend fun extractZip4j(
+        archiveFile: File,
+        destinationDir: File,
+        selectedEntryPaths: Set<String>?,
+        maxAllowedBytes: Long,
+        password: String?,
+        onProgress: (Int, Long, String) -> Unit
+    ): Int {
+        var extractedCount = 0
+        var totalBytesWritten = 0L
+        val buffer = ByteArray(BUFFER_SIZE)
+        val zf = if (!password.isNullOrEmpty()) ZipFile(archiveFile, password.toCharArray()) else ZipFile(archiveFile)
+        zf.use { zip ->
+            if (zip.isEncrypted && password.isNullOrEmpty()) {
+                throw SecurityException("Password required to extract encrypted ZIP archive")
+            }
+            for (header in zip.fileHeaders) {
+                coroutineContext.ensureActive()
+                val entryName = header.fileName ?: continue
+                if (selectedEntryPaths != null && entryName !in selectedEntryPaths) continue
+                val safeTarget = validateSafeTargetFile(destinationDir, entryName)
+                if (header.isDirectory) {
+                    safeTarget.mkdirs()
+                } else {
+                    safeTarget.parentFile?.mkdirs()
+                    try {
+                        zip.getInputStream(header).use { input ->
+                            BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
+                                var read = input.read(buffer)
+                                while (read > 0) {
+                                    coroutineContext.ensureActive()
+                                    totalBytesWritten += read
+                                    if (totalBytesWritten > maxAllowedBytes) {
+                                        throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size.")
+                                    }
+                                    out.write(buffer, 0, read)
+                                    read = input.read(buffer)
+                                }
+                            }
+                        }
+                    } catch (ze: ZipException) {
+                        runCatching { safeTarget.delete() }
+                        if (ze.type == ZipException.Type.WRONG_PASSWORD) {
+                            throw SecurityException("Incorrect archive password")
+                        }
+                        throw ze
+                    } catch (t: Throwable) {
+                        runCatching { safeTarget.delete() }
+                        throw t
+                    }
+                    extractedCount++
+                    onProgress(extractedCount, totalBytesWritten, entryName)
+                }
+            }
+        }
+        return extractedCount
+    }
+
     /**
      * Creates a new archive (`.zip`, `.tar`, `.tar.gz`, or `.tar.xz`) from [sourceFiles] inside [outputArchiveFile].
+     * When [format] is [ArchiveCreationFormat.ZIP] and [password] is non-blank, creates an AES-256 encrypted ZIP.
      */
     suspend fun createArchive(
         sourceFiles: List<File>,
         outputArchiveFile: File,
         format: ArchiveCreationFormat,
+        password: String? = null,
         onProgress: (processedFiles: Int, currentFileName: String) -> Unit = { _, _ -> }
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -583,12 +727,33 @@ object ArchiveEngine {
             var count = 0
             when (format) {
                 ArchiveCreationFormat.ZIP -> {
-                    FileOutputStream(outputArchiveFile).buffered().use { fos ->
-                        ZipArchiveOutputStream(fos).use { zos ->
+                    if (!password.isNullOrEmpty()) {
+                        if (outputArchiveFile.exists()) outputArchiveFile.delete()
+                        val params = ZipParameters().apply {
+                            isEncryptFiles = true
+                            encryptionMethod = EncryptionMethod.AES
+                            aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+                        }
+                        ZipFile(outputArchiveFile, password.toCharArray()).use { zf ->
                             for (src in sourceFiles) {
-                                count = addFileToZipRecursive(zos, src, parentPath = "", currentCount = count, onProgress = onProgress)
+                                coroutineContext.ensureActive()
+                                if (src.isDirectory) {
+                                    zf.addFolder(src, params)
+                                } else {
+                                    zf.addFile(src, params)
+                                }
+                                count++
+                                onProgress(count, src.name)
                             }
-                            zos.finish()
+                        }
+                    } else {
+                        FileOutputStream(outputArchiveFile).buffered().use { fos ->
+                            ZipArchiveOutputStream(fos).use { zos ->
+                                for (src in sourceFiles) {
+                                    count = addFileToZipRecursive(zos, src, parentPath = "", currentCount = count, onProgress = onProgress)
+                                }
+                                zos.finish()
+                            }
                         }
                     }
                 }

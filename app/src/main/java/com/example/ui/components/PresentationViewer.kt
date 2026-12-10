@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.example.core.dictionary.DictionaryEngine
 import com.example.core.document.PresentationDocumentModel
 import com.example.core.document.PresentationParser
 import com.example.core.document.PresentationSlideModel
@@ -120,11 +121,13 @@ import java.io.File
 @Composable
 fun PresentationViewer(
     file: FileReference,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dictionaryEngine: DictionaryEngine? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val clipMgr = LocalClipboardManager.current
+    var lookupWordText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
 
     // Parse presentation asynchronously
     val presState by produceState<Result<PresentationDocumentModel>?>(initialValue = null, key1 = file.uriOrPath) {
@@ -364,47 +367,57 @@ fun PresentationViewer(
                 }
             }
         } else if (isOutlineView) {
-            // Accessible Text Outline View
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(12.dp)
+            // Accessible Text Outline View with Selectable Word Meaning Lookup
+            WordLookupTextToolbarProvider(
+                onLookupSelectedText = { text -> lookupWordText = text },
+                onSearchInDocument = { q ->
+                    searchQuery = q
+                    isSearching = true
+                    isOutlineView = false
+                },
+                modifier = Modifier.weight(1f).fillMaxWidth()
             ) {
-                itemsIndexed(presentation.slides) { _, slide ->
-                    Card(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Slide ${slide.slideNumber}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                IconButton(onClick = {
-                                    clipMgr.setText(AnnotatedString(slide.plainTextSummary))
-                                }) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy text", modifier = Modifier.size(18.dp))
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize().padding(12.dp)
+                ) {
+                    itemsIndexed(presentation.slides) { _, slide ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Slide ${slide.slideNumber}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    IconButton(onClick = {
+                                        clipMgr.setText(AnnotatedString(slide.plainTextSummary))
+                                    }) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy text", modifier = Modifier.size(18.dp))
+                                    }
                                 }
-                            }
-                            if (!slide.title.isNullOrBlank()) {
-                                Text(
-                                    text = slide.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Spacer(modifier = Modifier.height(8.dp))
-                            }
-                            SelectionContainer {
-                                Text(
-                                    text = slide.plainTextSummary,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    lineHeight = 22.sp
-                                )
+                                if (!slide.title.isNullOrBlank()) {
+                                    Text(
+                                        text = slide.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        text = slide.plainTextSummary,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        lineHeight = 22.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -493,14 +506,30 @@ fun PresentationViewer(
                         )
                     }
                     if (isNotesExpanded) {
-                        Text(
-                            text = speakerNotes,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(vertical = 4.dp).verticalScroll(rememberScrollState())
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = speakerNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(vertical = 4.dp).verticalScroll(rememberScrollState())
+                            )
+                        }
                     }
                 }
             }
+        }
+
+        if (lookupWordText != null && dictionaryEngine != null) {
+            WordActionPopupSheet(
+                selectedText = lookupWordText!!,
+                dictionaryEngine = dictionaryEngine,
+                onDismiss = { lookupWordText = null },
+                onSearchInDocument = { q ->
+                    lookupWordText = null
+                    searchQuery = q
+                    isSearching = true
+                    isOutlineView = false
+                }
+            )
         }
 
         // 4. Scrubber Slider & Filmstrip (Thumbnails)

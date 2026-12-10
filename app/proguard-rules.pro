@@ -73,3 +73,22 @@
 -keep class io.github.anilbeesetti.nextlib.** { *; }
 -keep class androidx.media3.decoder.** { *; }
 -dontwarn io.github.anilbeesetti.nextlib.**
+
+# ---- PDFBox-Android ----
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.tom_roush.fontbox.** { *; }
+-keep class org.bouncycastle.** { *; }
+-dontwarn com.tom_roush.pdfbox.**
+-dontwarn com.tom_roush.fontbox.**
+-dontwarn org.bouncycastle.**
+-dontwarn java.awt.**
+-dontwarn javax.imageio.**
+
+# ---- ML Kit Text Recognition ----
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+
+# ---- Zip4j ----
+-keep class net.lingala.zip4j.** { *; }
+-dontwarn net.lingala.zip4j.**
+

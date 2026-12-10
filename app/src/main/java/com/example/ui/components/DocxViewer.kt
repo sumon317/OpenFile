@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.core.apps.AppManagerEngine
+import com.example.core.dictionary.DictionaryEngine
 import com.example.core.document.CellHorizontalAlignment
 import com.example.core.document.DocumentFormatDetector
 import com.example.core.document.DocxBlock
@@ -241,11 +242,13 @@ fun paginateDocxBlocks(blocks: List<DocxBlock>): List<DocxPage> {
 @Composable
 fun DocxViewer(
     file: FileReference,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dictionaryEngine: DictionaryEngine? = null
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
+    var lookupWordText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
 
     var localFileRef by remember { mutableStateOf<File?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
@@ -616,8 +619,15 @@ fun DocxViewer(
                 .background(readingTheme.backgroundColor),
             contentAlignment = Alignment.TopCenter
         ) {
-            SelectionContainer {
-                LazyColumn(
+            WordLookupTextToolbarProvider(
+                onLookupSelectedText = { text -> lookupWordText = text },
+                onSearchInDocument = { query ->
+                    searchQuery = query
+                    isSearchActive = true
+                }
+            ) {
+                SelectionContainer {
+                    LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
@@ -706,6 +716,20 @@ fun DocxViewer(
                         }
                     }
                 }
+            }
+            }
+
+            if (lookupWordText != null && dictionaryEngine != null) {
+                WordActionPopupSheet(
+                    selectedText = lookupWordText!!,
+                    dictionaryEngine = dictionaryEngine,
+                    onDismiss = { lookupWordText = null },
+                    onSearchInDocument = { query ->
+                        lookupWordText = null
+                        searchQuery = query
+                        isSearchActive = true
+                    }
+                )
             }
 
             // Floating Quick Jump Navigation Buttons

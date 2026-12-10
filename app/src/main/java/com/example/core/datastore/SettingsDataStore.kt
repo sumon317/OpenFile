@@ -50,6 +50,7 @@ data class AppSettingsState(
     val autoCheckUpdates: Boolean = true,
     val fileOpenAction: FileOpenAction = FileOpenAction.BUILT_IN_FIRST,
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
+    val pdfPageWiseZoom: Boolean = true,
     val musicPlayerSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 )
 
@@ -224,6 +225,7 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val FILE_OPEN_ACTION = stringPreferencesKey("file_open_action")
         val CATEGORY_FOLDER_VIEW_MODE = stringPreferencesKey("category_folder_view_mode")
+        val PDF_PAGE_WISE_ZOOM = booleanPreferencesKey("pdf_page_wise_zoom")
 
         // Custom Music Player & Audio Studio Preferences
         val MUSIC_ART_RADIUS = intPreferencesKey("music_art_radius")
@@ -330,6 +332,7 @@ class SettingsDataStore(private val context: Context) {
             categoryFolderViewMode = runCatching {
                 CategoryFolderViewMode.valueOf(prefs[Keys.CATEGORY_FOLDER_VIEW_MODE] ?: CategoryFolderViewMode.ALL_FILES.name)
             }.getOrDefault(CategoryFolderViewMode.ALL_FILES),
+            pdfPageWiseZoom = prefs[Keys.PDF_PAGE_WISE_ZOOM] ?: true,
             musicPlayerSettings = musicSettings
         )
     }
@@ -431,6 +434,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setFileOpenAction(action: FileOpenAction) {
         context.openFileDataStore.edit { it[Keys.FILE_OPEN_ACTION] = action.name }
+    }
+
+    suspend fun setPdfPageWiseZoom(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.PDF_PAGE_WISE_ZOOM] = enabled }
     }
 
     suspend fun updateMusicPlayerSettings(transform: (MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) {

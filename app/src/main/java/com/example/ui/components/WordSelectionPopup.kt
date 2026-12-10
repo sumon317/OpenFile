@@ -1,0 +1,590 @@
+package com.example.ui.components
+
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.dictionary.DictionaryDefinitionResult
+import com.example.core.dictionary.DictionaryEngine
+import com.example.core.dictionary.DictionaryStatus
+import kotlinx.coroutines.launch
+
+/**
+ * Wraps any composable containing a `SelectionContainer` and adds an instant Material 3
+ * floating word-action bar whenever text is selected so users can define, search on web,
+ * or search inside the document with one tap without breaking native copy/select-all handles.
+ */
+@Composable
+fun WordLookupTextToolbarProvider(
+    onLookupSelectedText: (String) -> Unit,
+    onSearchInDocument: ((String) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val parentToolbar = LocalTextToolbar.current
+    val clipboardManager = LocalClipboardManager.current
+    var isSelectionShown by remember { mutableStateOf(false) }
+    var activeCopyCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val delegatingToolbar = remember(parentToolbar) {
+        object : TextToolbar {
+            override val status: TextToolbarStatus
+                get() = parentToolbar.status
+
+            override fun showMenu(
+                rect: Rect,
+                onCopyRequested: (() -> Unit)?,
+                onPasteRequested: (() -> Unit)?,
+                onCutRequested: (() -> Unit)?,
+                onSelectAllRequested: (() -> Unit)?
+            ) {
+                activeCopyCallback = onCopyRequested
+                isSelectionShown = onCopyRequested != null
+                parentToolbar.showMenu(
+                    rect = rect,
+                    onCopyRequested = onCopyRequested,
+                    onPasteRequested = onPasteRequested,
+                    onCutRequested = onCutRequested,
+                    onSelectAllRequested = onSelectAllRequested
+                )
+            }
+
+            override fun hide() {
+                isSelectionShown = false
+                activeCopyCallback = null
+                parentToolbar.hide()
+            }
+        }
+    }
+
+    fun captureSelectedText(): String? {
+        val copyFn = activeCopyCallback ?: return null
+        val previous = clipboardManager.getText()
+        copyFn.invoke()
+        val captured = clipboardManager.getText()?.text?.trim()
+        if (previous != null && previous.text != captured) {
+            // Keep captured text usable while avoiding unexpected data loss only if empty
+        }
+        return captured?.takeIf { it.isNotEmpty() }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        CompositionLocalProvider(LocalTextToolbar provides delegatingToolbar) {
+            content()
+        }
+
+        AnimatedVisibility(
+            visible = isSelectionShown,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.inverseSurface,
+                contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                shadowElevation = 8.dp,
+                modifier = Modifier.testTag("text_selection_action_bar")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = {
+                            val selected = captureSelectedText()
+                            parentToolbar.hide()
+                            isSelectionShown = false
+                            if (selected != null) {
+                                onLookupSelectedText(selected)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("selection_define_button")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = "Define selected word",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Meaning", style = MaterialTheme.typography.labelLarge)
+                    }
+
+                    if (onSearchInDocument != null) {
+                        FilledTonalButton(
+                            onClick = {
+                                val selected = captureSelectedText()
+                                parentToolbar.hide()
+                                isSelectionShown = false
+                                if (selected != null) {
+                                    onSearchInDocument(selected)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("selection_search_doc_button")
+                        ) {
+                            Icon(
+                                Icons.Filled.Search,
+                                contentDescription = "Search selected text in document",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Find", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+
+                    IconButton(
+                        onClick = {
+                            parentToolbar.hide()
+                            isSelectionShown = false
+                        }
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = "Dismiss selection actions",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive bottom sheet displayed whenever a user selects a word or phrase in a PDF or any document.
+ * Offers Copy, Search in Document, Share, Offline Dictionary lookup (if downloaded),
+ * Online Dictionary meaning lookup, Direct Web Search, and one-tap Offline Dictionary download.
+ */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun WordActionPopupSheet(
+    selectedText: String,
+    dictionaryEngine: DictionaryEngine,
+    onDismiss: () -> Unit,
+    onSearchInDocument: ((String) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    val dictStatus by dictionaryEngine.status.collectAsStateWithLifecycle()
+
+    // Extract individual selectable word chips when a short phrase is selected
+    val wordCandidates = remember(selectedText) {
+        selectedText.split(Regex("\\s+"))
+            .map { DictionaryEngine.normalizeWord(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(8)
+    }
+    var activeWord by remember(selectedText) {
+        mutableStateOf(wordCandidates.firstOrNull() ?: DictionaryEngine.normalizeWord(selectedText))
+    }
+
+    var definitionResult by remember(activeWord) { mutableStateOf<DictionaryDefinitionResult?>(null) }
+    var isLoadingDefinition by remember(activeWord) { mutableStateOf(false) }
+    var definitionError by remember(activeWord) { mutableStateOf<String?>(null) }
+
+    // Automatically check offline dictionary if downloaded
+    LaunchedEffect(activeWord, dictStatus.isDownloaded) {
+        if (activeWord.isBlank()) return@LaunchedEffect
+        definitionError = null
+        if (dictStatus.isDownloaded) {
+            isLoadingDefinition = true
+            val offline = dictionaryEngine.lookupOffline(activeWord)
+            definitionResult = offline
+            isLoadingDefinition = false
+            if (offline == null) {
+                definitionError = "\"$activeWord\" was not found in the offline dictionary. Try Online Lookup or Web Search."
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.testTag("word_action_popup_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Header: Selected text & close button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Selected Text",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = selectedText.trim(),
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close word options")
+                }
+            }
+
+            // If multiple words were selected, let the user pick which individual word to define
+            if (wordCandidates.size > 1) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    wordCandidates.forEach { token ->
+                        FilterChip(
+                            selected = token == activeWord,
+                            onClick = { activeWord = token },
+                            label = { Text(token) }
+                        )
+                    }
+                }
+            }
+
+            // Primary action chips: Copy, Find in Doc, Share, Web Search
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                AssistChip(
+                    onClick = {
+                        clipboardManager.setText(AnnotatedString(selectedText.trim()))
+                        Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    },
+                    label = { Text("Copy") },
+                    leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.testTag("word_popup_copy")
+                )
+
+                if (onSearchInDocument != null) {
+                    AssistChip(
+                        onClick = {
+                            onDismiss()
+                            onSearchInDocument(selectedText.trim())
+                        },
+                        label = { Text("Find in Document") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("word_popup_find_in_doc")
+                    )
+                }
+
+                AssistChip(
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, selectedText.trim())
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share text"))
+                        }
+                    },
+                    label = { Text("Share") },
+                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.testTag("word_popup_share")
+                )
+
+                AssistChip(
+                    onClick = {
+                        val url = DictionaryEngine.buildWebSearchUrl(activeWord.ifBlank { selectedText })
+                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        runCatching { context.startActivity(webIntent) }.onFailure {
+                            Toast.makeText(context, "No browser app available", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    label = { Text("Search Web") },
+                    leadingIcon = { Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    modifier = Modifier.testTag("word_popup_web_search")
+                )
+            }
+
+            HorizontalDivider()
+
+            // Dictionary Meaning Panel
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.MenuBook,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Meaning",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                if (activeWord.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                isLoadingDefinition = true
+                                definitionError = null
+                                dictionaryEngine.lookupOnline(activeWord)
+                                    .onSuccess { definitionResult = it }
+                                    .onFailure { definitionError = it.message ?: "Online lookup failed" }
+                                isLoadingDefinition = false
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("word_popup_online_lookup")
+                    ) {
+                        Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Online Meaning")
+                    }
+                }
+            }
+
+            if (isLoadingDefinition) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    Text("Looking up \"$activeWord\"...", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+
+            definitionResult?.let { result ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("word_popup_definition_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = result.matchedWord,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                result.phonetic?.let { ph ->
+                                    Text(
+                                        text = ph,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Text(
+                                text = result.sourceLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        result.senses.forEach { sense ->
+                            Text(
+                                text = sense.partOfSpeech,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontStyle = FontStyle.Italic,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                            sense.definitions.forEachIndexed { idx, def ->
+                                Text(
+                                    text = if (sense.definitions.size > 1) "${idx + 1}. $def" else def,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            sense.examples.firstOrNull()?.let { ex ->
+                                Text(
+                                    text = "\"$ex\"",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontStyle = FontStyle.Italic,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            definitionError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            // Offline Dictionary download banner if not installed yet
+            if (!dictStatus.isDownloaded) {
+                OfflineDictionaryDownloadCard(
+                    status = dictStatus,
+                    onDownloadClick = {
+                        scope.launch {
+                            dictionaryEngine.downloadOfflineDictionary()
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun OfflineDictionaryDownloadCard(
+    status: DictionaryStatus,
+    onDownloadClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "Offline English Dictionary",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Text(
+                text = "Download Webster's English Dictionary (~10 MB) for instant offline word meanings inside PDFs and documents.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+            )
+            if (status.isDownloading) {
+                LinearProgressIndicator(
+                    progress = { status.progressFraction.coerceIn(0.02f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = status.statusMessage ?: "Downloading...",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            } else {
+                status.errorMessage?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                Button(
+                    onClick = onDownloadClick,
+                    modifier = Modifier.testTag("download_offline_dictionary_button")
+                ) {
+                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Download English Dictionary")
+                }
+            }
+        }
+    }
+}

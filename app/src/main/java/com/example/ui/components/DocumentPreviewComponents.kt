@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -20,6 +21,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -167,9 +169,21 @@ import com.example.core.document.SpreadsheetWorkbookModel
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
 import android.content.Intent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Warning
+import com.example.core.dictionary.DictionaryEngine
+import com.example.core.document.DocumentOcrAndTextEngine
+import com.example.core.document.DocumentWordBox
+import com.example.core.document.PageTextContent
+import com.example.core.document.TextSearchMatch
+import com.example.core.security.FilePasswordEngine
+import com.example.core.security.WrongPasswordException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -218,7 +232,13 @@ fun resolveOrCacheLocalFile(file: FileReference, context: Context): File? {
         }
         val maxPreviewCacheBytes = 256L * 1024L * 1024L
         var totalCopied = 0L
-        context.contentResolver.openInputStream(uri)?.use { input ->
+        val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
+            ?: runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")?.let { pfd ->
+                    ParcelFileDescriptor.AutoCloseInputStream(pfd)
+                }
+            }.getOrNull()
+        stream?.use { input ->
             cacheFile.outputStream().use { output ->
                 val buffer = ByteArray(16 * 1024)
                 while (true) {
@@ -252,8 +272,11 @@ fun resolveOrCacheLocalFile(file: FileReference, context: Context): File? {
 // =============================================================================================
 
 @Composable
-fun DocxDocumentPreview(file: FileReference) {
-    DocxViewer(file = file)
+fun DocxDocumentPreview(
+    file: FileReference,
+    dictionaryEngine: DictionaryEngine? = null
+) {
+    DocxViewer(file = file, dictionaryEngine = dictionaryEngine)
 }
 
 // =============================================================================================
@@ -261,8 +284,11 @@ fun DocxDocumentPreview(file: FileReference) {
 // =============================================================================================
 
 @Composable
-fun PptxDocumentPreview(file: FileReference) {
-    PresentationViewer(file = file)
+fun PptxDocumentPreview(
+    file: FileReference,
+    dictionaryEngine: DictionaryEngine? = null
+) {
+    PresentationViewer(file = file, dictionaryEngine = dictionaryEngine)
 }
 
 // =============================================================================================
@@ -936,12 +962,17 @@ private fun ZoomableComicImage(
 @Composable
 fun MarkdownDocumentPreview(
     file: FileReference,
-    onSaveText: ((FileReference, String) -> Unit)? = null
+    onSaveText: ((FileReference, String) -> Unit)? = null,
+    dictionaryEngine: DictionaryEngine? = null,
+    showSearchBar: Boolean = false,
+    onShowSearchBarChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
     var rawText by remember(file) { mutableStateOf("") }
     var isEditMode by remember { mutableStateOf(false) }
     var editText by remember { mutableStateOf("") }
+    var searchQuery by remember(file) { mutableStateOf("") }
+    var selectedLookupText by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(file) {
         withContext(Dispatchers.IO) {
@@ -954,6 +985,32 @@ fun MarkdownDocumentPreview(
 
     val markdownDoc = remember(rawText) {
         DocumentReaderEngine.parseMarkdown(rawText, file.displayName)
+    }
+
+    val displayedNodes = remember(markdownDoc.nodes, searchQuery) {
+        val q = searchQuery.trim()
+        if (q.isEmpty()) {
+            markdownDoc.nodes
+        } else {
+            markdownDoc.nodes.filter { node ->
+                when (node) {
+                    is MarkdownNode.Header -> node.text.contains(q, ignoreCase = true) ||
+                        node.inlines.any { it.text.contains(q, ignoreCase = true) }
+                    is MarkdownNode.Paragraph -> node.inlines.any { it.text.contains(q, ignoreCase = true) }
+                    is MarkdownNode.CodeBlock -> node.code.contains(q, ignoreCase = true)
+                    is MarkdownNode.Blockquote -> node.text.contains(q, ignoreCase = true) ||
+                        node.inlines.any { it.text.contains(q, ignoreCase = true) }
+                    is MarkdownNode.ChecklistItem -> node.text.contains(q, ignoreCase = true) ||
+                        node.inlines.any { it.text.contains(q, ignoreCase = true) }
+                    is MarkdownNode.ListItem -> node.text.contains(q, ignoreCase = true) ||
+                        node.inlines.any { it.text.contains(q, ignoreCase = true) }
+                    is MarkdownNode.Table -> node.headers.any { it.contains(q, ignoreCase = true) } ||
+                        node.rows.any { row -> row.any { it.contains(q, ignoreCase = true) } }
+                    is MarkdownNode.Image -> node.alt.contains(q, ignoreCase = true)
+                    MarkdownNode.HorizontalRule -> false
+                }
+            }
+        }
     }
 
     Column(
@@ -1003,6 +1060,38 @@ fun MarkdownDocumentPreview(
             }
         }
 
+        if (showSearchBar && !isEditMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search in Markdown...") },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                if (searchQuery.isNotBlank()) {
+                    Text(
+                        text = "${displayedNodes.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                IconButton(onClick = {
+                    searchQuery = ""
+                    onShowSearchBarChange(false)
+                }) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close search")
+                }
+            }
+        }
+
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         if (isEditMode) {
@@ -1015,18 +1104,26 @@ fun MarkdownDocumentPreview(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
             )
         } else {
-            SelectionContainer {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    itemsIndexed(
-                        items = markdownDoc.nodes,
-                        key = { index, _ -> index },
-                        contentType = { _, node -> node::class.java.simpleName }
-                    ) { _, node ->
+            WordLookupTextToolbarProvider(
+                onLookupSelectedText = { text -> selectedLookupText = text },
+                onSearchInDocument = { q ->
+                    searchQuery = q
+                    onShowSearchBarChange(true)
+                },
+                modifier = Modifier.weight(1f)
+            ) {
+                SelectionContainer {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(
+                            items = displayedNodes,
+                            key = { index, _ -> index },
+                            contentType = { _, node -> node::class.java.simpleName }
+                        ) { _, node ->
                         when (node) {
                             is MarkdownNode.Header -> {
                                 val (fontSize, weight) = when (node.level) {
@@ -1188,6 +1285,20 @@ fun MarkdownDocumentPreview(
                 }
             }
         }
+    }
+    }
+
+    if (selectedLookupText != null && dictionaryEngine != null) {
+        WordActionPopupSheet(
+            selectedText = selectedLookupText!!,
+            dictionaryEngine = dictionaryEngine,
+            onDismiss = { selectedLookupText = null },
+            onSearchInDocument = { q ->
+                selectedLookupText = null
+                searchQuery = q
+                onShowSearchBarChange(true)
+            }
+        )
     }
 }
 
@@ -1400,11 +1511,17 @@ internal object PdfReadingPositionMemory {
     }
 }
 
+class PdfPasswordRequiredException(
+    val localPdfFile: File?
+) : SecurityException("Password-protected PDF requires a password to open.")
+
 class PdfDocumentSession(
     private val descriptor: ParcelFileDescriptor,
     private val renderer: PdfRenderer,
     val pageDimensions: List<PdfPageDimension>,
-    val sessionKey: String
+    val sessionKey: String,
+    val backingPdfFile: File? = null,
+    private val tempDecryptedFileToDelete: File? = null
 ) : AutoCloseable {
     val pageCount: Int get() = pageDimensions.size
     private val renderMutex = Mutex()
@@ -1420,6 +1537,7 @@ class PdfDocumentSession(
         if (isNativeClosed.compareAndSet(false, true)) {
             runCatching { renderer.close() }
             runCatching { descriptor.close() }
+            runCatching { tempDecryptedFileToDelete?.delete() }
         }
     }
 
@@ -1495,7 +1613,11 @@ class PdfDocumentSession(
     companion object {
         private const val UPFRONT_DIMENSION_LIMIT = 60
 
-        suspend fun open(file: FileReference, context: Context): Result<PdfDocumentSession> = withContext(Dispatchers.IO) {
+        suspend fun open(
+            file: FileReference,
+            context: Context,
+            password: String? = null
+        ): Result<PdfDocumentSession> = withContext(Dispatchers.IO) {
             runCatching {
                 if (file.providerType.isRemote && file.metadata["localBackingPath"].isNullOrBlank() &&
                     !file.uriOrPath.startsWith("content://", ignoreCase = true)
@@ -1504,8 +1626,19 @@ class PdfDocumentSession(
                 }
 
                 val localFile = resolveOrCacheLocalFile(file, context)
-                val pfd = if (localFile != null) {
-                    ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                var tempDecrypted: File? = null
+                val pdfToRender: File? = if (!password.isNullOrEmpty()) {
+                    val source = localFile
+                        ?: throw IllegalStateException("Cannot decrypt password-protected PDF without local cache.")
+                    val unlocked = FilePasswordEngine.decryptPdfToTempFile(context, source, password).getOrThrow()
+                    tempDecrypted = unlocked
+                    unlocked
+                } else {
+                    localFile
+                }
+
+                val pfd = if (pdfToRender != null) {
+                    ParcelFileDescriptor.open(pdfToRender, ParcelFileDescriptor.MODE_READ_ONLY)
                 } else {
                     context.contentResolver.openFileDescriptor(Uri.parse(file.uriOrPath), "r")
                 } ?: throw IllegalStateException("Cannot open PDF file: ${file.displayName}")
@@ -1528,14 +1661,26 @@ class PdfDocumentSession(
                             dims.add(fallbackDim)
                         }
                     }
-                    PdfDocumentSession(pfd, renderer, dims, file.uriOrPath)
+                    PdfDocumentSession(
+                        descriptor = pfd,
+                        renderer = renderer,
+                        pageDimensions = dims,
+                        sessionKey = if (password.isNullOrEmpty()) file.uriOrPath else "${file.uriOrPath}::unlocked",
+                        backingPdfFile = pdfToRender,
+                        tempDecryptedFileToDelete = tempDecrypted
+                    )
                 } catch (sec: SecurityException) {
                     runCatching { renderer?.close() }
                     runCatching { pfd.close() }
+                    runCatching { tempDecrypted?.delete() }
+                    if (localFile != null && password.isNullOrEmpty()) {
+                        throw PdfPasswordRequiredException(localFile)
+                    }
                     throw IllegalStateException("Password-protected or restricted PDF cannot be opened in built-in viewer.", sec)
                 } catch (t: Throwable) {
                     runCatching { renderer?.close() }
                     runCatching { pfd.close() }
+                    runCatching { tempDecrypted?.delete() }
                     throw t
                 }
             }
@@ -1548,7 +1693,13 @@ fun PdfDocumentViewer(
     file: FileReference,
     isBarsVisible: Boolean = true,
     onToggleImmersive: () -> Unit = {},
-    onOpenExternal: (() -> Unit)? = null
+    onOpenExternal: (() -> Unit)? = null,
+    isPageWiseZoom: Boolean = true,
+    dictionaryEngine: DictionaryEngine? = null,
+    showSearchBar: Boolean = false,
+    onShowSearchBarChange: (Boolean) -> Unit = {},
+    ocrTriggerNonce: Int = 0,
+    selectTextTriggerNonce: Int = 0
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1556,13 +1707,54 @@ fun PdfDocumentViewer(
     var session by remember(file.uriOrPath) { mutableStateOf<PdfDocumentSession?>(null) }
     var isLoading by remember(file.uriOrPath) { mutableStateOf(true) }
     var errorText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
+    var requiresPassword by remember(file.uriOrPath) { mutableStateOf(false) }
+    var unlockError by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
+    var isUnlocking by remember(file.uriOrPath) { mutableStateOf(false) }
+    var submittedPassword by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(file.uriOrPath) { mutableIntStateOf(0) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var readingTheme by rememberSaveable { mutableStateOf(PdfReadingTheme.DAY) }
+
+    // Page-wise zoom (PGZ ON) vs Whole-PDF zoom (PGZ OFF)
     val pageTransforms = remember(file.uriOrPath) { mutableStateMapOf<Int, PdfPageTransform>() }
+    var documentScale by remember(file.uriOrPath) { mutableFloatStateOf(1f) }
     val isAnyPageZoomed by remember {
-        derivedStateOf { pageTransforms.values.any { it.scale > 1.05f } }
+        derivedStateOf {
+            if (isPageWiseZoom) pageTransforms.values.any { it.scale > 1.05f } else documentScale > 1.05f
+        }
     }
+
+    // Clear opposing zoom state cleanly when toggling PGZ mode
+    LaunchedEffect(isPageWiseZoom) {
+        if (isPageWiseZoom) {
+            documentScale = 1f
+        } else {
+            pageTransforms.clear()
+        }
+    }
+
+    // Extracted embedded + OCR text state
+    val extractedPages = remember(file.uriOrPath) { mutableStateMapOf<Int, PageTextContent>() }
+    var hasIndexedEmbeddedText by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isIndexingText by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isRunningOcr by remember(file.uriOrPath) { mutableStateOf(false) }
+    var ocrProgressText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
+
+    // Search state
+    var searchQuery by remember(file.uriOrPath) { mutableStateOf("") }
+    var activeMatchIndex by remember(file.uriOrPath) { mutableIntStateOf(0) }
+    val searchMatches by remember {
+        derivedStateOf {
+            if (searchQuery.isBlank()) emptyList()
+            else DocumentOcrAndTextEngine.findMatches(extractedPages, searchQuery)
+        }
+    }
+
+    // Word selection & Selectable Page Text Sheet state
+    var selectedWordHighlight by remember(file.uriOrPath) { mutableStateOf<Pair<Int, DocumentWordBox>?>(null) }
+    var lookupWordText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
+    var showPageTextSheet by remember(file.uriOrPath) { mutableStateOf(false) }
+    var pageTextSheetPageIndex by remember(file.uriOrPath) { mutableIntStateOf(0) }
 
     DisposableEffect(file.uriOrPath) {
         onDispose {
@@ -1571,26 +1763,66 @@ fun PdfDocumentViewer(
         }
     }
 
-    LaunchedEffect(file.uriOrPath, reloadNonce) {
-        isLoading = true
+    LaunchedEffect(file.uriOrPath, reloadNonce, submittedPassword) {
+        isLoading = submittedPassword == null
+        isUnlocking = submittedPassword != null
         errorText = null
+        unlockError = null
         activeSessionHolder[0]?.close()
         activeSessionHolder[0] = null
         session = null
-        val result = PdfDocumentSession.open(file, context)
+        extractedPages.clear()
+        hasIndexedEmbeddedText = false
+
+        val result = PdfDocumentSession.open(file, context, password = submittedPassword)
         result.onSuccess { newSession ->
             if (!isActive) {
                 newSession.close()
                 return@LaunchedEffect
             }
+            requiresPassword = false
             activeSessionHolder[0] = newSession
             session = newSession
         }.onFailure { err ->
             if (err !is kotlinx.coroutines.CancellationException) {
-                errorText = err.message ?: "Unable to read PDF document"
+                when (err) {
+                    is PdfPasswordRequiredException -> {
+                        requiresPassword = true
+                    }
+                    is WrongPasswordException -> {
+                        requiresPassword = true
+                        unlockError = err.message ?: "Incorrect password. Please try again."
+                    }
+                    else -> {
+                        if (requiresPassword) {
+                            unlockError = err.message ?: "Unable to unlock PDF."
+                        } else {
+                            errorText = err.message ?: "Unable to read PDF document"
+                        }
+                    }
+                }
             }
         }
         isLoading = false
+        isUnlocking = false
+    }
+
+    // Automatically index embedded text when search bar opens
+    LaunchedEffect(showSearchBar, session) {
+        val docSession = session ?: return@LaunchedEffect
+        val backing = docSession.backingPdfFile ?: return@LaunchedEffect
+        if (showSearchBar && !hasIndexedEmbeddedText && !isIndexingText) {
+            isIndexingText = true
+            DocumentOcrAndTextEngine.extractAllPdfText(
+                context = context,
+                pdfFile = backing,
+                onPageExtracted = { pageContent ->
+                    extractedPages[pageContent.pageIndex] = pageContent
+                }
+            )
+            hasIndexedEmbeddedText = true
+            isIndexingText = false
+        }
     }
 
     val density = LocalDensity.current
@@ -1611,7 +1843,23 @@ fun PdfDocumentViewer(
             .testTag("pdf_document_viewer"),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (errorText != null) {
+        if (requiresPassword) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                PdfPasswordUnlockCard(
+                    fileName = file.displayName,
+                    errorMessage = unlockError,
+                    isUnlocking = isUnlocking,
+                    onUnlock = { enteredPassword ->
+                        submittedPassword = enteredPassword
+                        reloadNonce++
+                    },
+                    onOpenExternal = onOpenExternal
+                )
+            }
+        } else if (errorText != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1691,6 +1939,124 @@ fun PdfDocumentViewer(
                 docSession.prefetchAdjacent(mostVisibleIndex, targetWidthPx, this)
             }
 
+            // Helper: run OCR on one page or across pages for search
+            fun runOcrForPage(pageIdx: Int) {
+                if (isRunningOcr) return
+                coroutineScope.launch {
+                    isRunningOcr = true
+                    ocrProgressText = "Running OCR on page ${pageIdx + 1}..."
+                    val bmp = docSession.renderPage(pageIdx, 1400)
+                    if (bmp != null) {
+                        DocumentOcrAndTextEngine.runOcrOnBitmap(bmp, pageIdx)
+                            .onSuccess { extractedPages[pageIdx] = it }
+                    }
+                    ocrProgressText = null
+                    isRunningOcr = false
+                }
+            }
+
+            fun runOcrForDocument() {
+                if (isRunningOcr) return
+                coroutineScope.launch {
+                    isRunningOcr = true
+                    val maxOcrPages = minOf(pageCount, 25)
+                    for (idx in 0 until maxOcrPages) {
+                        val existing = extractedPages[idx]
+                        if (existing != null && existing.fullText.length >= 20) continue
+                        ocrProgressText = "OCR scanning page ${idx + 1} of $maxOcrPages..."
+                        val bmp = docSession.renderPage(idx, 1300)
+                        if (bmp != null) {
+                            DocumentOcrAndTextEngine.runOcrOnBitmap(bmp, idx)
+                                .onSuccess { extractedPages[idx] = it }
+                        }
+                    }
+                    ocrProgressText = null
+                    isRunningOcr = false
+                }
+            }
+
+            // External triggers from the 3-dots menu
+            LaunchedEffect(ocrTriggerNonce) {
+                if (ocrTriggerNonce > 0) {
+                    pageTextSheetPageIndex = mostVisibleIndex
+                    showPageTextSheet = true
+                    runOcrForPage(mostVisibleIndex)
+                }
+            }
+
+            LaunchedEffect(selectTextTriggerNonce) {
+                if (selectTextTriggerNonce > 0) {
+                    pageTextSheetPageIndex = mostVisibleIndex
+                    showPageTextSheet = true
+                    val existing = extractedPages[mostVisibleIndex]
+                    if (existing == null || existing.fullText.isBlank()) {
+                        isRunningOcr = true
+                        val backing = docSession.backingPdfFile
+                        val embedded = if (backing != null) {
+                            DocumentOcrAndTextEngine.extractPdfPageText(context, backing, mostVisibleIndex).getOrNull()
+                        } else null
+                        if (embedded != null && embedded.fullText.isNotBlank()) {
+                            extractedPages[mostVisibleIndex] = embedded
+                        } else {
+                            val bmp = docSession.renderPage(mostVisibleIndex, 1400)
+                            if (bmp != null) {
+                                DocumentOcrAndTextEngine.runOcrOnBitmap(bmp, mostVisibleIndex)
+                                    .onSuccess { extractedPages[mostVisibleIndex] = it }
+                            }
+                        }
+                        isRunningOcr = false
+                    }
+                }
+            }
+
+            // Keep activeMatchIndex valid and scroll to the matched page
+            LaunchedEffect(searchMatches) {
+                if (searchMatches.isEmpty()) {
+                    activeMatchIndex = 0
+                } else {
+                    val safeIdx = activeMatchIndex.coerceIn(0, searchMatches.lastIndex)
+                    activeMatchIndex = safeIdx
+                    listState.animateScrollToItem(searchMatches[safeIdx].pageIndex)
+                }
+            }
+
+            // Collapsible Search Bar at Top of PDF
+            if (showSearchBar) {
+                PdfSearchBar(
+                    query = searchQuery,
+                    onQueryChange = {
+                        searchQuery = it
+                        activeMatchIndex = 0
+                    },
+                    matchCount = searchMatches.size,
+                    activeMatchIndex = activeMatchIndex,
+                    isIndexing = isIndexingText,
+                    isRunningOcr = isRunningOcr,
+                    ocrProgressText = ocrProgressText,
+                    onPrevMatch = {
+                        if (searchMatches.isNotEmpty()) {
+                            activeMatchIndex = if (activeMatchIndex <= 0) searchMatches.lastIndex else activeMatchIndex - 1
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(searchMatches[activeMatchIndex].pageIndex)
+                            }
+                        }
+                    },
+                    onNextMatch = {
+                        if (searchMatches.isNotEmpty()) {
+                            activeMatchIndex = (activeMatchIndex + 1) % searchMatches.size
+                            coroutineScope.launch {
+                                listState.animateScrollToItem(searchMatches[activeMatchIndex].pageIndex)
+                            }
+                        }
+                    },
+                    onRunOcr = { runOcrForDocument() },
+                    onClose = {
+                        searchQuery = ""
+                        onShowSearchBarChange(false)
+                    }
+                )
+            }
+
             var isDraggingSlider by remember { mutableStateOf(false) }
             var sliderPosition by remember { mutableFloatStateOf(currentPage.toFloat()) }
             LaunchedEffect(currentPage, isDraggingSlider) {
@@ -1699,7 +2065,9 @@ fun PdfDocumentViewer(
                 }
             }
 
-            // Vertical Continuous Scrollable Viewport
+            val activeMatch = searchMatches.getOrNull(activeMatchIndex)
+
+            // Vertical Continuous Scrollable Viewport (supports both PGZ ON and PGZ OFF!)
             PdfScrollableViewport(
                 pageCount = pageCount,
                 sessionKey = docSession.sessionKey,
@@ -1713,6 +2081,53 @@ fun PdfDocumentViewer(
                 dimensionFor = docSession::dimensionFor,
                 renderPage = docSession::renderPage,
                 onToggleImmersive = onToggleImmersive,
+                isPageWiseZoom = isPageWiseZoom,
+                documentScale = documentScale,
+                onDocumentScaleChange = { newScale ->
+                    documentScale = newScale.coerceIn(1f, 4.0f)
+                },
+                searchMatches = searchMatches,
+                activeSearchMatch = activeMatch,
+                selectedWordHighlight = selectedWordHighlight,
+                onPageLongPress = { pageIdx, normX, normY ->
+                    coroutineScope.launch {
+                        var pageText = extractedPages[pageIdx]
+                        if (pageText == null || pageText.words.isEmpty()) {
+                            val backing = docSession.backingPdfFile
+                            val embedded = if (backing != null) {
+                                DocumentOcrAndTextEngine.extractPdfPageText(context, backing, pageIdx).getOrNull()
+                            } else null
+                            if (embedded != null && embedded.words.isNotEmpty()) {
+                                extractedPages[pageIdx] = embedded
+                                pageText = embedded
+                            } else {
+                                isRunningOcr = true
+                                ocrProgressText = "Recognizing text on page ${pageIdx + 1}..."
+                                val bmp = docSession.renderPage(pageIdx, 1400)
+                                if (bmp != null) {
+                                    DocumentOcrAndTextEngine.runOcrOnBitmap(bmp, pageIdx)
+                                        .onSuccess {
+                                            extractedPages[pageIdx] = it
+                                            pageText = it
+                                        }
+                                }
+                                ocrProgressText = null
+                                isRunningOcr = false
+                            }
+                        }
+                        val foundWord = pageText?.let {
+                            DocumentOcrAndTextEngine.findWordAt(it, normX, normY)
+                        }
+                        if (foundWord != null) {
+                            selectedWordHighlight = pageIdx to foundWord
+                            lookupWordText = foundWord.text
+                        } else if (pageText != null && pageText.fullText.isNotBlank()) {
+                            // Open selectable page text sheet if long-press missed a specific word
+                            pageTextSheetPageIndex = pageIdx
+                            showPageTextSheet = true
+                        }
+                    }
+                },
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -1852,6 +2267,40 @@ fun PdfDocumentViewer(
                 }
             } // end AnimatedVisibility (bottom bar)
 
+            // Word Action & Dictionary Meaning Popup
+            if (lookupWordText != null && dictionaryEngine != null) {
+                WordActionPopupSheet(
+                    selectedText = lookupWordText!!,
+                    dictionaryEngine = dictionaryEngine,
+                    onDismiss = {
+                        lookupWordText = null
+                        selectedWordHighlight = null
+                    },
+                    onSearchInDocument = { q ->
+                        lookupWordText = null
+                        selectedWordHighlight = null
+                        searchQuery = q
+                        onShowSearchBarChange(true)
+                    }
+                )
+            }
+
+            // Selectable Page Text & OCR Sheet
+            if (showPageTextSheet) {
+                SelectablePageTextSheet(
+                    title = "Page ${pageTextSheetPageIndex + 1} Text",
+                    pageText = extractedPages[pageTextSheetPageIndex],
+                    isProcessing = isRunningOcr,
+                    dictionaryEngine = dictionaryEngine,
+                    onRunOcr = { runOcrForPage(pageTextSheetPageIndex) },
+                    onSearchInDocument = { q ->
+                        searchQuery = q
+                        onShowSearchBarChange(true)
+                    },
+                    onDismiss = { showPageTextSheet = false }
+                )
+            }
+
             // Jump to Page Dialog
             if (showJumpDialog) {
                 var jumpInput by remember { mutableStateOf("$currentPage") }
@@ -1974,53 +2423,138 @@ internal fun PdfScrollableViewport(
     dimensionFor: (Int) -> PdfPageDimension,
     renderPage: suspend (Int, Int) -> Bitmap?,
     onToggleImmersive: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isPageWiseZoom: Boolean = true,
+    documentScale: Float = 1f,
+    onDocumentScaleChange: (Float) -> Unit = {},
+    searchMatches: List<TextSearchMatch> = emptyList(),
+    activeSearchMatch: TextSearchMatch? = null,
+    selectedWordHighlight: Pair<Int, DocumentWordBox>? = null,
+    onPageLongPress: ((pageIndex: Int, normX: Float, normY: Float) -> Unit)? = null
 ) {
-    Box(
+    val latestDocScale by rememberUpdatedState(documentScale)
+    val latestOnDocScaleChange by rememberUpdatedState(onDocumentScaleChange)
+    val horizontalScrollState = rememberScrollState()
+
+    BoxWithConstraints(
         modifier = modifier
+            .pointerInput(isPageWiseZoom) {
+                if (!isPageWiseZoom) {
+                    // Whole-PDF pinch zoom: consumes ONLY multi-touch pinch so 1-finger scrolling works continuously across all pages
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                val zoomChange = event.calculateZoom()
+                                if (zoomChange != 1f) {
+                                    val next = (latestDocScale * zoomChange).coerceIn(1f, 4.0f)
+                                    latestOnDocScaleChange(if (next <= 1.05f) 1f else next)
+                                    event.changes.forEach { ch ->
+                                        if (ch.positionChanged()) ch.consume()
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+            }
             .pointerInput(onToggleImmersive) {
                 detectTapGestures(onTap = { onToggleImmersive() })
             }
     ) {
-        LazyColumn(
-            state = listState,
-            userScrollEnabled = !isAnyPageZoomed,
-            modifier = Modifier
+        val viewportWidthDp = maxWidth
+        val contentWidthModifier = if (!isPageWiseZoom && documentScale > 1.02f) {
+            Modifier
                 .fillMaxSize()
-                .testTag("pdf_vertical_scroll"),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            items(pageCount, key = { it }) { pageIndex ->
-                val dimension = dimensionFor(pageIndex)
-                val pageTransform = pageTransforms[pageIndex] ?: PdfPageTransform()
-                PdfPageItem(
-                    sessionKey = sessionKey,
-                    pageIndex = pageIndex,
-                    dimension = dimension,
-                    targetWidthPx = targetWidthPx,
-                    readingTheme = readingTheme,
-                    transform = pageTransform,
-                    renderPage = renderPage,
-                    onTransformUpdate = { reducer ->
-                        val current = pageTransforms[pageIndex] ?: PdfPageTransform()
-                        val next = reducer(current)
-                        if (next.scale > 1.05f) {
-                            pageTransforms[pageIndex] = next
-                        } else {
-                            pageTransforms.remove(pageIndex)
+                .horizontalScroll(horizontalScrollState)
+        } else {
+            Modifier.fillMaxSize()
+        }
+
+        Box(modifier = contentWidthModifier) {
+            LazyColumn(
+                state = listState,
+                // In page-wise mode, disable vertical scroll while a page is zoomed so user can pan the page.
+                // In whole-PDF zoom mode (PGZ OFF), vertical scroll stays ALWAYS enabled across the entire zoomed PDF!
+                userScrollEnabled = if (isPageWiseZoom) !isAnyPageZoomed else true,
+                modifier = if (!isPageWiseZoom && documentScale > 1.02f) {
+                    Modifier
+                        .width(viewportWidthDp * documentScale)
+                        .testTag("pdf_vertical_scroll")
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .testTag("pdf_vertical_scroll")
+                },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(pageCount, key = { it }) { pageIndex ->
+                    val dimension = dimensionFor(pageIndex)
+                    val pageTransform = if (isPageWiseZoom) {
+                        pageTransforms[pageIndex] ?: PdfPageTransform()
+                    } else {
+                        PdfPageTransform(scale = 1f)
+                    }
+                    val pageMatches = remember(searchMatches, pageIndex) {
+                        searchMatches.filter { it.pageIndex == pageIndex }
+                    }
+                    val activeBoxesOnPage = remember(activeSearchMatch, pageIndex) {
+                        if (activeSearchMatch?.pageIndex == pageIndex) activeSearchMatch.wordBoxes else emptyList()
+                    }
+                    val selectedBoxOnPage = if (selectedWordHighlight?.first == pageIndex) {
+                        selectedWordHighlight.second
+                    } else null
+
+                    PdfPageItem(
+                        sessionKey = sessionKey,
+                        pageIndex = pageIndex,
+                        dimension = dimension,
+                        targetWidthPx = targetWidthPx,
+                        readingTheme = readingTheme,
+                        transform = pageTransform,
+                        isPageWiseZoom = isPageWiseZoom,
+                        wholeDocumentScale = documentScale,
+                        renderPage = renderPage,
+                        highlightBoxes = pageMatches.flatMap { it.wordBoxes },
+                        activeHighlightBoxes = activeBoxesOnPage,
+                        selectedWordBox = selectedBoxOnPage,
+                        onTransformUpdate = { reducer ->
+                            val current = pageTransforms[pageIndex] ?: PdfPageTransform()
+                            val next = reducer(current)
+                            if (next.scale > 1.05f) {
+                                pageTransforms[pageIndex] = next
+                            } else {
+                                pageTransforms.remove(pageIndex)
+                            }
+                        },
+                        onWholeDocDoubleTap = {
+                            latestOnDocScaleChange(if (latestDocScale > 1.05f) 1f else 2.2f)
+                        },
+                        onSingleTap = onToggleImmersive,
+                        onLongPressNormalized = onPageLongPress?.let { cb ->
+                            { nx, ny -> cb(pageIndex, nx, ny) }
                         }
-                    },
-                    onSingleTap = onToggleImmersive
-                )
+                    )
+                }
             }
         }
 
-        // Floating Reset Zoom Badge (appears when any page is zoomed in)
+        // Floating Reset Zoom Badge (appears when zoomed in either PGZ ON or PGZ OFF mode)
         if (isAnyPageZoomed) {
+            val resetLabel = if (isPageWiseZoom) {
+                "Reset Zoom"
+            } else {
+                "Reset Zoom (${(documentScale * 100).roundToInt()}%)"
+            }
             Surface(
-                onClick = { pageTransforms.clear() },
+                onClick = {
+                    pageTransforms.clear()
+                    onDocumentScaleChange(1f)
+                },
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -2043,7 +2577,7 @@ internal fun PdfScrollableViewport(
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                     Text(
-                        text = "Reset Zoom",
+                        text = resetLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -2082,17 +2616,27 @@ private fun PdfPageItem(
     targetWidthPx: Int,
     readingTheme: PdfReadingTheme,
     transform: PdfPageTransform,
+    isPageWiseZoom: Boolean = true,
+    wholeDocumentScale: Float = 1f,
     renderPage: suspend (Int, Int) -> Bitmap?,
+    highlightBoxes: List<DocumentWordBox> = emptyList(),
+    activeHighlightBoxes: List<DocumentWordBox> = emptyList(),
+    selectedWordBox: DocumentWordBox? = null,
     onTransformUpdate: ((PdfPageTransform) -> PdfPageTransform) -> Unit,
-    onSingleTap: () -> Unit = {}
+    onWholeDocDoubleTap: () -> Unit = {},
+    onSingleTap: () -> Unit = {},
+    onLongPressNormalized: ((normX: Float, normY: Float) -> Unit)? = null
 ) {
     val currentTransform by rememberUpdatedState(transform)
     val latestOnTransformUpdate by rememberUpdatedState(onTransformUpdate)
+    val latestOnWholeDocDoubleTap by rememberUpdatedState(onWholeDocDoubleTap)
+    val latestOnLongPress by rememberUpdatedState(onLongPressNormalized)
     val scale = transform.scale
     val offsetX = transform.offsetX
     val offsetY = transform.offsetY
+    val effectiveReportedScale = if (isPageWiseZoom) scale else wholeDocumentScale
 
-    val effectiveWidthPx = if (scale > 1.6f) {
+    val effectiveWidthPx = if (effectiveReportedScale > 1.5f) {
         (targetWidthPx * 1.5f).toInt().coerceAtMost(2400)
     } else {
         targetWidthPx
@@ -2127,72 +2671,103 @@ private fun PdfPageItem(
         PdfReadingTheme.SEPIA -> Color(0xFFFAF4E8)
     }
 
-    Card(
-        modifier = Modifier
+    val cardSizeModifier = if (isPageWiseZoom) {
+        Modifier
             .fillMaxWidth()
             .widthIn(max = 840.dp)
             .aspectRatio(dimension.aspectRatio)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(dimension.aspectRatio)
+    }
+
+    Card(
+        modifier = cardSizeModifier
             .testTag("pdf_page_$pageIndex")
-            .semantics { stateDescription = "${(scale * 100).roundToInt()}%" }
-            .pointerInput(pageIndex) {
+            .semantics { stateDescription = "${(effectiveReportedScale * 100).roundToInt()}%" }
+            .pointerInput(pageIndex, isPageWiseZoom) {
                 detectTapGestures(
                     onTap = { onSingleTap() },
+                    onLongPress = { tapOffset ->
+                        val cb = latestOnLongPress ?: return@detectTapGestures
+                        if (size.width > 0 && size.height > 0) {
+                            val w = size.width.toFloat()
+                            val h = size.height.toFloat()
+                            val cx = w / 2f
+                            val cy = h / 2f
+                            val t = currentTransform
+                            val unscaledX = if (isPageWiseZoom) {
+                                ((tapOffset.x - cx - t.offsetX) / t.scale) + cx
+                            } else tapOffset.x
+                            val unscaledY = if (isPageWiseZoom) {
+                                ((tapOffset.y - cy - t.offsetY) / t.scale) + cy
+                            } else tapOffset.y
+                            cb((unscaledX / w).coerceIn(0f, 1f), (unscaledY / h).coerceIn(0f, 1f))
+                        }
+                    },
                     onDoubleTap = { tapOffset ->
-                        latestOnTransformUpdate { current ->
-                            if (current.scale > 1.05f) {
-                                PdfPageTransform()
-                            } else {
-                                val newScale = 2.2f
-                                val centerX = size.width / 2f
-                                val centerY = size.height / 2f
-                                val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                                val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                                PdfPageTransform(
-                                    scale = newScale,
-                                    offsetX = ((centerX - tapOffset.x) * (newScale - 1f)).coerceIn(-maxOffsetX, maxOffsetX),
-                                    offsetY = ((centerY - tapOffset.y) * (newScale - 1f)).coerceIn(-maxOffsetY, maxOffsetY)
-                                )
+                        if (isPageWiseZoom) {
+                            latestOnTransformUpdate { current ->
+                                if (current.scale > 1.05f) {
+                                    PdfPageTransform()
+                                } else {
+                                    val newScale = 2.2f
+                                    val centerX = size.width / 2f
+                                    val centerY = size.height / 2f
+                                    val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                    val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                    PdfPageTransform(
+                                        scale = newScale,
+                                        offsetX = ((centerX - tapOffset.x) * (newScale - 1f)).coerceIn(-maxOffsetX, maxOffsetX),
+                                        offsetY = ((centerY - tapOffset.y) * (newScale - 1f)).coerceIn(-maxOffsetY, maxOffsetY)
+                                    )
+                                }
                             }
+                        } else {
+                            latestOnWholeDocDoubleTap()
                         }
                     }
                 )
             }
-            .pointerInput(pageIndex) {
-                awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
-                    do {
-                        val event = awaitPointerEvent()
-                        val pointerCount = event.changes.count { it.pressed }
-                        val shouldTransform = currentTransform.scale > 1.05f || pointerCount >= 2
-                        if (shouldTransform) {
-                            val zoomChange = event.calculateZoom()
-                            val panChange = event.calculatePan()
-                            val wasZoomed = currentTransform.scale > 1.05f
-                            val nextTentative = applyPdfPanZoom(
-                                current = currentTransform,
-                                zoomChange = zoomChange,
-                                panX = panChange.x,
-                                panY = panChange.y,
-                                viewportWidth = size.width,
-                                viewportHeight = size.height
-                            )
-                            if (wasZoomed || nextTentative.scale > 1.05f) {
-                                latestOnTransformUpdate { current ->
-                                    applyPdfPanZoom(
-                                        current = current,
-                                        zoomChange = zoomChange,
-                                        panX = panChange.x,
-                                        panY = panChange.y,
-                                        viewportWidth = size.width,
-                                        viewportHeight = size.height
-                                    )
-                                }
-                                event.changes.forEach { change ->
-                                    if (change.positionChanged()) change.consume()
+            .pointerInput(pageIndex, isPageWiseZoom) {
+                if (isPageWiseZoom) {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
+                        do {
+                            val event = awaitPointerEvent()
+                            val pointerCount = event.changes.count { it.pressed }
+                            val shouldTransform = currentTransform.scale > 1.05f || pointerCount >= 2
+                            if (shouldTransform) {
+                                val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val wasZoomed = currentTransform.scale > 1.05f
+                                val nextTentative = applyPdfPanZoom(
+                                    current = currentTransform,
+                                    zoomChange = zoomChange,
+                                    panX = panChange.x,
+                                    panY = panChange.y,
+                                    viewportWidth = size.width,
+                                    viewportHeight = size.height
+                                )
+                                if (wasZoomed || nextTentative.scale > 1.05f) {
+                                    latestOnTransformUpdate { current ->
+                                        applyPdfPanZoom(
+                                            current = current,
+                                            zoomChange = zoomChange,
+                                            panX = panChange.x,
+                                            panY = panChange.y,
+                                            viewportWidth = size.width,
+                                            viewportHeight = size.height
+                                        )
+                                    }
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
                                 }
                             }
-                        }
-                    } while (event.changes.any { it.pressed })
+                        } while (event.changes.any { it.pressed })
+                    }
                 }
             },
         shape = RoundedCornerShape(4.dp),
@@ -2200,20 +2775,62 @@ private fun PdfPageItem(
         colors = CardDefaults.cardColors(containerColor = cardBg)
     ) {
         if (pageBitmap != null) {
-            Image(
-                bitmap = pageBitmap!!.asImageBitmap(),
-                contentDescription = "PDF Page ${pageIndex + 1}",
-                colorFilter = colorFilter,
+            val primaryColor = MaterialTheme.colorScheme.primary
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                        translationX = offsetX
-                        translationY = offsetY
-                    },
-                contentScale = ContentScale.Fit
-            )
+                        if (isPageWiseZoom) {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        }
+                    }
+            ) {
+                Image(
+                    bitmap = pageBitmap!!.asImageBitmap(),
+                    contentDescription = "PDF Page ${pageIndex + 1}",
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit
+                )
+
+                // Draw search match highlights & selected word box aligned to the page
+                if (highlightBoxes.isNotEmpty() || activeHighlightBoxes.isNotEmpty() || selectedWordBox != null) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        highlightBoxes.forEach { box ->
+                            drawRect(
+                                color = Color(0x66FFEB3B),
+                                topLeft = Offset(box.left * w, box.top * h),
+                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
+                            )
+                        }
+                        activeHighlightBoxes.forEach { box ->
+                            drawRect(
+                                color = Color(0x88FF9800),
+                                topLeft = Offset(box.left * w, box.top * h),
+                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
+                            )
+                        }
+                        selectedWordBox?.let { box ->
+                            drawRect(
+                                color = primaryColor.copy(alpha = 0.28f),
+                                topLeft = Offset(box.left * w, box.top * h),
+                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
+                            )
+                            drawRect(
+                                color = primaryColor,
+                                topLeft = Offset(box.left * w, box.top * h),
+                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h),
+                                style = Stroke(width = 2.5f)
+                            )
+                        }
+                    }
+                }
+            }
         } else {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(modifier = Modifier.size(32.dp))
