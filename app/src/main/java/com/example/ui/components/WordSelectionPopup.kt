@@ -234,7 +234,8 @@ fun WordActionPopupSheet(
     selectedText: String,
     dictionaryEngine: DictionaryEngine,
     onDismiss: () -> Unit,
-    onSearchInDocument: ((String) -> Unit)? = null
+    onSearchInDocument: ((String) -> Unit)? = null,
+    autoLookupBoth: Boolean = false
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -253,21 +254,42 @@ fun WordActionPopupSheet(
         mutableStateOf(wordCandidates.firstOrNull() ?: DictionaryEngine.normalizeWord(selectedText))
     }
 
-    var definitionResult by remember(activeWord) { mutableStateOf<DictionaryDefinitionResult?>(null) }
-    var isLoadingDefinition by remember(activeWord) { mutableStateOf(false) }
-    var definitionError by remember(activeWord) { mutableStateOf<String?>(null) }
+    var offlineResult by remember(activeWord) { mutableStateOf<DictionaryDefinitionResult?>(null) }
+    var isLoadingOffline by remember(activeWord) { mutableStateOf(false) }
+    var offlineNotFound by remember(activeWord) { mutableStateOf(false) }
 
-    // Automatically check offline dictionary if downloaded
-    LaunchedEffect(activeWord, dictStatus.isDownloaded) {
+    var onlineResult by remember(activeWord) { mutableStateOf<DictionaryDefinitionResult?>(null) }
+    var isLoadingOnline by remember(activeWord) { mutableStateOf(false) }
+    var onlineError by remember(activeWord) { mutableStateOf<String?>(null) }
+
+    // Automatically check offline dictionary (when downloaded) and, when autoLookupBoth is enabled,
+    // also search the online dictionary concurrently so both results appear immediately.
+    LaunchedEffect(activeWord, dictStatus.isDownloaded, autoLookupBoth) {
         if (activeWord.isBlank()) return@LaunchedEffect
-        definitionError = null
+
         if (dictStatus.isDownloaded) {
-            isLoadingDefinition = true
-            val offline = dictionaryEngine.lookupOffline(activeWord)
-            definitionResult = offline
-            isLoadingDefinition = false
-            if (offline == null) {
-                definitionError = "\"$activeWord\" was not found in the offline dictionary. Try Online Lookup or Web Search."
+            launch {
+                isLoadingOffline = true
+                offlineNotFound = false
+                val offline = dictionaryEngine.lookupOffline(activeWord)
+                offlineResult = offline
+                offlineNotFound = offline == null
+                isLoadingOffline = false
+            }
+        } else {
+            offlineResult = null
+            offlineNotFound = false
+            isLoadingOffline = false
+        }
+
+        if (autoLookupBoth && onlineResult == null) {
+            launch {
+                isLoadingOnline = true
+                onlineError = null
+                dictionaryEngine.lookupOnline(activeWord)
+                    .onSuccess { onlineResult = it }
+                    .onFailure { onlineError = it.message ?: "Online dictionary unavailable" }
+                isLoadingOnline = false
             }
         }
     }
@@ -301,7 +323,7 @@ fun WordActionPopupSheet(
                         text = selectedText.trim(),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 2,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -401,21 +423,22 @@ fun WordActionPopupSheet(
                         tint = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Meaning",
+                        text = "Dictionary Meaning",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
                 if (activeWord.isNotBlank()) {
                     OutlinedButton(
+                        enabled = !isLoadingOnline,
                         onClick = {
                             scope.launch {
-                                isLoadingDefinition = true
-                                definitionError = null
+                                isLoadingOnline = true
+                                onlineError = null
                                 dictionaryEngine.lookupOnline(activeWord)
-                                    .onSuccess { definitionResult = it }
-                                    .onFailure { definitionError = it.message ?: "Online lookup failed" }
-                                isLoadingDefinition = false
+                                    .onSuccess { onlineResult = it }
+                                    .onFailure { onlineError = it.message ?: "Online lookup failed" }
+                                isLoadingOnline = false
                             }
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
@@ -423,98 +446,77 @@ fun WordActionPopupSheet(
                     ) {
                         Icon(Icons.Filled.Language, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Online Meaning")
+                        Text(if (onlineResult != null) "Refresh Online" else "Online Meaning")
                     }
                 }
             }
 
-            if (isLoadingDefinition) {
+            // Offline Dictionary Result / Loading
+            if (dictStatus.isDownloaded) {
+                if (isLoadingOffline) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text(
+                            text = "Searching offline dictionary for \"$activeWord\"...",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+
+                offlineResult?.let { result ->
+                    DictionaryDefinitionCard(
+                        result = result,
+                        modifier = Modifier.testTag("word_popup_offline_definition_card")
+                    )
+                }
+
+                if (offlineNotFound && !isLoadingOffline) {
+                    Text(
+                        text = "Offline Dictionary: \"$activeWord\" was not found.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Online Dictionary Result / Loading
+            if (isLoadingOnline) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 12.dp),
+                        .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Text("Looking up \"$activeWord\"...", style = MaterialTheme.typography.bodyMedium)
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "Searching online dictionary for \"$activeWord\"...",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                 }
             }
 
-            definitionResult?.let { result ->
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("word_popup_definition_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = result.matchedWord,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                result.phonetic?.let { ph ->
-                                    Text(
-                                        text = ph,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            Text(
-                                text = result.sourceLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        result.senses.forEach { sense ->
-                            Text(
-                                text = sense.partOfSpeech,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontStyle = FontStyle.Italic,
-                                color = MaterialTheme.colorScheme.secondary
-                            )
-                            sense.definitions.forEachIndexed { idx, def ->
-                                Text(
-                                    text = if (sense.definitions.size > 1) "${idx + 1}. $def" else def,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            sense.examples.firstOrNull()?.let { ex ->
-                                Text(
-                                    text = "\"$ex\"",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontStyle = FontStyle.Italic,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            definitionError?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            onlineResult?.let { result ->
+                DictionaryDefinitionCard(
+                    result = result,
+                    modifier = Modifier.testTag("word_popup_definition_card")
                 )
+            }
+
+            onlineError?.let { err ->
+                if (onlineResult == null && !isLoadingOnline) {
+                    Text(
+                        text = "Online Dictionary: $err",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             // Offline Dictionary download banner if not installed yet
@@ -527,6 +529,77 @@ fun WordActionPopupSheet(
                         }
                     }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DictionaryDefinitionCard(
+    result: DictionaryDefinitionResult,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = result.matchedWord,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    result.phonetic?.let { ph ->
+                        Text(
+                            text = ph,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = result.sourceLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            result.senses.forEach { sense ->
+                Text(
+                    text = sense.partOfSpeech,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontStyle = FontStyle.Italic,
+                    color = MaterialTheme.colorScheme.secondary
+                )
+                sense.definitions.forEachIndexed { idx, def ->
+                    Text(
+                        text = if (sense.definitions.size > 1) "${idx + 1}. $def" else def,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                sense.examples.firstOrNull()?.let { ex ->
+                    Text(
+                        text = "\"$ex\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontStyle = FontStyle.Italic,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

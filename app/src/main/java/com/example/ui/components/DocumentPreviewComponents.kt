@@ -6,6 +6,8 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -1750,11 +1752,19 @@ fun PdfDocumentViewer(
         }
     }
 
-    // Word selection & Selectable Page Text Sheet state
-    var selectedWordHighlight by remember(file.uriOrPath) { mutableStateOf<Pair<Int, DocumentWordBox>?>(null) }
+    val clipboardManager = LocalClipboardManager.current
+
+    // Inline multi-line text selection & Dictionary Search / Selectable Page Text Sheet state
+    var activePdfSelection by remember(file.uriOrPath) { mutableStateOf<PdfPageSelectionState?>(null) }
+    var isDraggingSelectionHandle by remember(file.uriOrPath) { mutableStateOf(false) }
     var lookupWordText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
     var showPageTextSheet by remember(file.uriOrPath) { mutableStateOf(false) }
     var pageTextSheetPageIndex by remember(file.uriOrPath) { mutableIntStateOf(0) }
+
+    BackHandler(enabled = activePdfSelection != null) {
+        activePdfSelection = null
+        isDraggingSelectionHandle = false
+    }
 
     DisposableEffect(file.uriOrPath) {
         onDispose {
@@ -2067,6 +2077,16 @@ fun PdfDocumentViewer(
 
             val activeMatch = searchMatches.getOrNull(activeMatchIndex)
 
+            fun currentSelectedText(): String {
+                val sel = activePdfSelection ?: return ""
+                val content = extractedPages[sel.pageIndex] ?: return ""
+                return DocumentOcrAndTextEngine.extractSelectedText(
+                    pageContent = content,
+                    startIndex = sel.normalizedStart,
+                    endIndex = sel.normalizedEnd
+                )
+            }
+
             // Vertical Continuous Scrollable Viewport (supports both PGZ ON and PGZ OFF!)
             PdfScrollableViewport(
                 pageCount = pageCount,
@@ -2088,7 +2108,88 @@ fun PdfDocumentViewer(
                 },
                 searchMatches = searchMatches,
                 activeSearchMatch = activeMatch,
-                selectedWordHighlight = selectedWordHighlight,
+                extractedPages = extractedPages,
+                activeSelection = activePdfSelection,
+                isDraggingSelectionHandle = isDraggingSelectionHandle,
+                onDraggingSelectionHandleChange = { isDraggingSelectionHandle = it },
+                onSelectionRangeChange = { pageIdx, startIdx, endIdx ->
+                    activePdfSelection = PdfPageSelectionState(
+                        pageIndex = pageIdx,
+                        startWordIndex = startIdx,
+                        endWordIndex = endIdx
+                    )
+                },
+                onSelectionCopy = {
+                    val text = currentSelectedText()
+                    if (text.isNotBlank()) {
+                        clipboardManager.setText(AnnotatedString(text))
+                        Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show()
+                    }
+                    activePdfSelection = null
+                },
+                onSelectionSearch = {
+                    val text = currentSelectedText()
+                    if (text.isNotBlank()) {
+                        if (dictionaryEngine != null) {
+                            lookupWordText = text
+                        } else {
+                            searchQuery = text
+                            onShowSearchBarChange(true)
+                            activePdfSelection = null
+                        }
+                    }
+                },
+                onSelectionSelectAll = { pageIdx ->
+                    val content = extractedPages[pageIdx]
+                    if (content != null && content.words.isNotEmpty()) {
+                        activePdfSelection = PdfPageSelectionState(
+                            pageIndex = pageIdx,
+                            startWordIndex = 0,
+                            endWordIndex = content.words.lastIndex
+                        )
+                    }
+                },
+                onSelectionFindInDoc = {
+                    val text = currentSelectedText()
+                    activePdfSelection = null
+                    if (text.isNotBlank()) {
+                        searchQuery = text.lineSequence().firstOrNull()?.trim().orEmpty().ifBlank { text }
+                        onShowSearchBarChange(true)
+                    }
+                },
+                onSelectionShare = {
+                    val text = currentSelectedText()
+                    activePdfSelection = null
+                    if (text.isNotBlank()) {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "Share text"))
+                        }
+                    }
+                },
+                onSelectionSearchWeb = {
+                    val text = currentSelectedText()
+                    activePdfSelection = null
+                    if (text.isNotBlank()) {
+                        val url = DictionaryEngine.buildWebSearchUrl(text)
+                        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        runCatching { context.startActivity(webIntent) }.onFailure {
+                            Toast.makeText(context, "No browser app available", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                onSelectionOpenPageText = { pageIdx ->
+                    activePdfSelection = null
+                    pageTextSheetPageIndex = pageIdx
+                    showPageTextSheet = true
+                },
+                onClearSelection = {
+                    activePdfSelection = null
+                    isDraggingSelectionHandle = false
+                },
                 onPageLongPress = { pageIdx, normX, normY ->
                     coroutineScope.launch {
                         var pageText = extractedPages[pageIdx]
@@ -2115,12 +2216,15 @@ fun PdfDocumentViewer(
                                 isRunningOcr = false
                             }
                         }
-                        val foundWord = pageText?.let {
-                            DocumentOcrAndTextEngine.findWordAt(it, normX, normY)
-                        }
-                        if (foundWord != null) {
-                            selectedWordHighlight = pageIdx to foundWord
-                            lookupWordText = foundWord.text
+                        val foundIndex = pageText?.let {
+                            DocumentOcrAndTextEngine.findWordIndexAt(it, normX, normY)
+                        } ?: -1
+                        if (foundIndex >= 0) {
+                            activePdfSelection = PdfPageSelectionState(
+                                pageIndex = pageIdx,
+                                startWordIndex = foundIndex,
+                                endWordIndex = foundIndex
+                            )
                         } else if (pageText != null && pageText.fullText.isNotBlank()) {
                             // Open selectable page text sheet if long-press missed a specific word
                             pageTextSheetPageIndex = pageIdx
@@ -2267,18 +2371,19 @@ fun PdfDocumentViewer(
                 }
             } // end AnimatedVisibility (bottom bar)
 
-            // Word Action & Dictionary Meaning Popup
+            // Word Action & Dictionary Meaning Popup (launched from inline "Search" pill with auto online + offline lookup)
             if (lookupWordText != null && dictionaryEngine != null) {
                 WordActionPopupSheet(
                     selectedText = lookupWordText!!,
                     dictionaryEngine = dictionaryEngine,
+                    autoLookupBoth = true,
                     onDismiss = {
                         lookupWordText = null
-                        selectedWordHighlight = null
+                        activePdfSelection = null
                     },
                     onSearchInDocument = { q ->
                         lookupWordText = null
-                        selectedWordHighlight = null
+                        activePdfSelection = null
                         searchQuery = q
                         onShowSearchBarChange(true)
                     }
@@ -2430,10 +2535,25 @@ internal fun PdfScrollableViewport(
     searchMatches: List<TextSearchMatch> = emptyList(),
     activeSearchMatch: TextSearchMatch? = null,
     selectedWordHighlight: Pair<Int, DocumentWordBox>? = null,
+    extractedPages: Map<Int, PageTextContent> = emptyMap(),
+    activeSelection: PdfPageSelectionState? = null,
+    isDraggingSelectionHandle: Boolean = false,
+    onDraggingSelectionHandleChange: (Boolean) -> Unit = {},
+    onSelectionRangeChange: (pageIndex: Int, startIndex: Int, endIndex: Int) -> Unit = { _, _, _ -> },
+    onSelectionCopy: () -> Unit = {},
+    onSelectionSearch: () -> Unit = {},
+    onSelectionSelectAll: (pageIndex: Int) -> Unit = {},
+    onSelectionFindInDoc: () -> Unit = {},
+    onSelectionShare: () -> Unit = {},
+    onSelectionSearchWeb: () -> Unit = {},
+    onSelectionOpenPageText: (pageIndex: Int) -> Unit = {},
+    onClearSelection: () -> Unit = {},
     onPageLongPress: ((pageIndex: Int, normX: Float, normY: Float) -> Unit)? = null
 ) {
     val latestDocScale by rememberUpdatedState(documentScale)
     val latestOnDocScaleChange by rememberUpdatedState(onDocumentScaleChange)
+    val latestHasSelection by rememberUpdatedState(activeSelection != null)
+    val latestOnClearSelection by rememberUpdatedState(onClearSelection)
     val horizontalScrollState = rememberScrollState()
 
     BoxWithConstraints(
@@ -2461,7 +2581,15 @@ internal fun PdfScrollableViewport(
                 }
             }
             .pointerInput(onToggleImmersive) {
-                detectTapGestures(onTap = { onToggleImmersive() })
+                detectTapGestures(
+                    onTap = {
+                        if (latestHasSelection) {
+                            latestOnClearSelection()
+                        } else {
+                            onToggleImmersive()
+                        }
+                    }
+                )
             }
     ) {
         val viewportWidthDp = maxWidth
@@ -2476,9 +2604,9 @@ internal fun PdfScrollableViewport(
         Box(modifier = contentWidthModifier) {
             LazyColumn(
                 state = listState,
-                // In page-wise mode, disable vertical scroll while a page is zoomed so user can pan the page.
-                // In whole-PDF zoom mode (PGZ OFF), vertical scroll stays ALWAYS enabled across the entire zoomed PDF!
-                userScrollEnabled = if (isPageWiseZoom) !isAnyPageZoomed else true,
+                // Freeze vertical scrolling while actively dragging a text-selection handle so line selection stays smooth.
+                // In page-wise mode, also disable vertical scroll while a page is zoomed so user can pan the page.
+                userScrollEnabled = !isDraggingSelectionHandle && (if (isPageWiseZoom) !isAnyPageZoomed else true),
                 modifier = if (!isPageWiseZoom && documentScale > 1.02f) {
                     Modifier
                         .width(viewportWidthDp * documentScale)
@@ -2508,6 +2636,10 @@ internal fun PdfScrollableViewport(
                     val selectedBoxOnPage = if (selectedWordHighlight?.first == pageIndex) {
                         selectedWordHighlight.second
                     } else null
+                    val selectionOnPage = if (activeSelection?.pageIndex == pageIndex) {
+                        activeSelection
+                    } else null
+                    val pageTextContent = extractedPages[pageIndex]
 
                     PdfPageItem(
                         sessionKey = sessionKey,
@@ -2522,6 +2654,21 @@ internal fun PdfScrollableViewport(
                         highlightBoxes = pageMatches.flatMap { it.wordBoxes },
                         activeHighlightBoxes = activeBoxesOnPage,
                         selectedWordBox = selectedBoxOnPage,
+                        pageTextContent = pageTextContent,
+                        pageSelection = selectionOnPage,
+                        isDraggingSelectionHandle = isDraggingSelectionHandle,
+                        onDraggingSelectionHandleChange = onDraggingSelectionHandleChange,
+                        onSelectionRangeChange = { startIdx, endIdx ->
+                            onSelectionRangeChange(pageIndex, startIdx, endIdx)
+                        },
+                        onSelectionCopy = onSelectionCopy,
+                        onSelectionSearch = onSelectionSearch,
+                        onSelectionSelectAll = { onSelectionSelectAll(pageIndex) },
+                        onSelectionFindInDoc = onSelectionFindInDoc,
+                        onSelectionShare = onSelectionShare,
+                        onSelectionSearchWeb = onSelectionSearchWeb,
+                        onSelectionOpenPageText = { onSelectionOpenPageText(pageIndex) },
+                        onClearSelection = onClearSelection,
                         onTransformUpdate = { reducer ->
                             val current = pageTransforms[pageIndex] ?: PdfPageTransform()
                             val next = reducer(current)
@@ -2534,7 +2681,13 @@ internal fun PdfScrollableViewport(
                         onWholeDocDoubleTap = {
                             latestOnDocScaleChange(if (latestDocScale > 1.05f) 1f else 2.2f)
                         },
-                        onSingleTap = onToggleImmersive,
+                        onSingleTap = {
+                            if (latestHasSelection) {
+                                latestOnClearSelection()
+                            } else {
+                                onToggleImmersive()
+                            }
+                        },
                         onLongPressNormalized = onPageLongPress?.let { cb ->
                             { nx, ny -> cb(pageIndex, nx, ny) }
                         }
@@ -2622,6 +2775,19 @@ private fun PdfPageItem(
     highlightBoxes: List<DocumentWordBox> = emptyList(),
     activeHighlightBoxes: List<DocumentWordBox> = emptyList(),
     selectedWordBox: DocumentWordBox? = null,
+    pageTextContent: PageTextContent? = null,
+    pageSelection: PdfPageSelectionState? = null,
+    isDraggingSelectionHandle: Boolean = false,
+    onDraggingSelectionHandleChange: (Boolean) -> Unit = {},
+    onSelectionRangeChange: (startIndex: Int, endIndex: Int) -> Unit = { _, _ -> },
+    onSelectionCopy: () -> Unit = {},
+    onSelectionSearch: () -> Unit = {},
+    onSelectionSelectAll: () -> Unit = {},
+    onSelectionFindInDoc: () -> Unit = {},
+    onSelectionShare: () -> Unit = {},
+    onSelectionSearchWeb: () -> Unit = {},
+    onSelectionOpenPageText: () -> Unit = {},
+    onClearSelection: () -> Unit = {},
     onTransformUpdate: ((PdfPageTransform) -> PdfPageTransform) -> Unit,
     onWholeDocDoubleTap: () -> Unit = {},
     onSingleTap: () -> Unit = {},
@@ -2630,7 +2796,9 @@ private fun PdfPageItem(
     val currentTransform by rememberUpdatedState(transform)
     val latestOnTransformUpdate by rememberUpdatedState(onTransformUpdate)
     val latestOnWholeDocDoubleTap by rememberUpdatedState(onWholeDocDoubleTap)
+    val latestOnSingleTap by rememberUpdatedState(onSingleTap)
     val latestOnLongPress by rememberUpdatedState(onLongPressNormalized)
+    val latestIsDraggingHandle by rememberUpdatedState(isDraggingSelectionHandle)
     val scale = transform.scale
     val offsetX = transform.offsetX
     val offsetY = transform.offsetY
@@ -2682,13 +2850,25 @@ private fun PdfPageItem(
             .aspectRatio(dimension.aspectRatio)
     }
 
+    val selectionLineRects = remember(pageTextContent, pageSelection) {
+        if (pageTextContent != null && pageSelection != null) {
+            DocumentOcrAndTextEngine.computeSelectionLineRects(
+                pageContent = pageTextContent,
+                startIndex = pageSelection.normalizedStart,
+                endIndex = pageSelection.normalizedEnd
+            )
+        } else {
+            emptyList()
+        }
+    }
+
     Card(
         modifier = cardSizeModifier
             .testTag("pdf_page_$pageIndex")
             .semantics { stateDescription = "${(effectiveReportedScale * 100).roundToInt()}%" }
             .pointerInput(pageIndex, isPageWiseZoom) {
                 detectTapGestures(
-                    onTap = { onSingleTap() },
+                    onTap = { latestOnSingleTap() },
                     onLongPress = { tapOffset ->
                         val cb = latestOnLongPress ?: return@detectTapGestures
                         if (size.width > 0 && size.height > 0) {
@@ -2736,6 +2916,9 @@ private fun PdfPageItem(
                         awaitFirstDown(requireUnconsumed = false)
                         do {
                             val event = awaitPointerEvent()
+                            if (latestIsDraggingHandle || event.changes.any { it.isConsumed }) {
+                                continue
+                            }
                             val pointerCount = event.changes.count { it.pressed }
                             val shouldTransform = currentTransform.scale > 1.05f || pointerCount >= 2
                             if (shouldTransform) {
@@ -2776,59 +2959,91 @@ private fun PdfPageItem(
     ) {
         if (pageBitmap != null) {
             val primaryColor = MaterialTheme.colorScheme.primary
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer {
-                        if (isPageWiseZoom) {
-                            scaleX = scale
-                            scaleY = scale
-                            translationX = offsetX
-                            translationY = offsetY
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Transformed PDF page layer (image + search highlights + continuous selection highlights)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            if (isPageWiseZoom) {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offsetX
+                                translationY = offsetY
+                            }
                         }
-                    }
-            ) {
-                Image(
-                    bitmap = pageBitmap!!.asImageBitmap(),
-                    contentDescription = "PDF Page ${pageIndex + 1}",
-                    colorFilter = colorFilter,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit
-                )
+                ) {
+                    Image(
+                        bitmap = pageBitmap!!.asImageBitmap(),
+                        contentDescription = "PDF Page ${pageIndex + 1}",
+                        colorFilter = colorFilter,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Fit
+                    )
 
-                // Draw search match highlights & selected word box aligned to the page
-                if (highlightBoxes.isNotEmpty() || activeHighlightBoxes.isNotEmpty() || selectedWordBox != null) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val w = size.width
-                        val h = size.height
-                        highlightBoxes.forEach { box ->
-                            drawRect(
-                                color = Color(0x66FFEB3B),
-                                topLeft = Offset(box.left * w, box.top * h),
-                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
-                            )
-                        }
-                        activeHighlightBoxes.forEach { box ->
-                            drawRect(
-                                color = Color(0x88FF9800),
-                                topLeft = Offset(box.left * w, box.top * h),
-                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
-                            )
-                        }
-                        selectedWordBox?.let { box ->
-                            drawRect(
-                                color = primaryColor.copy(alpha = 0.28f),
-                                topLeft = Offset(box.left * w, box.top * h),
-                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
-                            )
-                            drawRect(
-                                color = primaryColor,
-                                topLeft = Offset(box.left * w, box.top * h),
-                                size = Size((box.right - box.left) * w, (box.bottom - box.top) * h),
-                                style = Stroke(width = 2.5f)
-                            )
+                    // Draw search match highlights & legacy selected word box aligned to the page
+                    if (highlightBoxes.isNotEmpty() || activeHighlightBoxes.isNotEmpty() || selectedWordBox != null) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val w = size.width
+                            val h = size.height
+                            highlightBoxes.forEach { box ->
+                                drawRect(
+                                    color = Color(0x66FFEB3B),
+                                    topLeft = Offset(box.left * w, box.top * h),
+                                    size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
+                                )
+                            }
+                            activeHighlightBoxes.forEach { box ->
+                                drawRect(
+                                    color = Color(0x88FF9800),
+                                    topLeft = Offset(box.left * w, box.top * h),
+                                    size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
+                                )
+                            }
+                            selectedWordBox?.let { box ->
+                                drawRect(
+                                    color = primaryColor.copy(alpha = 0.28f),
+                                    topLeft = Offset(box.left * w, box.top * h),
+                                    size = Size((box.right - box.left) * w, (box.bottom - box.top) * h)
+                                )
+                                drawRect(
+                                    color = primaryColor,
+                                    topLeft = Offset(box.left * w, box.top * h),
+                                    size = Size((box.right - box.left) * w, (box.bottom - box.top) * h),
+                                    style = Stroke(width = 2.5f)
+                                )
+                            }
                         }
                     }
+
+                    // Continuous multi-line selection highlight rects aligned 1:1 with the page bitmap
+                    if (selectionLineRects.isNotEmpty()) {
+                        PdfSelectionHighlightCanvas(
+                            selectionRects = selectionLineRects,
+                            highlightColor = primaryColor.copy(alpha = 0.30f)
+                        )
+                    }
+                }
+
+                // Unscaled crisp teardrop handles + floating inline toolbar overlay
+                if (pageSelection != null && pageTextContent != null && pageTextContent.words.isNotEmpty()) {
+                    PdfInlineSelectionOverlay(
+                        pageContent = pageTextContent,
+                        selection = pageSelection,
+                        transform = transform,
+                        isPageWiseZoom = isPageWiseZoom,
+                        isDraggingHandle = isDraggingSelectionHandle,
+                        onDraggingHandleChange = onDraggingSelectionHandleChange,
+                        onSelectionRangeChange = onSelectionRangeChange,
+                        onCopy = onSelectionCopy,
+                        onSearch = onSelectionSearch,
+                        onSelectAll = onSelectionSelectAll,
+                        onFindInDocument = onSelectionFindInDoc,
+                        onShare = onSelectionShare,
+                        onSearchWeb = onSelectionSearchWeb,
+                        onOpenPageTextSheet = onSelectionOpenPageText,
+                        onClearSelection = onClearSelection
+                    )
                 }
             }
         } else {

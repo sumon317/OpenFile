@@ -252,15 +252,22 @@ class DictionaryEngine(
     suspend fun indexFromJsonStream(inputStream: InputStream): Int = withContext(Dispatchers.IO) {
         val tempDb = File(dictDir, "english_dict.tmp.db")
         if (tempDb.exists()) tempDb.delete()
-        val tempJournal = File(dictDir, "english_dict.tmp.db-journal")
-        if (tempJournal.exists()) tempJournal.delete()
+        File(dictDir, "english_dict.tmp.db-journal").delete()
+        File(dictDir, "english_dict.tmp.db-wal").delete()
+        File(dictDir, "english_dict.tmp.db-shm").delete()
 
         var inserted = 0
         try {
             val db = SQLiteDatabase.openOrCreateDatabase(tempDb, null)
             db.use { sqlite ->
-                sqlite.execSQL("PRAGMA synchronous = OFF")
-                sqlite.execSQL("PRAGMA journal_mode = MEMORY")
+                // PRAGMA statements that return a result row (e.g. journal_mode) must use rawQuery
+                // on Android's SQLiteDatabase; execSQL throws SQLiteException on result-returning PRAGMAs.
+                runCatching {
+                    sqlite.rawQuery("PRAGMA synchronous = OFF", null).use { it.moveToFirst() }
+                }
+                runCatching {
+                    sqlite.rawQuery("PRAGMA journal_mode = MEMORY", null).use { it.moveToFirst() }
+                }
                 sqlite.execSQL(
                     """
                     CREATE TABLE IF NOT EXISTS entries (

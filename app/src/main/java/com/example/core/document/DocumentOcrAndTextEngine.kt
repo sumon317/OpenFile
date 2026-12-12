@@ -347,27 +347,27 @@ object DocumentOcrAndTextEngine {
     }
 
     /**
-     * Finds the word box directly beneath normalized page coordinates `(normX, normY)`,
-     * falling back to the nearest word within [hitTolerance].
+     * Finds the index of the word box directly beneath normalized page coordinates `(normX, normY)`,
+     * falling back to the nearest word within [hitTolerance], or `-1` if none matches.
      */
-    fun findWordAt(
+    fun findWordIndexAt(
         pageContent: PageTextContent,
         normX: Float,
         normY: Float,
-        hitTolerance: Float = 0.03f
-    ): DocumentWordBox? {
-        if (pageContent.words.isEmpty()) return null
+        hitTolerance: Float = 0.035f
+    ): Int {
+        if (pageContent.words.isEmpty()) return -1
         // Exact hit first (with a tiny vertical padding for easier thumb long-press)
-        val exact = pageContent.words.firstOrNull { box ->
+        val exactIndex = pageContent.words.indexOfFirst { box ->
             normX in (box.left - 0.008f)..(box.right + 0.008f) &&
                 normY in (box.top - 0.012f)..(box.bottom + 0.012f)
         }
-        if (exact != null) return exact
+        if (exactIndex >= 0) return exactIndex
 
         // Nearest box within hitTolerance
-        var best: DocumentWordBox? = null
+        var bestIndex = -1
         var bestDist = Float.MAX_VALUE
-        for (box in pageContent.words) {
+        pageContent.words.forEachIndexed { index, box ->
             val dx = when {
                 normX < box.left -> box.left - normX
                 normX > box.right -> normX - box.right
@@ -381,9 +381,167 @@ object DocumentOcrAndTextEngine {
             val dist = dx + dy
             if (dist <= hitTolerance && dist < bestDist) {
                 bestDist = dist
-                best = box
+                bestIndex = index
             }
         }
-        return best
+        return bestIndex
+    }
+
+    /**
+     * Finds the word box directly beneath normalized page coordinates `(normX, normY)`,
+     * falling back to the nearest word within [hitTolerance].
+     */
+    fun findWordAt(
+        pageContent: PageTextContent,
+        normX: Float,
+        normY: Float,
+        hitTolerance: Float = 0.035f
+    ): DocumentWordBox? {
+        val index = findWordIndexAt(pageContent, normX, normY, hitTolerance)
+        return pageContent.words.getOrNull(index)
+    }
+
+    /**
+     * Line-aware nearest word lookup used while dragging inline text-selection handles.
+     * Always returns a valid index in `0..words.lastIndex` when `words` is non-empty, or `-1` if empty.
+     * Heavily favors words on the same horizontal line before snapping to adjacent lines.
+     */
+    fun findNearestWordIndex(
+        pageContent: PageTextContent,
+        normX: Float,
+        normY: Float
+    ): Int {
+        val words = pageContent.words
+        if (words.isEmpty()) return -1
+
+        // 1. Prefer words whose vertical span contains normY (dragging along a line)
+        var bestSameLineIdx = -1
+        var bestSameLineDx = Float.MAX_VALUE
+        words.forEachIndexed { index, box ->
+            val verticalPad = ((box.bottom - box.top) * 0.35f).coerceAtLeast(0.006f)
+            if (normY in (box.top - verticalPad)..(box.bottom + verticalPad)) {
+                val dx = when {
+                    normX < box.left -> box.left - normX
+                    normX > box.right -> normX - box.right
+                    else -> 0f
+                }
+                if (dx < bestSameLineDx) {
+                    bestSameLineDx = dx
+                    bestSameLineIdx = index
+                }
+            }
+        }
+        if (bestSameLineIdx >= 0) return bestSameLineIdx
+
+        // 2. Otherwise pick the word with minimal line-weighted distance (dy weighted 5x over dx)
+        var bestIdx = 0
+        var bestScore = Float.MAX_VALUE
+        words.forEachIndexed { index, box ->
+            val dx = when {
+                normX < box.left -> box.left - normX
+                normX > box.right -> normX - box.right
+                else -> 0f
+            }
+            val dy = when {
+                normY < box.top -> box.top - normY
+                normY > box.bottom -> normY - box.bottom
+                else -> 0f
+            }
+            val score = dy * 5f + dx
+            if (score < bestScore) {
+                bestScore = score
+                bestIdx = index
+            }
+        }
+        return bestIdx
+    }
+
+    private fun isSameVisualLine(prev: DocumentWordBox, curr: DocumentWordBox): Boolean {
+        val prevMidY = (prev.top + prev.bottom) * 0.5f
+        val currMidY = (curr.top + curr.bottom) * 0.5f
+        val avgHeight = ((prev.bottom - prev.top) + (curr.bottom - curr.top)) * 0.5f
+        val verticalThreshold = maxOf(avgHeight * 0.6f, 0.008f)
+        val verticallyAligned = kotlin.math.abs(currMidY - prevMidY) <= verticalThreshold
+        val progressesRight = curr.left >= prev.left - 0.015f
+        return verticallyAligned && progressesRight
+    }
+
+    /**
+     * Reconstructs clean multi-word / multi-line text for the inclusive range `[startIndex, endIndex]`,
+     * joining words on the same line with spaces and distinct lines with newlines.
+     */
+    fun extractSelectedText(
+        pageContent: PageTextContent,
+        startIndex: Int,
+        endIndex: Int
+    ): String {
+        val words = pageContent.words
+        if (words.isEmpty()) return ""
+        val lo = minOf(startIndex, endIndex).coerceIn(0, words.lastIndex)
+        val hi = maxOf(startIndex, endIndex).coerceIn(0, words.lastIndex)
+        val sb = StringBuilder()
+        for (i in lo..hi) {
+            val curr = words[i]
+            if (i > lo) {
+                val prev = words[i - 1]
+                if (isSameVisualLine(prev, curr)) {
+                    sb.append(' ')
+                } else {
+                    sb.append('\n')
+                }
+            }
+            sb.append(curr.text)
+        }
+        return sb.toString().trim()
+    }
+
+    /**
+     * Merges consecutive selected word boxes on the same visual line into continuous
+     * highlight rectangles for smooth native-style PDF text selection rendering.
+     */
+    fun computeSelectionLineRects(
+        pageContent: PageTextContent,
+        startIndex: Int,
+        endIndex: Int
+    ): List<NormalizedSelectionRect> {
+        val words = pageContent.words
+        if (words.isEmpty()) return emptyList()
+        val lo = minOf(startIndex, endIndex).coerceIn(0, words.lastIndex)
+        val hi = maxOf(startIndex, endIndex).coerceIn(0, words.lastIndex)
+
+        val rects = mutableListOf<NormalizedSelectionRect>()
+        var curLeft = words[lo].left
+        var curTop = words[lo].top
+        var curRight = words[lo].right
+        var curBottom = words[lo].bottom
+        var prevWord = words[lo]
+
+        for (i in (lo + 1)..hi) {
+            val curr = words[i]
+            val sameLine = isSameVisualLine(prevWord, curr) && (curr.left - prevWord.right) <= 0.14f
+            if (sameLine) {
+                curLeft = minOf(curLeft, curr.left)
+                curTop = minOf(curTop, curr.top)
+                curRight = maxOf(curRight, curr.right)
+                curBottom = maxOf(curBottom, curr.bottom)
+            } else {
+                rects.add(NormalizedSelectionRect(curLeft, curTop, curRight, curBottom))
+                curLeft = curr.left
+                curTop = curr.top
+                curRight = curr.right
+                curBottom = curr.bottom
+            }
+            prevWord = curr
+        }
+        rects.add(NormalizedSelectionRect(curLeft, curTop, curRight, curBottom))
+        return rects
     }
 }
+
+data class NormalizedSelectionRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+)
+
