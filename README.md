@@ -14,7 +14,7 @@
   </a>
 </p>
 
-**OpenFile** (`com.openfile.manager`) is a fast, privacy-first, capability-aware file manager for Android built with **Kotlin** and **Jetpack Compose (Material 3)**. It unifies local internal storage, removable SD cards & USB OTG drives, restricted `/Android/obb` & `/Android/data` app directories, multi-format archives, LAN network shares (`FTP`, `FTPS`, `SFTP`, `SMB2/3`), and an embedded Wi-Fi FTP Server into a single 60/120fps interface.
+**OpenFile** (`com.openfile.manager`) is a fast, privacy-first, capability-aware file manager **and media studio** for Android built with **Kotlin** and **Jetpack Compose (Material 3)**. It unifies local internal storage, removable SD cards & USB OTG drives, restricted `/Android/obb` & `/Android/data` app directories, multi-format archives, LAN network shares (`FTP`, `FTPS`, `SFTP`, `SMB2/3`), and an embedded Wi-Fi FTP Server into a single 60/120fps interface — and doubles as a document suite (PDF, Office, comics, code), a media player (music with DSP equalizer, video with FFmpeg + ASS subtitles), a photo studio (editor, background remover, collage, batch tools), and an app manager.
 
 ---
 
@@ -87,6 +87,7 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 ### 1. Complete Local & Scoped Storage Access
 - **Full Internal & External Storage**: Browse `/storage/emulated/0`, physical SD cards, and USB OTG volumes via `StorageManager` and `MANAGE_EXTERNAL_STORAGE` (*All Files Access* on Android 11+).
 - **`/Android/obb` & `/Android/data` Support**: Automatically discovers installed app package directories inside `/Android/obb` and `/Android/data`, launches targeted 1-tap SAF folder grants (`DocumentsContract.EXTRA_INITIAL_URI`), and supports root (`su`) fallback on rooted devices.
+- **Recursive Search & Recent Files**: Instant nested-folder search with query highlighting, persisted search history, and a Recently Opened list with one-tap access.
 - **Adaptive Responsive UI**: Symmetrical 3-column category dashboard on phones, collapsible navigation drawer, and canonical two-pane inspector + persistent `NavigationRail` on tablets and foldables.
 
 ### 2. Conflict-Safe File Transfer & Integrity Engine
@@ -100,18 +101,47 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 - **Create Archives**: Compress any selection of files and folders into `ZIP`, `TAR`, `TAR.GZ`, or `TAR.XZ`.
 - **Security**: Enforces canonical path validation (`validateSafeTargetFile`) to block `../../` Zip-Slip path traversal attacks.
 
-### 4. Network File Sharing & Remote Clients
-- **Access from PC (Wi-Fi FTP / FTPS Server)**: Foreground service FTP server (`FtpServerForegroundService`) with configurable port (`2121`), passive port range, read/write permissions, explicit TLS, and strict canonical root sandboxing.
-- **Remote Network Clients**: Connect to remote **FTP / FTPS** (`Apache Commons Net`), **SFTP** (`JSch` with interactive `SHA-256` SSH host-key verification and pinning), and **SMB2/3** (`SMBJ` for Windows/NAS shares) with built-in LAN host discovery.
+### 4. Document Suite & Built-In Viewers
+- **PDF Viewer**: Fast page rendering with page-wise zoom, a full-screen scrubber mode, and support sheets for outlines, search, and page tools.
+- **Office Documents**: `DOCX`/`DOC`, `XLSX`/`XLS`, `PPTX`/`PPT`, and `ODT`/`ODS`/`ODP`/`ODF` through dedicated Word, spreadsheet, and presentation parsers.
+- **Comics & Markdown**: `CBZ`/`CBR` comic browsing and Markdown rendering.
+- **Code & Text Viewer/Editor**: Line-numbered editing for `TXT`, `MD`, `JSON`, `XML`, `YAML`, `CSV`, `HTML`, and source code (`KT`, `JAVA`, `PY`, `JS`, `TS`, `C`, `CPP`, `RS`, `GO`, `RB`, `PHP`, `SQL`, `GRADLE`, …) with save support.
+- **OCR & Text Extraction**: On-device ML Kit text recognition and PDFBox text extraction from PDFs and images.
+- **Dictionary & Word Selection**: Select any word while reading to look it up in the built-in dictionary popup.
 
-### 5. Storage Analyzer & Parallel Duplicate Finder
-- **Visual Breakdown**: Inspect storage usage by category and locate large space-hogging files.
+### 5. Media Studio (Music & Video)
+- **Music Player**: Album-art player with queue management, shuffle/repeat, favorites, animated audio progress bars, and a vinyl mode.
+- **Equalizer & DSP**: Studio equalizer built on modern `Spatializer` and `AudioAttributes` audio effects.
+- **Video Player**: Media3 + NextLib FFmpeg decoding with libass-styled `ASS`/`SSA` subtitles, multi-audio track switching, playback speed, rotate, aspect-ratio lock, and Picture-in-Picture.
+- **Mini Player & Background Playback**: Persistent mini player while browsing, with a media foreground service for playback outside the app.
+
+### 6. Photo & Image Tools
+- **Image Editor**: Crop, rotate/flip, exposure/brightness/contrast/saturation/warmth/vignette/sharpness adjustments, drawing tools (pen, highlighter, arrow, rectangle, oval, pixelate), and text overlays.
+- **Background Remover**: ML Kit subject and selfie segmentation to cut subjects out of photos.
+- **Collage Studio**: Layout presets, aspect ratios, and fit modes for multi-photo collages.
+- **Multi-Photo Batch Tools**: Convert photos to PDF, stitch images, generate contact sheets, and batch convert/resize, rotate, filter, or watermark.
+
+### 7. App Manager & Personalization
+- **Apps & APKs**: Lists installed apps and APK files, installs packages via Android's `PackageInstaller` (with session callback receiver), and opens app-info/uninstall flows.
+- **10 Launcher Icon Styles**: Switch the adaptive launcher icon (`Aurora`, `Classic`, `Cyber`, `Emerald`, `Minimal`, `Mono`, `Obsidian`, `Sakura`, `Sunset`, `Cobalt`) via `<activity-alias>` entries.
+- **12 Theme Palettes × 4 Color Modes**: `System`, `Light`, `Dark`, and `AMOLED` modes with 12 curated palettes (Professional, Cute & Cozy, Vibrant) plus Android 12+ Dynamic Color.
+
+### 8. File Password Protection
+- **Encrypted Containers**: Lock any file into a password-protected `.oflock` container that opens transparently in the built-in viewers after unlocking.
+- **PDF Password Protection**: Add or remove passwords on PDF files via PDFBox standard security.
+
+### 9. Network File Sharing & Remote Clients
+- **Access from PC (Wi-Fi FTP / FTPS Server)**: Foreground service FTP server (`FtpServerForegroundService`) with configurable port (`2121`), passive port range, read/write permissions, explicit TLS, and strict canonical root sandboxing.
+- **Remote Network Clients**: Connect to remote **FTP / FTPS** (`Apache Commons Net`), **SFTP** (`JSch` with interactive `SHA-256` SSH host-key verification and pinning), and **SMB2/3** (`SMBJ` for Windows/NAS shares) with mDNS LAN host discovery and Keystore-encrypted credentials.
+
+### 10. Storage Analyzer & Parallel Duplicate Finder
+- **Visual Breakdown**: Inspect storage usage by category with charts and locate large space-hogging files.
 - **Two-Stage Parallel Duplicate Detection**: Groups candidate files by byte size, performs a fast 4 KB head+tail partial hash pass, and verifies exact matches with full `SHA-256` digests across CPU cores.
 
-### 6. High-Frame-Rate (60/120fps) Compose Architecture
+### 11. High-Frame-Rate (60/120fps) Compose Architecture
 - **Zero-Jank Lazy Lists**: Stable item keys, `contentType` reuse, hoisted `CompositionLocal`s, unified draw-phase selection highlights, `ThreadLocal` + ring-buffer date formatting cache, and `RGB_565` hardware-backed `Coil` thumbnails.
 - **Zero-Syscall MediaStore Indexing**: Direct cursor-to-model mapping and single-pass shared supplemental directory caching.
-- **Material 3 Themes**: Instant 0ms switching between `System`, `Light`, `Dark`, and `Pure Black (AMOLED)` themes with optional Android 12+ Dynamic Color.
+
 
 ---
 
@@ -120,14 +150,16 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 | Layer | Technology |
 | :--- | :--- |
 | **Language & Concurrency** | Kotlin `2.2.10`, Kotlin Coroutines & `StateFlow` |
-| **UI & Design System** | Jetpack Compose (BOM `2026.01.01`), Material 3, Adaptive Navigation |
-| **Local Persistence** | Room Database (`2.8.4` w/ KSP), Jetpack DataStore Preferences (`1.1.7`) |
-| **Security & Credentials** | Android Keystore `AES/GCM/NoPadding` (`KeystoreCredentialVault`) |
-| **Networking & Update Engine** | OkHttp `4.12.0`, Moshi `1.15.2`, Native GitHub Releases Updater (`AppUpdateEngine`) |
-| **Archive Formats** | Apache Commons Compress `1.26.1`, Tukaani XZ `1.9` (`7Z`, `ZIP`, `TAR`, `GZ`, `XZ`) |
-| **Network Protocols** | Apache Commons Net `3.10.0` (`FTP`/`FTPS`), JSch `0.2.17` (`SFTP`), SMBJ `0.13.0` (`SMB2/3`) |
-| **Image Loading** | Coil Compose `2.7.0` (`RGB_565` hardware bitmaps) |
-| **Testing** | JUnit 4, Robolectric `4.16`, Compose UI Test, AndroidX Runner / Espresso |
+| **UI & Design System** | Jetpack Compose (BOM `2024.09.00`), Material 3, Adaptive Navigation |
+| **Local Persistence** | Room Database (`2.7.0` w/ KSP), Jetpack DataStore Preferences (`1.1.7`) |
+| **Security & Credentials** | Android Keystore `AES/GCM/NoPadding` (`KeystoreCredentialVault`), `.oflock` encrypted containers |
+| **Networking & Update Engine** | OkHttp `4.10.0`, Moshi `1.15.2`, Native GitHub Releases Updater (`AppUpdateEngine`) |
+| **Archive Formats** | Apache Commons Compress `1.27.1`, Tukaani XZ `1.10`, Zip4j `2.11.6` (`7Z`, `ZIP`, `TAR`, `GZ`, `XZ`) |
+| **Network Protocols** | Apache Commons Net `3.11.1` (`FTP`/`FTPS`), JSch `0.2.21` (`SFTP`), SMBJ `0.13.0` (`SMB2/3`) |
+| **Media Engine** | AndroidX Media3 `1.11.1` + NextLib FFmpeg/libass (`ASS`/`SSA` subtitles, multi-audio) |
+| **Documents & On-Device ML** | PDFBox-Android `2.0.27.0`, ML Kit Text Recognition `16.0.1`, Subject & Selfie Segmentation |
+| **Image Pipeline** | Coil Compose `2.7.0` (`RGB_565` hardware bitmaps), ExifInterface-backed editor |
+| **Testing** | JUnit 4, Robolectric `4.16.1`, Compose UI Test, AndroidX Runner / Espresso |
 
 ---
 
@@ -163,3 +195,5 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 ## 🔒 Privacy & Security
 - **Zero Telemetry**: No analytics, no crash-reporting SDKs, and no advertisement libraries.
 - **Hardware-Backed Secrets**: All FTP, SFTP, and SMB credentials are encrypted using `AES-256-GCM` keys stored in the Android Keystore (`KeystoreCredentialVault`).
+- **On-Device Intelligence**: OCR, subject segmentation, and document parsing run locally on the device through ML Kit and PDFBox — file contents are not sent to a server.
+- **Encrypted File Containers**: Password-protected `.oflock` files and secured PDFs stay encrypted at rest until you unlock them.
