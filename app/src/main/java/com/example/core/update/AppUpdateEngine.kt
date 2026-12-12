@@ -15,6 +15,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
@@ -295,6 +296,36 @@ class AppUpdateEngine(private val context: Context) {
             return host in TRUSTED_RELEASE_DOWNLOAD_HOSTS
         }
 
+        /**
+         * This device's ABIs in preference order (most preferred first). Returns an empty
+         * list in plain JVM tests where [android.os.Build] is unavailable.
+         */
+        internal fun currentDeviceAbis(): List<String> =
+            runCatching { Build.SUPPORTED_ABIS.toList() }
+                .getOrDefault(emptyList())
+                .map { it.lowercase(Locale.ROOT) }
+
+        private val KNOWN_ABI_TOKENS =
+            listOf("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86", "mips64", "mips")
+
+        /**
+         * Ranks a release APK asset for a device with the given ABI preference list.
+         * A higher score wins: an ABI-specific APK matching the device's most preferred
+         * ABI beats a universal APK, and an APK built for an unsupported ABI scores 0
+         * so it is never selected.
+         */
+        internal fun scoreApkAsset(name: String, deviceAbis: List<String>): Int {
+            val lower = name.lowercase(Locale.ROOT)
+            val releaseBoost = if (lower.contains("release")) 10 else 0
+            val abiIndex = deviceAbis.indexOfFirst { lower.contains(it) }
+            val hasAbiToken = KNOWN_ABI_TOKENS.any { lower.contains(it) }
+            return when {
+                abiIndex >= 0 -> 200 - abiIndex + releaseBoost
+                !hasAbiToken -> 100 + releaseBoost
+                else -> 0
+            }
+        }
+
         fun sanitizeUpdatePathSegment(raw: String, fallback: String): String {
             val cleaned = raw
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
@@ -349,22 +380,28 @@ class AppUpdateEngine(private val context: Context) {
         private val mapType = Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
         private val listType = Types.newParameterizedType(List::class.java, mapType)
 
-        fun parseReleaseJson(jsonStr: String): GitHubReleaseInfo? {
+        fun parseReleaseJson(
+            jsonStr: String,
+            deviceAbis: List<String> = currentDeviceAbis()
+        ): GitHubReleaseInfo? {
             if (jsonStr.isBlank()) return null
             return runCatching {
                 val adapter = moshi.adapter<Map<String, Any?>>(mapType)
                 val obj = adapter.fromJson(jsonStr) ?: return null
-                parseReleaseMap(obj)
+                parseReleaseMap(obj, deviceAbis)
             }.getOrNull()
         }
 
-        fun parseReleasesArrayJson(jsonArrayStr: String): GitHubReleaseInfo? {
+        fun parseReleasesArrayJson(
+            jsonArrayStr: String,
+            deviceAbis: List<String> = currentDeviceAbis()
+        ): GitHubReleaseInfo? {
             if (jsonArrayStr.isBlank()) return null
             return runCatching {
                 val adapter = moshi.adapter<List<Map<String, Any?>>>(listType)
                 val list = adapter.fromJson(jsonArrayStr) ?: return null
                 for (obj in list) {
-                    val parsed = parseReleaseMap(obj)
+                    val parsed = parseReleaseMap(obj, deviceAbis)
                     if (parsed != null) return@runCatching parsed
                 }
                 null
@@ -372,7 +409,7 @@ class AppUpdateEngine(private val context: Context) {
         }
 
         @Suppress("UNCHECKED_CAST")
-        private fun parseReleaseMap(obj: Map<String, Any?>): GitHubReleaseInfo? {
+        private fun parseReleaseMap(obj: Map<String, Any?>, deviceAbis: List<String>): GitHubReleaseInfo? {
             if (obj["draft"] as? Boolean == true) return null
             val tagName = (obj["tag_name"] as? String)?.trim().orEmpty()
             if (tagName.isEmpty()) return null
@@ -381,6 +418,7 @@ class AppUpdateEngine(private val context: Context) {
             var chosenName = ""
             var chosenUrl = ""
             var chosenSize = 0L
+            var bestScore = 0
 
             for (asset in assets) {
                 val name = (asset["name"] as? String).orEmpty()
@@ -397,15 +435,18 @@ class AppUpdateEngine(private val context: Context) {
                     continue
                 }
 
-                if (name.endsWith(".apk", ignoreCase = true) && isTrustedReleaseDownloadUrl(downloadUrl)) {
-                    val isPreferredReleaseApk = name.contains("release", ignoreCase = true) ||
-                        chosenUrl.isEmpty()
-                    if (isPreferredReleaseApk) {
-                        chosenName = name
-                        chosenUrl = downloadUrl
-                        chosenSize = (asset["size"] as? Number)?.toLong() ?: 0L
-                        if (name.contains("release", ignoreCase = true)) break
-                    }
+                if (!name.endsWith(".apk", ignoreCase = true) || !isTrustedReleaseDownloadUrl(downloadUrl)) {
+                    continue
+                }
+
+                // Prefer the APK built for this device's CPU ABI (per-ABI release splits),
+                // then a universal APK, and never an APK for an ABI the device cannot run.
+                val score = scoreApkAsset(name, deviceAbis)
+                if (score > bestScore) {
+                    bestScore = score
+                    chosenName = name
+                    chosenUrl = downloadUrl
+                    chosenSize = (asset["size"] as? Number)?.toLong() ?: 0L
                 }
             }
 

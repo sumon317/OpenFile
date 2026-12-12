@@ -22,6 +22,17 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  // Per-ABI APK splits: each device downloads only the native libraries for its
+  // CPU architecture instead of one universal APK carrying all of them.
+  splits {
+    abi {
+      isEnable = true
+      reset()
+      include("arm64-v8a", "armeabi-v7a")
+      isUniversalApk = false
+    }
+  }
+
   androidResources {
     localeFilters += listOf("en")
   }
@@ -56,9 +67,6 @@ android {
       isCrunchPngs = true
       isMinifyEnabled = true
       isShrinkResources = true
-      ndk {
-        abiFilters += listOf("arm64-v8a", "armeabi-v7a")
-      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

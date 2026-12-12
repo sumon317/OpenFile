@@ -241,6 +241,50 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun `release asset selection prefers the apk matching the device abi`() {
+        val splitReleaseJson = """
+            {
+              "tag_name": "v2.2.13",
+              "name": "OpenFile v2.2.13",
+              "draft": false,
+              "prerelease": true,
+              "assets": [
+                {
+                  "name": "OpenFile-v2.2.13-armeabi-v7a-release.apk",
+                  "size": 20000000,
+                  "browser_download_url": "https://github.com/sumon317/OpenFile/releases/download/v2.2.13/OpenFile-v2.2.13-armeabi-v7a-release.apk"
+                },
+                {
+                  "name": "OpenFile-v2.2.13-arm64-v8a-release.apk",
+                  "size": 25000000,
+                  "browser_download_url": "https://github.com/sumon317/OpenFile/releases/download/v2.2.13/OpenFile-v2.2.13-arm64-v8a-release.apk"
+                },
+                {
+                  "name": "OpenFile-v2.2.13-release.apk",
+                  "size": 41000000,
+                  "browser_download_url": "https://github.com/sumon317/OpenFile/releases/download/v2.2.13/OpenFile-v2.2.13-release.apk"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val engine = com.example.core.update.AppUpdateEngine
+
+        // 64-bit ARM device gets the arm64 split
+        val arm64 = engine.parseReleaseJson(splitReleaseJson, listOf("arm64-v8a", "armeabi-v7a", "armeabi"))
+        assertEquals("OpenFile-v2.2.13-arm64-v8a-release.apk", arm64!!.apkAssetName)
+        assertEquals(25000000L, arm64.apkSizeBytes)
+
+        // 32-bit ARM device gets the armeabi-v7a split, never the arm64 one
+        val armv7 = engine.parseReleaseJson(splitReleaseJson, listOf("armeabi-v7a", "armeabi"))
+        assertEquals("OpenFile-v2.2.13-armeabi-v7a-release.apk", armv7!!.apkAssetName)
+
+        // Device with no matching ABI falls back to the universal APK
+        val universal = engine.parseReleaseJson(splitReleaseJson, listOf("x86_64", "x86"))
+        assertEquals("OpenFile-v2.2.13-release.apk", universal!!.apkAssetName)
+    }
+
+    @Test
     fun `default sorting for quick access categories matches requirements`() {
         // Images: recent at the top
         val images = listOf(

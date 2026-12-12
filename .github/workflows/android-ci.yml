@@ -70,9 +70,14 @@ jobs:
           export KEY_PASSWORD="${KEY_PASSWORD:-openfile_release_2026}"
           ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" assembleRelease
           mkdir -p dist
-          # Copy ONLY the signed, minified release APK for distribution (NEVER distribute debug builds)
+          # Copy ONLY the signed, minified release APKs for distribution (NEVER distribute debug builds).
+          # ABI splits produce one APK per architecture; keep the ABI in the asset name so the
+          # in-app updater and Obtainium can pick the right one for each device.
           VERSION_NAME=$(grep 'versionName =' app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')
-          cp app/build/outputs/apk/release/app-release.apk "dist/OpenFile-v${VERSION_NAME}-release.apk"
+          for apk in app/build/outputs/apk/release/app-*-release.apk; do
+            ABI=$(basename "$apk" | sed 's/app-\(.*\)-release\.apk/\1/')
+            cp "$apk" "dist/OpenFile-v${VERSION_NAME}-${ABI}-release.apk"
+          done
           ls -lh dist/
 
       - name: Upload Release APK Build Artifact
