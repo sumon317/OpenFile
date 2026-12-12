@@ -4,6 +4,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/sumon317/OpenFile?label=Release&logo=github)](https://github.com/sumon317/OpenFile/releases)
 [![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?logo=android&logoColor=white)](https://github.com/sumon317/OpenFile)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.2%20%E2%80%A2%20Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 
 <p>
   <a href="https://sumon317.github.io/OpenFile/">
@@ -197,3 +198,13 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 - **Hardware-Backed Secrets**: All FTP, SFTP, and SMB credentials are encrypted using `AES-256-GCM` keys stored in the Android Keystore (`KeystoreCredentialVault`).
 - **On-Device Intelligence**: OCR, subject segmentation, and document parsing run locally on the device through ML Kit and PDFBox — file contents are not sent to a server.
 - **Encrypted File Containers**: Password-protected `.oflock` files and secured PDFs stay encrypted at rest until you unlock them.
+
+---
+
+## 📄 License
+
+Copyright (C) 2026 sumon317.
+
+OpenFile is free software: you can redistribute it and/or modify it under the terms of the **GNU General Public License v3.0** as published by the Free Software Foundation. See [LICENSE](LICENSE) for the full text.
+
+This program is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
