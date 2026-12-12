@@ -1,0 +1,172 @@
+package com.example
+
+import com.example.core.image.DrawStroke
+import com.example.core.image.DrawToolType
+import com.example.core.image.EditHistoryStack
+import com.example.core.image.ImageEditState
+import com.example.core.image.ImageEditorEngine
+import com.example.core.image.ImageExportFormat
+import com.example.core.image.ImageFilterPreset
+import com.example.core.image.NormalizedCropRect
+import com.example.core.image.NormalizedPoint
+import com.example.core.image.TextOverlayItem
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+
+/**
+ * Pure JVM unit tests for the OpenFile Image Editor engine:
+ * edit state tracking, undo/redo history, aspect-ratio crop math,
+ * 4x5 color matrix composition, output sizing, and collision-safe copy paths.
+ */
+class ImageEditorEngineTest {
+
+    @Test
+    fun editState_hasEditsDetectsEveryEditCategory() {
+        val clean = ImageEditState()
+        assertFalse(clean.hasEdits)
+        assertTrue(clean.copy(rotationQuarterTurns = 1).hasEdits)
+        assertFalse(clean.copy(rotationQuarterTurns = 4).hasEdits)
+        assertTrue(clean.copy(fineRotationDegrees = 3.5f).hasEdits)
+        assertTrue(clean.copy(flipHorizontal = true).hasEdits)
+        assertTrue(clean.copy(flipVertical = true).hasEdits)
+        assertTrue(clean.copy(cropRect = NormalizedCropRect(0.1f, 0.1f, 0.9f, 0.9f)).hasEdits)
+        assertTrue(clean.copy(filterPreset = ImageFilterPreset.CINEMA).hasEdits)
+        assertTrue(clean.copy(exposure = 0.25f).hasEdits)
+        assertTrue(clean.copy(brightness = -0.2f).hasEdits)
+        assertTrue(clean.copy(contrast = 0.3f).hasEdits)
+        assertTrue(clean.copy(saturation = -0.4f).hasEdits)
+        assertTrue(clean.copy(warmth = 0.15f).hasEdits)
+        assertTrue(clean.copy(vignette = 0.5f).hasEdits)
+        assertTrue(clean.copy(sharpness = 0.4f).hasEdits)
+        assertTrue(
+            clean.copy(
+                strokes = listOf(
+                    DrawStroke(
+                        tool = DrawToolType.PEN,
+                        colorArgb = 0xFFFF0000.toInt(),
+                        strokeWidthFraction = 0.01f,
+                        points = listOf(NormalizedPoint(0.2f, 0.2f))
+                    )
+                )
+            ).hasEdits
+        )
+        assertTrue(clean.copy(textItems = listOf(TextOverlayItem(text = "Hello"))).hasEdits)
+    }
+
+    @Test
+    fun cropRect_centeredAspectAndClamping() {
+        // Landscape 16:9 image cropped to 1:1 square -> full height, centered width = 9/16
+        val squareOnWide = NormalizedCropRect.centeredForAspect(imageAspect = 16f / 9f, targetAspect = 1f)
+        assertEquals(0f, squareOnWide.top, 0.001f)
+        assertEquals(1f, squareOnWide.bottom, 0.001f)
+        assertEquals(9f / 16f, squareOnWide.width, 0.001f)
+        assertEquals(0.5f, (squareOnWide.left + squareOnWide.right) / 2f, 0.001f)
+
+        // Portrait 9:16 image cropped to 16:9 -> full width, centered height
+        val wideOnPortrait = NormalizedCropRect.centeredForAspect(imageAspect = 9f / 16f, targetAspect = 16f / 9f)
+        assertEquals(0f, wideOnPortrait.left, 0.001f)
+        assertEquals(1f, wideOnPortrait.right, 0.001f)
+        assertTrue(wideOnPortrait.height < 0.4f)
+
+        // Clamping enforces minimum extent & bounds
+        val clamped = NormalizedCropRect(-0.5f, 0.99f, 0.01f, 2f).clamped()
+        assertTrue(clamped.left >= 0f && clamped.right <= 1f)
+        assertTrue(clamped.top >= 0f && clamped.bottom <= 1f)
+        assertTrue(clamped.width >= NormalizedCropRect.MIN_EXTENT - 0.0001f)
+        assertTrue(clamped.height >= NormalizedCropRect.MIN_EXTENT - 0.0001f)
+    }
+
+    @Test
+    fun editHistoryStack_undoRedoAndLiveReplace() {
+        val stack = EditHistoryStack()
+        assertFalse(stack.canUndo)
+        assertFalse(stack.canRedo)
+
+        val s1 = ImageEditState(brightness = 0.2f)
+        val s2 = ImageEditState(brightness = 0.2f, contrast = 0.3f)
+        stack.push(s1)
+        stack.push(s2)
+        assertTrue(stack.canUndo)
+        assertFalse(stack.canRedo)
+        assertEquals(s2, stack.current)
+
+        // Undo twice back to clean state
+        assertEquals(s1, stack.undo())
+        assertTrue(stack.canRedo)
+        assertEquals(ImageEditState(), stack.undo())
+        assertFalse(stack.canUndo)
+
+        // Redo restores s1, then pushing a new branch clears redo stack
+        assertEquals(s1, stack.redo())
+        val s3 = s1.copy(filterPreset = ImageFilterPreset.NOIR)
+        stack.push(s3)
+        assertFalse(stack.canRedo)
+        assertEquals(s3, stack.current)
+    }
+
+    @Test
+    fun colorMatrix_identityAndFilterBlending() {
+        val identity = ImageEditorEngine.identityMatrix()
+        val cleanMat = ImageEditorEngine.buildCombinedColorMatrixValues(ImageEditState())
+        assertArrayEquals(identity, cleanMat, 0.0001f)
+
+        // 0% filter intensity equals identity
+        val zeroFilter = ImageEditorEngine.buildCombinedColorMatrixValues(
+            ImageEditState(filterPreset = ImageFilterPreset.SEPIA, filterIntensity = 0f)
+        )
+        assertArrayEquals(identity, zeroFilter, 0.0001f)
+
+        // 100% filter intensity equals preset matrix
+        val fullSepia = ImageEditorEngine.buildCombinedColorMatrixValues(
+            ImageEditState(filterPreset = ImageFilterPreset.SEPIA, filterIntensity = 1f)
+        )
+        assertArrayEquals(ImageEditorEngine.presetMatrixValues(ImageFilterPreset.SEPIA), fullSepia, 0.0001f)
+
+        // Brightness shifts RGB translation offsets positively
+        val bright = ImageEditorEngine.buildCombinedColorMatrixValues(ImageEditState(brightness = 0.5f))
+        assertTrue(bright[4] > 30f && bright[9] > 30f && bright[14] > 30f)
+
+        // Warmth boosts red gain and reduces blue gain
+        val warm = ImageEditorEngine.buildCombinedColorMatrixValues(ImageEditState(warmth = 0.8f))
+        assertTrue(warm[0] > 1.05f)
+        assertTrue(warm[12] < 0.95f)
+    }
+
+    @Test
+    fun computeOutputDimensions_handlesRotationCropAndScale() {
+        // 4000x3000 rotated 90 deg -> 3000x4000, cropped to half width & half height -> 1500x2000, scaled 50% -> 750x1000
+        val state = ImageEditState(
+            rotationQuarterTurns = 1,
+            cropRect = NormalizedCropRect(0.25f, 0.25f, 0.75f, 0.75f)
+        )
+        val (w, h) = ImageEditorEngine.computeOutputDimensions(4000, 3000, state, scalePercent = 50)
+        assertEquals(750, w)
+        assertEquals(1000, h)
+    }
+
+    @Test
+    fun resolveCopyOutputFile_avoidsCollisionsAndRespectsFormat() {
+        val tempDir = Files.createTempDirectory("img_editor_copy_test").toFile()
+        try {
+            val orig = File(tempDir, "sunset.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val firstCopy = ImageEditorEngine.resolveCopyOutputFile(orig, ImageExportFormat.JPEG, tempDir)
+            assertEquals("sunset_edited.jpg", firstCopy.name)
+
+            // Create firstCopy to test collision avoidance
+            firstCopy.writeBytes(byteArrayOf(4, 5, 6))
+            val secondCopy = ImageEditorEngine.resolveCopyOutputFile(orig, ImageExportFormat.JPEG, tempDir)
+            assertEquals("sunset_edited_2.jpg", secondCopy.name)
+
+            // Re-editing an _edited file should not produce _edited_edited
+            val reEditPng = ImageEditorEngine.resolveCopyOutputFile(firstCopy, ImageExportFormat.PNG, tempDir)
+            assertEquals("sunset_edited.png", reEditPng.name)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+}

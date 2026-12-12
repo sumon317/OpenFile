@@ -10,6 +10,7 @@
     <exclude domain="file" path="openfile_credential_vault.properties.tmp" />
     <exclude domain="file" path=".openfile_vault_fallback.key" />
     <exclude domain="file" path="openfile_trash" />
+    <exclude domain="file" path="dictionary" />
     <exclude domain="database" path="openfile_metadata.db" />
     <exclude domain="database" path="openfile_metadata.db-wal" />
     <exclude domain="database" path="openfile_metadata.db-shm" />

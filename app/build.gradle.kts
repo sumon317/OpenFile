@@ -165,6 +165,8 @@ dependencies {
     exclude(group = "org.bouncycastle", module = "bcutil-jdk15to18")
   }
   implementation(libs.mlkit.text.recognition)
+  implementation(libs.mlkit.subject.segmentation)
+  implementation(libs.mlkit.segmentation.selfie)
   implementation(libs.zip4j)
 
   testImplementation(libs.androidx.compose.ui.test.junit4)

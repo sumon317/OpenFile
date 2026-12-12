@@ -1182,7 +1182,12 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
             val mode = if (append) "wa" else "w"
             val stream = context.contentResolver.openOutputStream(targetDoc.uri, mode)
                 ?: throw IllegalStateException("Failed to open SAF output stream for '$sanitized'.")
-            toFileReference(targetDoc, parentUri = parent.uriOrPath) to stream
+            try {
+                toFileReference(targetDoc, parentUri = parent.uriOrPath) to stream
+            } catch (t: Throwable) {
+                runCatching { stream.close() }
+                throw t
+            }
         }
     }
 

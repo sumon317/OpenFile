@@ -63,6 +63,7 @@ import com.example.ui.FilePreviewState
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.CheckCircle
@@ -78,6 +79,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
@@ -152,7 +154,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import coil.Coil
 import coil.compose.AsyncImage
+import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.core.database.TransferJobEntity
 import com.example.core.filesystem.ConflictPromptRequest
@@ -183,7 +187,7 @@ private val CodeExtensions = setOf(
     "kt", "java", "py", "js", "ts", "json", "xml", "html", "sh", "yaml", "yml"
 )
 
-private fun resolveLocalBackingFile(file: FileReference): File? {
+internal fun resolveLocalBackingFile(file: FileReference): File? {
     file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let { path ->
         val f = File(path)
         if (f.exists()) return f
@@ -1223,7 +1227,8 @@ fun FilePreviewScreen(
     pdfPageWiseZoom: Boolean = true,
     onTogglePdfPageWiseZoom: ((Boolean) -> Unit)? = null,
     dictionaryEngine: DictionaryEngine? = null,
-    onPasswordProtect: ((FileReference) -> Unit)? = null
+    onPasswordProtect: ((FileReference) -> Unit)? = null,
+    onImageEdited: ((File, Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1287,7 +1292,14 @@ fun FilePreviewScreen(
     var pdfSelectTextTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var showDictionaryDialog by remember { mutableStateOf(false) }
 
-    // Image OCR state
+    // Image OCR & Studio Editor state (tracks the currently visible gallery/archive image)
+    var activeImageRef by remember(file) { mutableStateOf(file) }
+    var activeArchiveImageFile by remember(file) { mutableStateOf<File?>(null) }
+    var isEditingImage by remember(file) { mutableStateOf(false) }
+    var isMakingCollageFromViewer by remember(file) { mutableStateOf(false) }
+    var editorInitialTab by remember(file) { mutableStateOf(ImageEditorTab.FILTERS) }
+    var editorAutoRunBgRemoval by remember(file) { mutableStateOf(false) }
+    var imageReloadNonce by remember { mutableIntStateOf(0) }
     var showImageOcrSheet by remember(file) { mutableStateOf(false) }
     var imageOcrResult by remember(file) { mutableStateOf<PageTextContent?>(null) }
     var isRunningImageOcr by remember(file) { mutableStateOf(false) }
@@ -1295,9 +1307,13 @@ fun FilePreviewScreen(
     fun triggerImageOcr() {
         showImageOcrSheet = true
         isRunningImageOcr = true
+        val targetRef = activeImageRef
+        val targetArchiveFile = activeArchiveImageFile
         coroutineScope.launch {
             val result = withContext(Dispatchers.IO) {
-                val localImg = resolveOrCacheLocalFile(file, context) ?: return@withContext null
+                val localImg = targetArchiveFile?.takeIf { it.exists() }
+                    ?: resolveOrCacheLocalFile(targetRef, context)
+                    ?: return@withContext null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(localImg.absolutePath, bounds)
                 val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
@@ -1364,6 +1380,22 @@ fun FilePreviewScreen(
                             }
                         },
                         actions = {
+                            if (isImage) {
+                                IconButton(
+                                    onClick = {
+                                        editorInitialTab = ImageEditorTab.FILTERS
+                                        editorAutoRunBgRemoval = false
+                                        isEditingImage = true
+                                    },
+                                    modifier = Modifier.testTag("image_viewer_edit_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit image",
+                                        tint = Color.White
+                                    )
+                                }
+                            }
                             Box {
                                 IconButton(
                                     onClick = { showOverflowMenu = true },
@@ -1453,6 +1485,37 @@ fun FilePreviewScreen(
 
                                     if (isImage) {
                                         DropdownMenuItem(
+                                            text = { Text("Edit Image") },
+                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                editorInitialTab = ImageEditorTab.FILTERS
+                                                editorAutoRunBgRemoval = false
+                                                isEditingImage = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_edit_image")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Remove Background") },
+                                            leadingIcon = { Icon(Icons.Filled.AutoFixHigh, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                editorInitialTab = ImageEditorTab.CUTOUT
+                                                editorAutoRunBgRemoval = true
+                                                isEditingImage = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_remove_bg")
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Make Photo Collage") },
+                                            leadingIcon = { Icon(Icons.Filled.GridView, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                isMakingCollageFromViewer = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_make_collage")
+                                        )
+                                        DropdownMenuItem(
                                             text = { Text("Extract Text (OCR)") },
                                             leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
                                             onClick = {
@@ -1525,10 +1588,15 @@ fun FilePreviewScreen(
                     isImage -> {
                         ImagePagerPreview(
                             state = state,
+                            reloadNonce = imageReloadNonce,
                             onLoadArchiveImage = onLoadArchiveImage,
                             onPageTitleChanged = { title, sub ->
                                 activeTitle = title
                                 activeSubtitle = sub
+                            },
+                            onActiveImageChanged = { ref, archiveLocal ->
+                                activeImageRef = ref
+                                activeArchiveImageFile = archiveLocal
                             }
                         )
                     }
@@ -1612,6 +1680,59 @@ fun FilePreviewScreen(
         }
     }
 
+    if (isEditingImage && isImage) {
+        ImageEditorScreen(
+            sourceFileRef = activeImageRef,
+            explicitLocalFile = activeArchiveImageFile,
+            siblingImages = state.siblingImages,
+            initialTab = editorInitialTab,
+            autoRunBackgroundRemoval = editorAutoRunBgRemoval,
+            onSaved = { savedFile, overwrote ->
+                runCatching { Coil.imageLoader(context).memoryCache?.clear() }
+                imageReloadNonce++
+                isEditingImage = false
+                editorAutoRunBgRemoval = false
+                onImageEdited?.invoke(savedFile, overwrote)
+            },
+            onDismiss = {
+                isEditingImage = false
+                editorAutoRunBgRemoval = false
+            }
+        )
+    }
+
+    if (isMakingCollageFromViewer && isImage) {
+        val viewerSources = remember(activeImageRef, activeArchiveImageFile) {
+            val localFile = activeArchiveImageFile?.takeIf { it.exists() }
+                ?: resolveLocalBackingFile(activeImageRef)
+            listOf(
+                com.example.core.image.CollagePhotoSource(
+                    id = "viewer_${activeImageRef.uriOrPath}",
+                    displayName = activeImageRef.displayName,
+                    localFile = localFile,
+                    contentUri = if (localFile == null && activeImageRef.uriOrPath.startsWith("content://")) {
+                        android.net.Uri.parse(activeImageRef.uriOrPath)
+                    } else null
+                )
+            )
+        }
+        val outDir = remember(activeImageRef) {
+            resolveLocalBackingFile(activeImageRef)?.parentFile?.takeIf { !it.absolutePath.contains("/cache/") }
+        }
+        PhotoCollageStudioScreen(
+            initialPhotos = viewerSources,
+            suggestedSiblingPhotos = state.siblingImages,
+            outputDirectory = outDir,
+            onSaved = { savedFile ->
+                runCatching { Coil.imageLoader(context).memoryCache?.clear() }
+                imageReloadNonce++
+                isMakingCollageFromViewer = false
+                onImageEdited?.invoke(savedFile, false)
+            },
+            onDismiss = { isMakingCollageFromViewer = false }
+        )
+    }
+
     if (showImageOcrSheet) {
         SelectablePageTextSheet(
             title = "Extracted Image Text (OCR)",
@@ -1683,8 +1804,10 @@ fun FilePreviewDialog(
 @Composable
 private fun ImagePagerPreview(
     state: FilePreviewState,
+    reloadNonce: Int = 0,
     onLoadArchiveImage: (suspend (ArchiveEntryItem) -> File?)? = null,
-    onPageTitleChanged: (title: String, subtitle: String) -> Unit
+    onPageTitleChanged: (title: String, subtitle: String) -> Unit,
+    onActiveImageChanged: ((FileReference, File?) -> Unit)? = null
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
 
@@ -1736,10 +1859,29 @@ private fun ImagePagerPreview(
                     }
                 }
 
+                LaunchedEffect(pagerState.currentPage, fileState) {
+                    if (pagerState.currentPage == page && fileState != null) {
+                        val local = fileState!!
+                        onActiveImageChanged?.invoke(
+                            FileReference(
+                                providerType = ProviderType.LOCAL,
+                                uriOrPath = local.absolutePath,
+                                displayName = entry.displayName,
+                                parentUriOrPath = local.parent,
+                                isDirectory = false,
+                                sizeBytes = local.length(),
+                                mimeType = "image/*"
+                            ),
+                            local
+                        )
+                    }
+                }
+
                 if (fileState != null) {
                     ZoomableImagePreview(
                         imageModel = fileState!!,
                         title = entry.displayName,
+                        reloadNonce = reloadNonce,
                         onZoomChanged = { isZoomed ->
                             if (pagerState.currentPage == page) {
                                 isCurrentPageZoomed = isZoomed
@@ -1764,11 +1906,19 @@ private fun ImagePagerPreview(
         val initialIdx = state.initialImageIndex.coerceIn(0, (images.size - 1).coerceAtLeast(0))
         val pagerState = rememberPagerState(initialPage = initialIdx) { images.size }
 
-        LaunchedEffect(pagerState.currentPage) {
+        LaunchedEffect(state.currentFile.uriOrPath, images.size) {
+            val targetIdx = images.indexOfFirst { it.uriOrPath == state.currentFile.uriOrPath }
+            if (targetIdx in images.indices && targetIdx != pagerState.currentPage) {
+                pagerState.scrollToPage(targetIdx)
+            }
+        }
+
+        LaunchedEffect(pagerState.currentPage, images) {
             isCurrentPageZoomed = false
             val cur = pagerState.currentPage
             if (cur in images.indices) {
                 val f = images[cur]
+                onActiveImageChanged?.invoke(f, null)
                 onPageTitleChanged(
                     f.displayName,
                     "${cur + 1} of ${images.size} • ${f.formattedSize}"
@@ -1795,6 +1945,7 @@ private fun ImagePagerPreview(
                 ZoomableImagePreview(
                     imageModel = imgModel,
                     title = f.displayName,
+                    reloadNonce = reloadNonce,
                     onZoomChanged = { isZoomed ->
                         if (pagerState.currentPage == page) {
                             isCurrentPageZoomed = isZoomed
@@ -1810,8 +1961,21 @@ private fun ImagePagerPreview(
 private fun ZoomableImagePreview(
     imageModel: Any,
     title: String,
+    reloadNonce: Int = 0,
     onZoomChanged: ((Boolean) -> Unit)? = null
 ) {
+    val context = LocalContext.current
+    val requestModel = remember(imageModel, reloadNonce) {
+        if (reloadNonce == 0) {
+            imageModel
+        } else {
+            ImageRequest.Builder(context)
+                .data(imageModel)
+                .memoryCacheKey("${imageModel}_$reloadNonce")
+                .diskCachePolicy(CachePolicy.DISABLED)
+                .build()
+        }
+    }
     var scale by remember(imageModel) { mutableFloatStateOf(1f) }
     var offsetX by remember(imageModel) { mutableFloatStateOf(0f) }
     var offsetY by remember(imageModel) { mutableFloatStateOf(0f) }
@@ -1893,7 +2057,7 @@ private fun ZoomableImagePreview(
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
-            model = imageModel,
+            model = requestModel,
             contentDescription = title,
             contentScale = ContentScale.Fit,
             modifier = Modifier

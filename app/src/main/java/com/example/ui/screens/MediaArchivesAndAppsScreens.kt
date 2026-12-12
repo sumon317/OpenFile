@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -106,7 +107,9 @@ import com.example.core.filesystem.ClipboardMode
 import com.example.core.filesystem.ClipboardState
 import com.example.core.filesystem.FileSortAndFilterEngine
 import com.example.core.model.FileCategory
+import com.example.core.model.FileModifiedRangeBucket
 import com.example.core.model.FileReference
+import com.example.core.model.FileSizeRangeBucket
 import com.example.core.model.InstalledAppInfo
 import com.example.core.model.ProviderType
 import com.example.core.model.SortField
@@ -115,6 +118,7 @@ import com.example.core.model.StorageAnalysisReport
 import com.example.core.model.StorageVolumeInfo
 import com.example.core.model.formatByteSize
 import com.example.ui.components.AppIcon
+import com.example.ui.components.DiskUsageBreakdownChartCard
 import com.example.ui.components.FileItemRow
 import com.example.ui.theme.ApkGreen
 import com.example.ui.theme.FolderAmber
@@ -157,17 +161,20 @@ fun StorageAnalysisScreen(
     onOpenWithExternal: ((FileReference) -> Unit)? = null,
     onQuickPreview: ((FileReference) -> Unit)? = null,
     onCompressItems: (List<FileReference>, String, ArchiveCreationFormat) -> Unit = { _, _, _ -> },
+    onOpenMultiPhotoTools: ((List<FileReference>) -> Unit)? = null,
     volumes: List<StorageVolumeInfo> = emptyList(),
     activeRootPath: String? = null
 ) {
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Overview", "Largest Files", "Largest Folders", "Duplicates")
 
-    // Local sorting, search, and category filter state for Storage Analyzer results
+    // Local sorting, search, and breakdown filter state for Storage Analyzer results
     var sortField by remember { mutableStateOf(SortField.SIZE) }
     var sortOrder by remember { mutableStateOf(SortOrder.DESCENDING) }
     var searchQuery by remember { mutableStateOf("") }
     var activeCategoryNameFilter by remember { mutableStateOf<String?>(null) }
+    var activeSizeRangeFilter by remember { mutableStateOf<FileSizeRangeBucket?>(null) }
+    var activeModifiedRangeFilter by remember { mutableStateOf<FileModifiedRangeBucket?>(null) }
     var showSortMenu by remember { mutableStateOf(false) }
 
     // Multi-selection & Action Dialog states inside Storage Analyzer
@@ -182,19 +189,27 @@ fun StorageAnalysisScreen(
     // Compute sorted & filtered lists for Largest Files & Largest Folders
     val sortedLargestFiles = remember(
         report?.largestFiles,
+        report?.scannedAtMs,
         sortField,
         sortOrder,
         searchQuery,
-        activeCategoryNameFilter
+        activeCategoryNameFilter,
+        activeSizeRangeFilter,
+        activeModifiedRangeFilter
     ) {
         val raw = report?.largestFiles.orEmpty()
+        val scanRefMs = report?.scannedAtMs ?: System.currentTimeMillis()
         val filtered = raw.filter { file ->
             val matchesQuery = searchQuery.isBlank() ||
                 file.displayName.contains(searchQuery.trim(), ignoreCase = true) ||
                 file.uriOrPath.contains(searchQuery.trim(), ignoreCase = true)
             val matchesCategory = activeCategoryNameFilter == null ||
                 (FileCategory.categorize(file)?.title ?: "Other").equals(activeCategoryNameFilter, ignoreCase = true)
-            matchesQuery && matchesCategory
+            val matchesSize = activeSizeRangeFilter == null ||
+                activeSizeRangeFilter!!.matches(file.sizeBytes)
+            val matchesDate = activeModifiedRangeFilter == null ||
+                FileModifiedRangeBucket.classify(file.lastModifiedEpochMs, scanRefMs) == activeModifiedRangeFilter
+            matchesQuery && matchesCategory && matchesSize && matchesDate
         }
         FileSortAndFilterEngine.sortFiles(filtered, sortField, sortOrder)
     }
@@ -404,6 +419,26 @@ fun StorageAnalysisScreen(
                     label = { Text("Category: $activeCategoryNameFilter") }
                 )
             }
+            if (activeSizeRangeFilter != null && selectedTab == 1) {
+                FilterChip(
+                    selected = true,
+                    onClick = { activeSizeRangeFilter = null },
+                    trailingIcon = {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear size filter", modifier = Modifier.size(14.dp))
+                    },
+                    label = { Text("Size: ${activeSizeRangeFilter!!.displayLabel}") }
+                )
+            }
+            if (activeModifiedRangeFilter != null && selectedTab == 1) {
+                FilterChip(
+                    selected = true,
+                    onClick = { activeModifiedRangeFilter = null },
+                    trailingIcon = {
+                        Icon(Icons.Filled.Close, contentDescription = "Clear date filter", modifier = Modifier.size(14.dp))
+                    },
+                    label = { Text("Modified: ${activeModifiedRangeFilter!!.displayLabel}") }
+                )
+            }
         }
 
         // Search & Sort Controls (shown on Largest Files, Largest Folders, and Duplicates tabs)
@@ -567,6 +602,20 @@ fun StorageAnalysisScreen(
                     report = report,
                     onCategoryClick = { categoryName ->
                         activeCategoryNameFilter = categoryName
+                        activeSizeRangeFilter = null
+                        activeModifiedRangeFilter = null
+                        selectedTab = 1
+                    },
+                    onSizeRangeClick = { sizeRange ->
+                        activeCategoryNameFilter = null
+                        activeSizeRangeFilter = sizeRange
+                        activeModifiedRangeFilter = null
+                        selectedTab = 1
+                    },
+                    onModifiedRangeClick = { modifiedRange ->
+                        activeCategoryNameFilter = null
+                        activeSizeRangeFilter = null
+                        activeModifiedRangeFilter = modifiedRange
                         selectedTab = 1
                     }
                 )
@@ -679,8 +728,11 @@ fun StorageAnalysisScreen(
             }
         }
 
-        // Contextual Bottom Selection Toolbar (Copy, Move, Rename, Delete, Share, Compress, Info)
+        // Contextual Bottom Selection Toolbar (Photo Tools, Copy, Move, Rename, Delete, Share, Compress, Info)
         if (isMultiSelectActive && selectedItemsList.isNotEmpty()) {
+            val selectedPhotosList = remember(selectedItemsList) {
+                selectedItemsList.filter { com.example.ui.components.isPhotoFileReference(it) }
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
@@ -691,10 +743,23 @@ fun StorageAnalysisScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (selectedPhotosList.size >= 2 && onOpenMultiPhotoTools != null) {
+                        AnalyzerBottomActionItem(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "Photo Tools",
+                            testTag = "analyzer_multiselect_photo_tools",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = {
+                                onOpenMultiPhotoTools(selectedPhotosList)
+                                selectedUris = emptySet()
+                            }
+                        )
+                    }
                     AnalyzerBottomActionItem(
                         icon = Icons.Filled.ContentCopy,
                         label = "Copy",
@@ -1060,7 +1125,9 @@ private fun AnalyzerBottomActionItem(
 @Composable
 private fun StorageOverviewTab(
     report: StorageAnalysisReport,
-    onCategoryClick: (String) -> Unit
+    onCategoryClick: (String) -> Unit,
+    onSizeRangeClick: (FileSizeRangeBucket) -> Unit,
+    onModifiedRangeClick: (FileModifiedRangeBucket) -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
@@ -1158,6 +1225,15 @@ private fun StorageOverviewTab(
                     }
                 }
             }
+        }
+
+        item {
+            DiskUsageBreakdownChartCard(
+                report = report,
+                onFilterByCategory = onCategoryClick,
+                onFilterBySizeRange = onSizeRangeClick,
+                onFilterByModifiedRange = onModifiedRangeClick
+            )
         }
 
         item {

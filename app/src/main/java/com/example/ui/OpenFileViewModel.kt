@@ -767,6 +767,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     private val _propertiesApkInfo = MutableStateFlow<ApkArchiveInfo?>(null)
     val propertiesApkInfo: StateFlow<ApkArchiveInfo?> = _propertiesApkInfo.asStateFlow()
 
+    // Multi-Photo Studio Tools & 20-Layout Collage Studio overlays
+    private val _multiPhotoToolsTargets = MutableStateFlow<List<FileReference>?>(null)
+    val multiPhotoToolsTargets: StateFlow<List<FileReference>?> = _multiPhotoToolsTargets.asStateFlow()
+
+    private val _collageStudioPhotos = MutableStateFlow<List<FileReference>?>(null)
+    val collageStudioPhotos: StateFlow<List<FileReference>?> = _collageStudioPhotos.asStateFlow()
+
     @Volatile
     private var pendingBrowserApkInstall: FileReference? = null
 
@@ -816,10 +823,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     init {
         viewModelScope.launch {
+            dictionaryEngine.refreshStatusAsync()
+        }
+        viewModelScope.launch {
             settingsStore.settingsFlow
                 .catch { /* Fallback on IO read error */ }
                 .collect { persisted ->
-                    _settings.value = persisted
+                    val realActiveIcon = com.example.core.apps.AppIconManager.getActiveIcon(getApplication())
+                    _settings.value = persisted.copy(appIcon = realActiveIcon)
                 }
         }
         viewModelScope.launch {
@@ -2189,6 +2200,130 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 refreshCurrentDirectory()
             }.onFailure { err ->
                 showStatus("Failed to save file: ${err.message}")
+            }
+        }
+    }
+
+    fun onEditedImageSaved(savedFile: File, overwroteOriginal: Boolean) {
+        viewModelScope.launch {
+            runCatching {
+                coil.Coil.imageLoader(getApplication()).memoryCache?.clear()
+            }
+            val mime = when (savedFile.extension.lowercase()) {
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                else -> "image/jpeg"
+            }
+            val savedRef = FileReference(
+                providerType = ProviderType.LOCAL,
+                uriOrPath = savedFile.absolutePath,
+                displayName = savedFile.name,
+                parentUriOrPath = savedFile.parent,
+                isDirectory = false,
+                sizeBytes = savedFile.length(),
+                lastModifiedEpochMs = savedFile.lastModified(),
+                mimeType = mime
+            )
+            val current = _previewState.value
+            if (current != null && current.archiveContext == null) {
+                if (overwroteOriginal) {
+                    val updatedSiblings = current.siblingImages.map {
+                        if (it.uriOrPath == savedRef.uriOrPath) savedRef else it
+                    }
+                    val updatedCurrent = if (current.currentFile.uriOrPath == savedRef.uriOrPath) savedRef else current.currentFile
+                    _previewState.value = current.copy(
+                        currentFile = updatedCurrent,
+                        siblingImages = updatedSiblings
+                    )
+                    _previewFile.value = updatedCurrent
+                } else {
+                    val updatedSiblings = if (current.siblingImages.any { it.uriOrPath == savedRef.uriOrPath }) {
+                        current.siblingImages.map { if (it.uriOrPath == savedRef.uriOrPath) savedRef else it }
+                    } else {
+                        current.siblingImages + savedRef
+                    }
+                    val newIdx = updatedSiblings.indexOfFirst { it.uriOrPath == savedRef.uriOrPath }.coerceAtLeast(0)
+                    _previewState.value = current.copy(
+                        currentFile = savedRef,
+                        siblingImages = updatedSiblings,
+                        initialImageIndex = newIdx
+                    )
+                    _previewFile.value = savedRef
+                }
+            } else if (!overwroteOriginal) {
+                _previewState.value = FilePreviewState(
+                    currentFile = savedRef,
+                    siblingImages = listOf(savedRef),
+                    initialImageIndex = 0
+                )
+                _previewFile.value = savedRef
+            }
+            showStatus(
+                if (overwroteOriginal) "Saved edits to '${savedFile.name}'"
+                else "Saved edited copy '${savedFile.name}'"
+            )
+            refreshCurrentDirectory()
+        }
+    }
+
+    fun openMultiPhotoTools(photos: List<FileReference>) {
+        if (photos.size < 2) return
+        _multiPhotoToolsTargets.value = photos
+    }
+
+    fun dismissMultiPhotoTools() {
+        _multiPhotoToolsTargets.value = null
+    }
+
+    fun openPhotoCollageStudio(photos: List<FileReference>) {
+        if (photos.isEmpty()) return
+        _multiPhotoToolsTargets.value = null
+        _collageStudioPhotos.value = photos
+    }
+
+    fun dismissPhotoCollageStudio() {
+        _collageStudioPhotos.value = null
+    }
+
+    fun resolveActiveLocalOutputDir(): File? {
+        val cur = _browserState.value.currentDirectory ?: return null
+        if (cur.providerType != ProviderType.LOCAL) return null
+        return File(cur.uriOrPath).takeIf { it.exists() && it.isDirectory && it.canWrite() }
+    }
+
+    fun onMultiPhotoOutputSaved(
+        createdFiles: List<File>,
+        summary: String,
+        openFirstImmediately: Boolean
+    ) {
+        viewModelScope.launch {
+            _multiPhotoToolsTargets.value = null
+            _collageStudioPhotos.value = null
+            clearSelection()
+            runCatching {
+                coil.Coil.imageLoader(getApplication()).memoryCache?.clear()
+            }
+            showStatus(summary)
+            refreshCurrentDirectory()
+            if (openFirstImmediately) {
+                val first = createdFiles.firstOrNull()?.takeIf { it.exists() } ?: return@launch
+                val mime = when (first.extension.lowercase()) {
+                    "pdf" -> "application/pdf"
+                    "png" -> "image/png"
+                    "webp" -> "image/webp"
+                    else -> "image/jpeg"
+                }
+                val ref = FileReference(
+                    providerType = ProviderType.LOCAL,
+                    uriOrPath = first.absolutePath,
+                    displayName = first.name,
+                    parentUriOrPath = first.parent,
+                    isDirectory = false,
+                    sizeBytes = first.length(),
+                    lastModifiedEpochMs = first.lastModified(),
+                    mimeType = mime
+                )
+                openBuiltInPreview(ref)
             }
         }
     }
@@ -4043,6 +4178,22 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             useDynamicColor = false
         )
         viewModelScope.launch { settingsStore.setAppThemePreset(preset) }
+    }
+
+    fun setAppIcon(icon: com.example.core.apps.AppIconOption) {
+        val current = _settings.value.appIcon
+        if (current == icon && com.example.core.apps.AppIconManager.getActiveIcon(getApplication()) == icon) {
+            showStatus("App Icon already set to ${icon.label}")
+            return
+        }
+        val result = com.example.core.apps.AppIconManager.applyAppIcon(getApplication(), icon)
+        result.onSuccess {
+            _settings.value = _settings.value.copy(appIcon = icon)
+            viewModelScope.launch { settingsStore.setAppIcon(icon) }
+            showStatus("App Icon changed to ${icon.label} — your launcher will refresh shortly")
+        }.onFailure { err ->
+            showStatus("Could not switch App Icon: ${err.message ?: "launcher denied change"}")
+        }
     }
 
     fun setDynamicColor(enabled: Boolean) {

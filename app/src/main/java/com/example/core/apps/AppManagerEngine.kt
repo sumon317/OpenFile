@@ -219,8 +219,9 @@ class AppManagerEngine(
             }
         }
         val uri = Uri.parse(item.uriOrPath)
-        if (uri.scheme == "file" && !uri.path.isNullOrBlank()) {
-            val schemeFile = File(uri.path!!)
+        val uriPath = uri.path
+        if (uri.scheme == "file" && !uriPath.isNullOrBlank()) {
+            val schemeFile = File(uriPath)
             if (schemeFile.exists() && schemeFile.isFile && schemeFile.length() > 0L) {
                 return@withContext schemeFile
             }

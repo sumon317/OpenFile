@@ -51,6 +51,8 @@ nextlibMedia3ext = "1.11.1-0.19.0"
 media = "1.6.0"
 pdfboxAndroid = "2.0.27.0"
 mlkitTextRecognition = "16.0.1"
+mlkitSubjectSegmentation = "16.0.0-beta1"
+mlkitSegmentationSelfie = "16.0.0-beta6"
 zip4j = "2.11.6"
 
 [libraries]
@@ -120,6 +122,8 @@ nextlib-media3ext = { group = "io.github.anilbeesetti", name = "nextlib-media3ex
 androidx-media = { group = "androidx.media", name = "media", version.ref = "media" }
 pdfbox-android = { group = "com.tom-roush", name = "pdfbox-android", version.ref = "pdfboxAndroid" }
 mlkit-text-recognition = { group = "com.google.mlkit", name = "text-recognition", version.ref = "mlkitTextRecognition" }
+mlkit-subject-segmentation = { group = "com.google.android.gms", name = "play-services-mlkit-subject-segmentation", version.ref = "mlkitSubjectSegmentation" }
+mlkit-segmentation-selfie = { group = "com.google.mlkit", name = "segmentation-selfie", version.ref = "mlkitSegmentationSelfie" }
 zip4j = { group = "net.lingala.zip4j", name = "zip4j", version.ref = "zip4j" }
 
 [plugins]

@@ -255,4 +255,40 @@ class PasswordAndEnginesUnitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun filePasswordEngine_sanitizesTraversalNamesAndRejectsTrailingData() = runBlocking {
+        // Traversal & control-char sanitization
+        assertEquals("unlocked_item", FilePasswordEngine.sanitizeSingleSegmentName(".."))
+        assertEquals("unlocked_item", FilePasswordEngine.sanitizeSingleSegmentName("."))
+        assertEquals("unlocked_item", FilePasswordEngine.sanitizeSingleSegmentName("..."))
+        assertEquals("unlocked_item", FilePasswordEngine.sanitizeSingleSegmentName("   "))
+        assertEquals("secret.txt", FilePasswordEngine.sanitizeSingleSegmentName("../../etc/secret.txt"))
+        assertEquals("secret.txt", FilePasswordEngine.sanitizeSingleSegmentName("..\\..\\secret.txt"))
+        assertFalse(FilePasswordEngine.sanitizeSingleSegmentName("file\u0000.pdf").contains('\u0000'))
+
+        // Trailing unauthenticated bytes appended to an .oflock file MUST be rejected
+        val tempDir = Files.createTempDirectory("oflk_tamper_jvm").toFile()
+        try {
+            val original = File(tempDir, "memo.txt").apply { writeText("Integrity check payload") }
+            val locked = FilePasswordEngine.protectFileOrFolder(
+                context = null,
+                target = original,
+                password = "strongPassword!1",
+                deleteOriginal = true
+            ).getOrThrow()
+
+            // Append trailing garbage bytes after the final chunk
+            locked.appendBytes(byteArrayOf(0xDE.toByte(), 0xAD.toByte(), 0xBE.toByte(), 0xEF.toByte()))
+
+            val unlockResult = FilePasswordEngine.unlockContainerToTemp(
+                lockedFile = locked,
+                password = "strongPassword!1",
+                cacheRoot = tempDir
+            )
+            assertTrue("Tampered container with trailing bytes must fail integrity check", unlockResult.isFailure)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

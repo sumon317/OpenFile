@@ -45,7 +45,26 @@ data class LockedContainerHeader(
     val iterations: Int,
     val salt: ByteArray,
     val baseNonce: ByteArray
-)
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is LockedContainerHeader) return false
+        return version == other.version &&
+            isDirectory == other.isDirectory &&
+            iterations == other.iterations &&
+            salt.contentEquals(other.salt) &&
+            baseNonce.contentEquals(other.baseNonce)
+    }
+
+    override fun hashCode(): Int {
+        var result = version
+        result = 31 * result + isDirectory.hashCode()
+        result = 31 * result + iterations
+        result = 31 * result + salt.contentHashCode()
+        result = 31 * result + baseNonce.contentHashCode()
+        return result
+    }
+}
 
 /**
  * Result of temporarily unlocking a password-protected `.oflock` container for viewing or browsing.
@@ -556,11 +575,16 @@ object FilePasswordEngine {
         try {
             val (originalName, isDirectory) = decryptContainerRawPayload(lockedFile, password, rawTemp)
             val safeName = sanitizeSingleSegmentName(originalName)
+            val canonicalParent = destinationParent.canonicalFile
+            val parentPrefix = canonicalParent.path.trimEnd(File.separatorChar) + File.separator
             return if (isDirectory) {
                 val targetDir = if (extractFolderIntoNamedSubdir) {
-                    resolveNonCollidingFile(destinationParent, safeName)
+                    resolveNonCollidingFile(canonicalParent, safeName)
                 } else {
-                    destinationParent
+                    canonicalParent
+                }
+                if (targetDir.canonicalFile != canonicalParent && !targetDir.canonicalFile.path.startsWith(parentPrefix)) {
+                    throw SecurityException("Blocked unsafe folder name in encrypted container")
                 }
                 targetDir.mkdirs()
                 unzipFileSafely(rawTemp, targetDir)
@@ -571,7 +595,10 @@ object FilePasswordEngine {
                     isDirectory = true
                 )
             } else {
-                val targetFile = resolveNonCollidingFile(destinationParent, safeName)
+                val targetFile = resolveNonCollidingFile(canonicalParent, safeName)
+                if (!targetFile.canonicalFile.path.startsWith(parentPrefix)) {
+                    throw SecurityException("Blocked unsafe file name in encrypted container")
+                }
                 atomicReplace(rawTemp, targetFile)
                 UnlockedTempResult(
                     unlockedFile = targetFile,
@@ -628,6 +655,9 @@ object FilePasswordEngine {
                 while (!reachedFinal) {
                     coroutineContext.ensureActive()
                     val isFinalByte = dis.readByte().toInt()
+                    if (isFinalByte != 0 && isFinalByte != 1) {
+                        throw IllegalStateException("Corrupted encrypted chunk marker")
+                    }
                     val isFinal = isFinalByte == 1
                     val cipherLen = dis.readInt()
                     if (cipherLen < 16 || cipherLen > CHUNK_SIZE + 1024) {
@@ -648,8 +678,15 @@ object FilePasswordEngine {
                     if (plain.isNotEmpty()) {
                         out.write(plain)
                     }
+                    if (!isFinal && chunkIndex == Int.MAX_VALUE) {
+                        throw IllegalStateException("Encrypted container exceeded maximum chunk limit")
+                    }
                     chunkIndex++
                     reachedFinal = isFinal
+                }
+                // Reject unauthenticated trailing bytes appended after the final chunk
+                if (dis.read() != -1) {
+                    throw WrongPasswordException("Container integrity check failed (unexpected trailing data)")
                 }
                 out.flush()
             }
@@ -737,9 +774,15 @@ object FilePasswordEngine {
     }
 
     private suspend fun zipDirectoryToFile(sourceDir: File, outZip: File) {
+        val outCanonical = runCatching { outZip.canonicalPath }.getOrDefault(outZip.absolutePath)
+        val visitedDirs = HashSet<String>()
         ZipOutputStream(BufferedOutputStream(FileOutputStream(outZip))).use { zos ->
-            fun addRec(current: File, relPath: String) {
+            suspend fun addRec(current: File, relPath: String) {
+                coroutineContext.ensureActive()
+                val curCanonical = runCatching { current.canonicalPath }.getOrDefault(current.absolutePath)
+                if (curCanonical == outCanonical) return
                 if (current.isDirectory) {
+                    if (!visitedDirs.add(curCanonical)) return // Prevent symlink directory loops
                     val children = current.listFiles().orEmpty()
                     if (relPath.isNotEmpty()) {
                         zos.putNextEntry(ZipEntry("$relPath/"))
@@ -785,9 +828,18 @@ object FilePasswordEngine {
         }
     }
 
-    private fun sanitizeSingleSegmentName(raw: String): String {
-        val cleaned = raw.replace('\\', '/').substringAfterLast('/').trim()
-        return cleaned.ifBlank { "unlocked_item" }
+    internal fun sanitizeSingleSegmentName(raw: String): String {
+        val cleaned = raw
+            .replace('\u0000', '_')
+            .replace('\\', '/')
+            .substringAfterLast('/')
+            .trim()
+            .filter { ch -> ch >= ' ' && ch != '\u007F' }
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == ".." || cleaned.all { it == '.' }) {
+            "unlocked_item"
+        } else {
+            cleaned.take(200)
+        }
     }
 
     private fun resolveNonCollidingFile(parentDir: File, desiredName: String): File {

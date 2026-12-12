@@ -113,6 +113,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.core.apps.AppIconOption
 import com.example.core.datastore.AppSettingsState
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.datastore.FileOpenAction
@@ -126,6 +127,7 @@ import com.example.core.dictionary.DictionaryStatus
 import com.example.core.model.ViewMode
 import com.example.core.model.formatByteSize
 import com.example.core.update.AppUpdateUiState
+import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.MiniProgressBarPreview
 import com.example.ui.components.OfflineDictionaryDownloadCard
 import com.example.ui.theme.ApkGreen
@@ -179,6 +181,7 @@ fun SettingsScreen(
     onCategoryFolderViewModeChange: (CategoryFolderViewMode) -> Unit = {},
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
     onThemePresetChange: (AppThemePreset) -> Unit = {},
+    onAppIconChange: (AppIconOption) -> Unit = {},
     dictionaryStatus: DictionaryStatus = DictionaryStatus(),
     onDownloadOfflineDictionary: () -> Unit = {},
     onDeleteOfflineDictionary: () -> Unit = {},
@@ -200,6 +203,7 @@ fun SettingsScreen(
         matches(
             "appearance", "display", "theme", "palette", "skin", "light", "dark", "amoled", "system",
             "dynamic", "material", "color", "view", "list", "grid", "thumbnail",
+            "icon", "app icon", "launcher", "logo", "badge", "cobalt", "aurora", "origami", "classic", "neon", "mono",
             "professional", "obsidian", "gold", "nordic", "frost", "emerald", "monochrome", "ink",
             "cute", "pastel", "cozy", "sakura", "blossom", "pink", "matcha", "latte", "lavender",
             "peach", "milk", "berry", "mochi", "cyber", "synth", "sunset", "ember"
@@ -443,6 +447,14 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(14.dp))
+                    SettingsCardDivider()
+
+                    // Dynamic App Icon Switcher & Visual Preview Gallery
+                    AppIconPickerSection(
+                        activeIcon = settings.appIcon,
+                        onApplyIcon = onAppIconChange
+                    )
+
                     SettingsCardDivider()
 
                     // App-Wide Theme Collection (Professional, Cute & Cozy, Vibrant & Studio)

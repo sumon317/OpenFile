@@ -71,6 +71,7 @@ class DictionaryEngine(
             "https://raw.githubusercontent.com/adambom/dictionary/master/dictionary.json"
         )
         private const val ONLINE_DICTIONARY_API_BASE = "https://api.dictionaryapi.dev/api/v2/entries/en/"
+        private const val MAX_DICTIONARY_DOWNLOAD_BYTES = 64L * 1024L * 1024L
 
         fun normalizeWord(raw: String): String {
             return raw.trim()
@@ -130,8 +131,12 @@ class DictionaryEngine(
         get() = File(dictDir, "english_dict.db")
 
     private val downloadMutex = Mutex()
-    private val _status = MutableStateFlow(readCurrentStatus())
+    private val _status = MutableStateFlow(DictionaryStatus())
     val status: StateFlow<DictionaryStatus> = _status.asStateFlow()
+
+    suspend fun refreshStatusAsync() = withContext(Dispatchers.IO) {
+        refreshStatus()
+    }
 
     fun refreshStatus() {
         val current = _status.value
@@ -305,13 +310,23 @@ class DictionaryEngine(
             }
 
             val dest = dbFile
-            if (dest.exists()) dest.delete()
+            val backup = File(dictDir, "english_dict.db.bak")
+            if (backup.exists()) backup.delete()
+            val backedUp = dest.exists() && dest.renameTo(backup)
             File(dictDir, "english_dict.db-journal").delete()
             File(dictDir, "english_dict.db-wal").delete()
             File(dictDir, "english_dict.db-shm").delete()
-            if (!tempDb.renameTo(dest)) {
-                tempDb.copyTo(dest, overwrite = true)
-                tempDb.delete()
+            try {
+                if (!tempDb.renameTo(dest)) {
+                    tempDb.copyTo(dest, overwrite = true)
+                    tempDb.delete()
+                }
+                if (backedUp) runCatching { backup.delete() }
+            } catch (swapErr: Throwable) {
+                if (backedUp && backup.exists() && !dest.exists()) {
+                    runCatching { backup.renameTo(dest) }
+                }
+                throw swapErr
             }
             refreshStatus()
             inserted
@@ -490,6 +505,9 @@ class DictionaryEngine(
         }
 
         private fun maybeReport() {
+            if (totalRead > MAX_DICTIONARY_DOWNLOAD_BYTES) {
+                throw IllegalStateException("Dictionary download exceeded 64 MB safety limit")
+            }
             if (totalRead - lastReported >= 128 * 1024L) {
                 lastReported = totalRead
                 onProgressBytes(totalRead)

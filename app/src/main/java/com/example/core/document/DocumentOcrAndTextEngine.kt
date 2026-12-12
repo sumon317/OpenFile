@@ -139,10 +139,10 @@ object DocumentOcrAndTextEngine {
                 fun flushWord() {
                     val w = wordBuilder.toString().trim()
                     if (w.isNotEmpty() && minX < maxX && minY < maxY) {
-                        val normL = (minX / effectiveWidth).coerceIn(0f, 1f)
-                        val normT = (minY / effectiveHeight).coerceIn(0f, 1f)
-                        val normR = (maxX / effectiveWidth).coerceIn(normL + 0.004f, 1f)
-                        val normB = (maxY / effectiveHeight).coerceIn(normT + 0.004f, 1f)
+                        val normL = (minX / effectiveWidth).coerceIn(0f, 0.996f)
+                        val normT = (minY / effectiveHeight).coerceIn(0f, 0.996f)
+                        val normR = (maxX / effectiveWidth).coerceIn((normL + 0.004f).coerceAtMost(1f), 1f)
+                        val normB = (maxY / effectiveHeight).coerceIn((normT + 0.004f).coerceAtMost(1f), 1f)
                         capturedWords.add(
                             DocumentWordBox(
                                 text = w,
@@ -224,10 +224,10 @@ object DocumentOcrAndTextEngine {
                             val rect = element.boundingBox ?: continue
                             val wordText = element.text.trim()
                             if (wordText.isEmpty()) continue
-                            val normL = (rect.left / width).coerceIn(0f, 1f)
-                            val normT = (rect.top / height).coerceIn(0f, 1f)
-                            val normR = (rect.right / width).coerceIn(normL + 0.004f, 1f)
-                            val normB = (rect.bottom / height).coerceIn(normT + 0.004f, 1f)
+                            val normL = (rect.left / width).coerceIn(0f, 0.996f)
+                            val normT = (rect.top / height).coerceIn(0f, 0.996f)
+                            val normR = (rect.right / width).coerceIn((normL + 0.004f).coerceAtMost(1f), 1f)
+                            val normB = (rect.bottom / height).coerceIn((normT + 0.004f).coerceAtMost(1f), 1f)
                             wordBoxes.add(
                                 DocumentWordBox(
                                     text = wordText,

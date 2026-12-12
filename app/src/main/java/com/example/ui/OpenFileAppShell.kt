@@ -82,10 +82,13 @@ import com.example.ui.components.FilePreviewDialog
 import com.example.ui.components.FilePreviewScreen
 import com.example.ui.components.FilePropertiesModalSheet
 import com.example.ui.components.MiniPlayer
+import com.example.ui.components.MultiPhotoToolsBottomSheet
 import com.example.ui.components.OpenWithBottomSheet
 import com.example.ui.components.PasswordManagementDialog
+import com.example.ui.components.PhotoCollageStudioScreen
 import com.example.ui.components.TransferQueueBottomSheet
 import com.example.ui.components.UnlockProtectedFileDialog
+import com.example.ui.components.toCollagePhotoSources
 import com.example.ui.screens.ApplicationsScreen
 import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.FileBrowserScreen
@@ -108,6 +111,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     val undoAction by viewModel.latestUndoAction.collectAsStateWithLifecycle()
     val browserState by viewModel.browserState.collectAsStateWithLifecycle()
     val previewState by viewModel.previewState.collectAsStateWithLifecycle()
+    val multiPhotoToolsTargets by viewModel.multiPhotoToolsTargets.collectAsStateWithLifecycle()
+    val collageStudioPhotos by viewModel.collageStudioPhotos.collectAsStateWithLifecycle()
     val propertiesFile by viewModel.propertiesFile.collectAsStateWithLifecycle()
     val passwordDialogState by viewModel.passwordDialogState.collectAsStateWithLifecycle()
     val unlockDialogState by viewModel.unlockDialogState.collectAsStateWithLifecycle()
@@ -513,7 +518,42 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             pdfPageWiseZoom = settings.pdfPageWiseZoom,
             onTogglePdfPageWiseZoom = { viewModel.setPdfPageWiseZoom(it) },
             dictionaryEngine = viewModel.dictionaryEngine,
-            onPasswordProtect = { viewModel.openPasswordManagementDialog(it) }
+            onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
+            onImageEdited = { savedFile, overwrote -> viewModel.onEditedImageSaved(savedFile, overwrote) }
+        )
+    }
+
+    // Multi-Photo Studio Sheet (Convert to PDF, Collage, Stitch, Contact Sheet, Convert, Rotate, Filter, Watermark)
+    multiPhotoToolsTargets?.let { photoTargets ->
+        MultiPhotoToolsBottomSheet(
+            selectedPhotos = photoTargets,
+            outputDirectory = viewModel.resolveActiveLocalOutputDir(),
+            onLaunchCollage = { photos -> viewModel.openPhotoCollageStudio(photos) },
+            onOperationSuccess = { files, summary, openFirst ->
+                viewModel.onMultiPhotoOutputSaved(files, summary, openFirst)
+            },
+            onDismiss = { viewModel.dismissMultiPhotoTools() }
+        )
+    }
+
+    // Full-Screen 20-Layout Photo Collage Studio (launched from multi-photo selection)
+    collageStudioPhotos?.let { selectedForCollage ->
+        val initialSources = remember(selectedForCollage) { selectedForCollage.toCollagePhotoSources() }
+        val siblingPool = remember(browserState.items) {
+            browserState.items.filter { com.example.ui.components.isPhotoFileReference(it) }
+        }
+        PhotoCollageStudioScreen(
+            initialPhotos = initialSources,
+            suggestedSiblingPhotos = siblingPool,
+            outputDirectory = viewModel.resolveActiveLocalOutputDir(),
+            onSaved = { savedFile ->
+                viewModel.onMultiPhotoOutputSaved(
+                    createdFiles = listOf(savedFile),
+                    summary = "Saved collage: ${savedFile.name}",
+                    openFirstImmediately = true
+                )
+            },
+            onDismiss = { viewModel.dismissPhotoCollageStudio() }
         )
     }
 
@@ -1077,7 +1117,8 @@ private fun DestinationRouter(
                 searchHistory = searchHistory,
                 onSearchSubmit = { viewModel.submitSearchQuery(it) },
                 onRemoveSearchHistoryItem = { viewModel.removeSearchHistoryItem(it) },
-                onClearSearchHistory = { viewModel.clearSearchHistory() }
+                onClearSearchHistory = { viewModel.clearSearchHistory() },
+                onOpenMultiPhotoTools = { photos -> viewModel.openMultiPhotoTools(photos) }
             )
         }
 
@@ -1134,7 +1175,8 @@ private fun DestinationRouter(
                 onQuickPreview = { viewModel.openBuiltInPreview(it) },
                 onCompressItems = { items, name, fmt ->
                     viewModel.createArchiveFromItems(items, name, fmt)
-                }
+                },
+                onOpenMultiPhotoTools = { photos -> viewModel.openMultiPhotoTools(photos) }
             )
         }
 
@@ -1317,6 +1359,9 @@ private fun DestinationRouter(
                 onThemePresetChange = { preset ->
                     viewModel.setAppThemePreset(preset)
                     viewModel.showStatus("App Theme: ${preset.label}")
+                },
+                onAppIconChange = { icon ->
+                    viewModel.setAppIcon(icon)
                 },
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
                 onViewModeChange = { viewModel.setViewMode(it) },

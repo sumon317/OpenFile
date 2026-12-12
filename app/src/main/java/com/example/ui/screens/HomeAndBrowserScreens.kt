@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Delete
@@ -1029,7 +1030,8 @@ fun FileBrowserScreen(
     searchHistory: List<SearchQueryEntity> = emptyList(),
     onSearchSubmit: ((String) -> Unit)? = null,
     onRemoveSearchHistoryItem: ((String) -> Unit)? = null,
-    onClearSearchHistory: (() -> Unit)? = null
+    onClearSearchHistory: (() -> Unit)? = null,
+    onOpenMultiPhotoTools: ((List<FileReference>) -> Unit)? = null
 ) {
     if (browserState.inspectArchiveFile != null) {
         NativeZipViewer(
@@ -2293,11 +2295,14 @@ fun FileBrowserScreen(
             }
         }
 
-        // File Manager + Contextual Bottom Selection Toolbar (Copy, Move, Rename, Delete, Share, Compress)
+        // File Manager + Contextual Bottom Selection Toolbar (Copy, Move, Rename, Delete, Share, Compress, Photo Tools)
         if (browserState.isMultiSelectActive) {
             // Use the already-computed filteredItemsByUri map for O(1) lookup instead of O(n) filter
             val selectedItemsList = remember(browserState.items, browserState.selectedUris) {
                 browserState.items.filter { it.uriOrPath in browserState.selectedUris }
+            }
+            val selectedPhotosList = remember(selectedItemsList) {
+                selectedItemsList.filter { com.example.ui.components.isPhotoFileReference(it) }
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2309,10 +2314,20 @@ fun FileBrowserScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (selectedPhotosList.size >= 2 && onOpenMultiPhotoTools != null) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.AutoAwesome,
+                            label = "Photo Tools",
+                            testTag = "multiselect_photo_tools",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = { onOpenMultiPhotoTools(selectedPhotosList) }
+                        )
+                    }
                     BottomActionBarItem(
                         icon = Icons.Filled.ContentCopy,
                         label = "Copy",

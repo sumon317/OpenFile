@@ -5,18 +5,24 @@ import com.example.core.filesystem.ChecksumAndDuplicateEngine
 import com.example.core.filesystem.LocalFileSystemProvider
 import com.example.core.model.CategoryUsageBucket
 import com.example.core.model.FileCategory
+import com.example.core.model.FileModifiedRangeBucket
 import com.example.core.model.FileReference
+import com.example.core.model.FileSizeRangeBucket
+import com.example.core.model.ModifiedDateUsageBucket
+import com.example.core.model.SizeRangeUsageBucket
 import com.example.core.model.StorageAnalysisReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.EnumMap
 import kotlin.coroutines.coroutineContext
 
 /**
  * Asynchronous, cancellable storage analyzer engine.
- * Calculates category breakdowns, largest files, largest directories, extension statistics,
- * and duplicate file groups without blocking the UI thread.
+ * Calculates category breakdowns, file size tiers, modification date distribution,
+ * largest files, largest directories, extension statistics, and duplicate file groups
+ * without blocking the UI thread.
  */
 class StorageAnalyzerEngine(
     private val localProvider: LocalFileSystemProvider
@@ -28,6 +34,7 @@ class StorageAnalyzerEngine(
         onProgress: (scannedFiles: Int, scannedBytes: Long, currentPath: String) -> Unit = { _, _, _ -> }
     ): Result<StorageAnalysisReport> = withContext(Dispatchers.IO) {
         runCatching {
+            val scanTimestampMs = System.currentTimeMillis()
             val stat = runCatching { StatFs(rootDir.absolutePath) }.getOrNull()
             val totalCapacity = stat?.totalBytes ?: (64L * 1024 * 1024 * 1024)
             val freeCapacity = stat?.availableBytes ?: (32L * 1024 * 1024 * 1024)
@@ -35,7 +42,6 @@ class StorageAnalyzerEngine(
 
             val allFiles = mutableListOf<FileReference>()
             val directorySizes = mutableMapOf<File, Long>()
-            val categoryTotals = mutableMapOf<String, Pair<Long, Int>>()
             val extensionStats = mutableMapOf<String, Pair<Int, Long>>()
 
             var scannedFiles = 0
@@ -73,11 +79,6 @@ class StorageAnalyzerEngine(
                         directBytes += size
                         allFiles.add(ref)
 
-                        // Category bucket
-                        val catName = FileCategory.categorize(ref)?.title ?: "Other"
-                        val prevCat = categoryTotals[catName] ?: (0L to 0)
-                        categoryTotals[catName] = (prevCat.first + size) to (prevCat.second + 1)
-
                         // Extension bucket
                         val extKey = if (ref.extension.isBlank()) "(no ext)" else ".${ref.extension}"
                         val prevExt = extensionStats[extKey] ?: (0 to 0L)
@@ -102,28 +103,7 @@ class StorageAnalyzerEngine(
                 }
             }
 
-            val totalScanned = scannedBytes.coerceAtLeast(1L)
-            val colorMap = mapOf(
-                "Images" to 0xFF00897B,
-                "Videos" to 0xFFE53935,
-                "Audio" to 0xFF8E24AA,
-                "Documents" to 0xFF3949AB,
-                "Archives" to 0xFFE37400,
-                "Applications" to 0xFF2E7D32,
-                "Other" to 0xFF546E7A
-            )
-
-            val buckets = categoryTotals.entries
-                .sortedByDescending { it.value.first }
-                .map { (name, pair) ->
-                    CategoryUsageBucket(
-                        categoryName = name,
-                        bytesUsed = pair.first,
-                        fileCount = pair.second,
-                        fractionOfTotal = (pair.first.toFloat() / totalScanned.toFloat()).coerceIn(0f, 1f),
-                        colorHex = colorMap[name] ?: 0xFF0B57D0
-                    )
-                }
+            val breakdown = buildBreakdownBuckets(allFiles, scanTimestampMs)
 
             val largestFiles = allFiles.sortedByDescending { it.sizeBytes }.take(200)
             val largestDirs = directorySizes.entries
@@ -150,11 +130,110 @@ class StorageAnalyzerEngine(
                 freeBytes = freeCapacity,
                 scannedFilesCount = scannedFiles,
                 scannedDirectoriesCount = scannedDirs,
-                categoryBuckets = buckets,
+                categoryBuckets = breakdown.categoryBuckets,
                 largestFiles = largestFiles,
                 largestDirectories = largestDirs,
                 extensionDistribution = topExtensions,
-                duplicateGroups = duplicateGroups
+                duplicateGroups = duplicateGroups,
+                sizeBuckets = breakdown.sizeBuckets,
+                modifiedDateBuckets = breakdown.modifiedDateBuckets,
+                scannedAtMs = scanTimestampMs
+            )
+        }
+    }
+
+    data class BreakdownResult(
+        val categoryBuckets: List<CategoryUsageBucket>,
+        val sizeBuckets: List<SizeRangeUsageBucket>,
+        val modifiedDateBuckets: List<ModifiedDateUsageBucket>
+    )
+
+    companion object {
+        private val CATEGORY_COLOR_MAP = mapOf(
+            "Images" to 0xFF00897B,
+            "Videos" to 0xFFE53935,
+            "Audio" to 0xFF8E24AA,
+            "Documents" to 0xFF3949AB,
+            "Archives" to 0xFFE37400,
+            "Applications" to 0xFF2E7D32,
+            "Other" to 0xFF546E7A
+        )
+
+        /**
+         * Pure aggregation function that classifies scanned files into Type, Size Range,
+         * and Modification Date buckets for visual disk usage charts.
+         */
+        fun buildBreakdownBuckets(
+            files: List<FileReference>,
+            referenceNowMs: Long = System.currentTimeMillis()
+        ): BreakdownResult {
+            val categoryTotals = mutableMapOf<String, Pair<Long, Int>>()
+            val sizeTotals = EnumMap<FileSizeRangeBucket, Pair<Long, Int>>(FileSizeRangeBucket::class.java)
+            val dateTotals = EnumMap<FileModifiedRangeBucket, Pair<Long, Int>>(FileModifiedRangeBucket::class.java)
+
+            var totalBytes = 0L
+            var totalFiles = 0
+
+            for (ref in files) {
+                if (ref.isDirectory) continue
+                val size = ref.sizeBytes.coerceAtLeast(0L)
+                totalBytes += size
+                totalFiles++
+
+                val catName = FileCategory.categorize(ref)?.title ?: "Other"
+                val prevCat = categoryTotals[catName] ?: (0L to 0)
+                categoryTotals[catName] = (prevCat.first + size) to (prevCat.second + 1)
+
+                val sizeBucket = FileSizeRangeBucket.classify(size)
+                val prevSize = sizeTotals[sizeBucket] ?: (0L to 0)
+                sizeTotals[sizeBucket] = (prevSize.first + size) to (prevSize.second + 1)
+
+                val dateBucket = FileModifiedRangeBucket.classify(ref.lastModifiedEpochMs, referenceNowMs)
+                val prevDate = dateTotals[dateBucket] ?: (0L to 0)
+                dateTotals[dateBucket] = (prevDate.first + size) to (prevDate.second + 1)
+            }
+
+            val bytesDenom = totalBytes.coerceAtLeast(1L).toFloat()
+            val filesDenom = totalFiles.coerceAtLeast(1).toFloat()
+
+            val categoryBuckets = categoryTotals.entries
+                .sortedByDescending { it.value.first }
+                .map { (name, pair) ->
+                    CategoryUsageBucket(
+                        categoryName = name,
+                        bytesUsed = pair.first,
+                        fileCount = pair.second,
+                        fractionOfTotal = (pair.first.toFloat() / bytesDenom).coerceIn(0f, 1f),
+                        colorHex = CATEGORY_COLOR_MAP[name] ?: 0xFF0B57D0
+                    )
+                }
+
+            val sizeBuckets = FileSizeRangeBucket.entries.map { tier ->
+                val (bytes, count) = sizeTotals[tier] ?: (0L to 0)
+                SizeRangeUsageBucket(
+                    range = tier,
+                    bytesUsed = bytes,
+                    fileCount = count,
+                    fractionOfBytes = (bytes.toFloat() / bytesDenom).coerceIn(0f, 1f),
+                    fractionOfFiles = (count.toFloat() / filesDenom).coerceIn(0f, 1f)
+                )
+            }
+
+            val modifiedDateBuckets = FileModifiedRangeBucket.entries.map { tier ->
+                val (bytes, count) = dateTotals[tier] ?: (0L to 0)
+                ModifiedDateUsageBucket(
+                    range = tier,
+                    bytesUsed = bytes,
+                    fileCount = count,
+                    fractionOfBytes = (bytes.toFloat() / bytesDenom).coerceIn(0f, 1f),
+                    fractionOfFiles = (count.toFloat() / filesDenom).coerceIn(0f, 1f)
+                )
+            }
+
+            return BreakdownResult(
+                categoryBuckets = categoryBuckets,
+                sizeBuckets = sizeBuckets,
+                modifiedDateBuckets = modifiedDateBuckets
             )
         }
     }

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import android.view.WindowManager
 import android.webkit.MimeTypeMap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -54,6 +55,10 @@ class MainActivity : ComponentActivity() {
         }
         window.decorView.setBackgroundColor(bgColor)
         super.onCreate(savedInstanceState)
+        window.setFlags(
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+        )
         FilePasswordEngine.ensurePdfBoxInitialized(applicationContext)
         configureFastImageLoader()
         enableEdgeToEdge()

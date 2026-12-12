@@ -373,10 +373,11 @@ fun SelectablePageTextSheet(
                     label = { Text("Run OCR") },
                     leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp)) }
                 )
-                if (!pageText?.fullText.isNullOrBlank()) {
+                val copyableText = pageText?.fullText?.takeIf { it.isNotBlank() }
+                if (copyableText != null) {
                     AssistChip(
                         onClick = {
-                            clipboard.setText(AnnotatedString(pageText!!.fullText))
+                            clipboard.setText(AnnotatedString(copyableText))
                             Toast.makeText(context, "Page text copied", Toast.LENGTH_SHORT).show()
                         },
                         label = { Text("Copy All") },
@@ -456,9 +457,10 @@ fun SelectablePageTextSheet(
         }
     }
 
-    if (lookupWord != null && dictionaryEngine != null) {
+    val activeLookupWord = lookupWord
+    if (activeLookupWord != null && dictionaryEngine != null) {
         WordActionPopupSheet(
-            selectedText = lookupWord!!,
+            selectedText = activeLookupWord,
             dictionaryEngine = dictionaryEngine,
             onDismiss = { lookupWord = null },
             onSearchInDocument = onSearchInDocument?.let { cb ->

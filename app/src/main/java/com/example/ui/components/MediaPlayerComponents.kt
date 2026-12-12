@@ -406,7 +406,7 @@ private fun extractAudioTrackInfo(context: Context, file: FileReference): AudioT
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.let { if (it.isNotBlank()) year = it }
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.let { if (it.isNotBlank()) genre = it }
         retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)?.let { if (it.isNotBlank()) composer = it }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_SAMPLERATE)?.toIntOrNull()?.let { sampleRateHz = it }
         }
 

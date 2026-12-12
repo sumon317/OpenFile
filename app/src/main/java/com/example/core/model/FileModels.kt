@@ -292,6 +292,81 @@ data class CategoryUsageBucket(
     val colorHex: Long
 )
 
+enum class FileSizeRangeBucket(
+    val shortLabel: String,
+    val displayLabel: String,
+    val minBytesInclusive: Long,
+    val maxBytesExclusive: Long?,
+    val colorHex: Long
+) {
+    TINY("<100K", "< 100 KB", 0L, 100L * 1024L, 0xFF26A69A),
+    SMALL("100K–1M", "100 KB – 1 MB", 100L * 1024L, 1024L * 1024L, 0xFF42A5F5),
+    MEDIUM("1–10M", "1 MB – 10 MB", 1024L * 1024L, 10L * 1024L * 1024L, 0xFF5C6BC0),
+    LARGE("10–100M", "10 MB – 100 MB", 10L * 1024L * 1024L, 100L * 1024L * 1024L, 0xFFAB47BC),
+    HUGE("100M–1G", "100 MB – 1 GB", 100L * 1024L * 1024L, 1024L * 1024L * 1024L, 0xFFFF7043),
+    MASSIVE(">1G", "> 1 GB", 1024L * 1024L * 1024L, null, 0xFFEF5350);
+
+    fun matches(sizeBytes: Long): Boolean {
+        val safe = sizeBytes.coerceAtLeast(0L)
+        return safe >= minBytesInclusive && (maxBytesExclusive == null || safe < maxBytesExclusive)
+    }
+
+    companion object {
+        fun classify(sizeBytes: Long): FileSizeRangeBucket {
+            val safe = sizeBytes.coerceAtLeast(0L)
+            return entries.firstOrNull { it.matches(safe) } ?: MASSIVE
+        }
+    }
+}
+
+enum class FileModifiedRangeBucket(
+    val shortLabel: String,
+    val displayLabel: String,
+    val colorHex: Long
+) {
+    TODAY("24h", "Last 24 Hours", 0xFF00ACC1),
+    THIS_WEEK("7d", "1–7 Days Ago", 0xFF26A69A),
+    THIS_MONTH("30d", "8–30 Days Ago", 0xFF66BB6A),
+    LAST_90_DAYS("90d", "1–3 Months Ago", 0xFFFFCA28),
+    THIS_YEAR("1y", "3–12 Months Ago", 0xFFFF7043),
+    OLDER("1y+", "Over 1 Year Ago", 0xFF8D6E63);
+
+    companion object {
+        private const val DAY_MS = 24L * 60L * 60L * 1000L
+
+        fun classify(lastModifiedEpochMs: Long, referenceNowMs: Long): FileModifiedRangeBucket {
+            if (lastModifiedEpochMs <= 0L) return OLDER
+            val ageMs = (referenceNowMs - lastModifiedEpochMs).coerceAtLeast(0L)
+            return when {
+                ageMs <= 1L * DAY_MS -> TODAY
+                ageMs <= 7L * DAY_MS -> THIS_WEEK
+                ageMs <= 30L * DAY_MS -> THIS_MONTH
+                ageMs <= 90L * DAY_MS -> LAST_90_DAYS
+                ageMs <= 365L * DAY_MS -> THIS_YEAR
+                else -> OLDER
+            }
+        }
+    }
+}
+
+@Immutable
+data class SizeRangeUsageBucket(
+    val range: FileSizeRangeBucket,
+    val bytesUsed: Long,
+    val fileCount: Int,
+    val fractionOfBytes: Float,
+    val fractionOfFiles: Float
+)
+
+@Immutable
+data class ModifiedDateUsageBucket(
+    val range: FileModifiedRangeBucket,
+    val bytesUsed: Long,
+    val fileCount: Int,
+    val fractionOfBytes: Float,
+    val fractionOfFiles: Float
+)
+
 data class StorageAnalysisReport(
     val rootPath: String,
     val totalBytes: Long,
@@ -303,7 +378,10 @@ data class StorageAnalysisReport(
     val largestFiles: List<FileReference>,
     val largestDirectories: List<Pair<FileReference, Long>>,
     val extensionDistribution: List<Triple<String, Int, Long>>,
-    val duplicateGroups: List<DuplicateFileGroup>
+    val duplicateGroups: List<DuplicateFileGroup>,
+    val sizeBuckets: List<SizeRangeUsageBucket> = emptyList(),
+    val modifiedDateBuckets: List<ModifiedDateUsageBucket> = emptyList(),
+    val scannedAtMs: Long = System.currentTimeMillis()
 )
 
 data class DuplicateFileGroup(

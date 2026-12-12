@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.apps.AppIconOption
 import com.example.core.model.SortField
 import com.example.core.model.SortOrder
 import com.example.core.model.ViewMode
@@ -25,6 +26,7 @@ private val Context.openFileDataStore: DataStore<Preferences> by preferencesData
 data class AppSettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appThemePreset: AppThemePreset = AppThemePreset.CLASSIC_COBALT,
+    val appIcon: AppIconOption = AppIconOption.COBALT_GLASS,
     val useDynamicColor: Boolean = false,
     val defaultViewMode: ViewMode = ViewMode.LIST,
     val showThumbnails: Boolean = true,
@@ -200,6 +202,7 @@ class SettingsDataStore(private val context: Context) {
     private object Keys {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val APP_THEME_PRESET = stringPreferencesKey("app_theme_preset")
+        val APP_ICON = stringPreferencesKey("app_icon")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SHOW_THUMBNAILS = booleanPreferencesKey("show_thumbnails")
@@ -298,6 +301,7 @@ class SettingsDataStore(private val context: Context) {
         AppSettingsState(
             themeMode = resolvedThemeMode,
             appThemePreset = resolvedThemePreset,
+            appIcon = AppIconOption.fromNameOrDefault(prefs[Keys.APP_ICON]),
             useDynamicColor = resolvedDynamicColor,
             defaultViewMode = runCatching {
                 ViewMode.valueOf(prefs[Keys.VIEW_MODE] ?: ViewMode.LIST.name)
@@ -355,6 +359,10 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.APP_THEME_PRESET] = preset.name
             it[Keys.DYNAMIC_COLOR] = false
         }
+    }
+
+    suspend fun setAppIcon(icon: AppIconOption) {
+        context.openFileDataStore.edit { it[Keys.APP_ICON] = icon.name }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {

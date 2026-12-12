@@ -1,0 +1,1062 @@
+package com.example.core.image
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.Typeface
+import androidx.exifinterface.media.ExifInterface
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+/**
+ * Normalized crop rectangle in `[0f, 1f]` relative to the rotated/flipped image bounds.
+ */
+data class NormalizedCropRect(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f
+) {
+    val width: Float get() = (right - left).coerceAtLeast(MIN_EXTENT)
+    val height: Float get() = (bottom - top).coerceAtLeast(MIN_EXTENT)
+    val isFull: Boolean get() = left <= 0.001f && top <= 0.001f && right >= 0.999f && bottom >= 0.999f
+
+    fun clamped(): NormalizedCropRect {
+        val l = left.coerceIn(0f, 1f - MIN_EXTENT)
+        val t = top.coerceIn(0f, 1f - MIN_EXTENT)
+        val r = right.coerceIn(l + MIN_EXTENT, 1f)
+        val b = bottom.coerceIn(t + MIN_EXTENT, 1f)
+        return NormalizedCropRect(l, t, r, b)
+    }
+
+    companion object {
+        const val MIN_EXTENT = 0.08f
+        val FULL = NormalizedCropRect(0f, 0f, 1f, 1f)
+
+        /**
+         * Fits a centered crop rect matching [targetAspect] (`width / height`) inside an image of
+         * aspect ratio [imageAspect].
+         */
+        fun centeredForAspect(imageAspect: Float, targetAspect: Float): NormalizedCropRect {
+            if (imageAspect <= 0f || targetAspect <= 0f) return FULL
+            return if (imageAspect > targetAspect) {
+                val fracW = (targetAspect / imageAspect).coerceIn(MIN_EXTENT, 1f)
+                val margin = (1f - fracW) / 2f
+                NormalizedCropRect(margin, 0f, 1f - margin, 1f)
+            } else {
+                val fracH = (imageAspect / targetAspect).coerceIn(MIN_EXTENT, 1f)
+                val margin = (1f - fracH) / 2f
+                NormalizedCropRect(0f, margin, 1f, 1f - margin)
+            }
+        }
+    }
+}
+
+enum class CropAspectRatio(val label: String, val ratio: Float?) {
+    FREE("Free", null),
+    ORIGINAL("Original", -1f),
+    SQUARE("1:1", 1f),
+    PORTRAIT_4_5("4:5", 4f / 5f),
+    CLASSIC_4_3("4:3", 4f / 3f),
+    WIDE_16_9("16:9", 16f / 9f),
+    STORY_9_16("9:16", 9f / 16f)
+}
+
+enum class ImageFilterPreset(val label: String) {
+    ORIGINAL("Original"),
+    VIVID("Vivid"),
+    CINEMA("Cinema"),
+    NOIR("Noir"),
+    MONO("Mono"),
+    SEPIA("Sepia"),
+    WARM_GOLD("Warm"),
+    COOL_MIST("Cool"),
+    FADE_FILM("Fade"),
+    DRAMATIC("Dramatic"),
+    VINTAGE("Vintage"),
+    INVERT("Invert")
+}
+
+enum class DrawToolType(val label: String) {
+    PEN("Pen"),
+    HIGHLIGHTER("Highlight"),
+    ARROW("Arrow"),
+    RECTANGLE("Box"),
+    OVAL("Oval"),
+    PIXELATE("Blur Mask")
+}
+
+data class NormalizedPoint(val x: Float, val y: Float)
+
+data class DrawStroke(
+    val id: String = UUID.randomUUID().toString(),
+    val tool: DrawToolType,
+    val colorArgb: Int,
+    /** Brush width expressed as a fraction of the shorter image dimension (e.g., 0.012f). */
+    val strokeWidthFraction: Float,
+    val points: List<NormalizedPoint>
+)
+
+enum class TextBackgroundStyle(val label: String) {
+    NONE("Clear"),
+    TRANSLUCENT("Glass"),
+    SOLID("Solid")
+}
+
+data class TextOverlayItem(
+    val id: String = UUID.randomUUID().toString(),
+    val text: String,
+    /** Center X/Y in `[0f, 1f]` of the cropped image space. */
+    val x: Float = 0.5f,
+    val y: Float = 0.5f,
+    /** Text size as fraction of shorter image dimension. */
+    val sizeFraction: Float = 0.065f,
+    val colorArgb: Int = Color.WHITE,
+    val backgroundStyle: TextBackgroundStyle = TextBackgroundStyle.TRANSLUCENT,
+    val isBold: Boolean = true
+)
+
+enum class ImageExportFormat(val label: String, val extension: String, val mimeType: String) {
+    JPEG("JPEG", "jpg", "image/jpeg"),
+    PNG("PNG", "png", "image/png"),
+    WEBP("WebP", "webp", "image/webp")
+}
+
+data class ImageExportOptions(
+    val format: ImageExportFormat = ImageExportFormat.JPEG,
+    val quality: Int = 92,
+    val scalePercent: Int = 100,
+    val overwriteOriginal: Boolean = false
+)
+
+/**
+ * Complete, immutable, non-destructive edit document for the image editor.
+ * Every user interaction produces a new snapshot for instant Undo/Redo.
+ */
+data class ImageEditState(
+    val rotationQuarterTurns: Int = 0, // 0, 1, 2, 3 (multiples of 90 deg clockwise)
+    val fineRotationDegrees: Float = 0f, // -45f..45f straighten
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val cropRect: NormalizedCropRect = NormalizedCropRect.FULL,
+    val cropAspectRatio: CropAspectRatio = CropAspectRatio.FREE,
+    val filterPreset: ImageFilterPreset = ImageFilterPreset.ORIGINAL,
+    val filterIntensity: Float = 1f,
+    val exposure: Float = 0f,      // -1f..1f
+    val brightness: Float = 0f,    // -1f..1f
+    val contrast: Float = 0f,      // -1f..1f
+    val saturation: Float = 0f,    // -1f..1f
+    val warmth: Float = 0f,        // -1f..1f
+    val vignette: Float = 0f,      // 0f..1f
+    val sharpness: Float = 0f,     // 0f..1f
+    val strokes: List<DrawStroke> = emptyList(),
+    val textItems: List<TextOverlayItem> = emptyList(),
+    val backgroundRemoval: BackgroundRemovalConfig = BackgroundRemovalConfig()
+) {
+    val totalRotationDegrees: Float
+        get() = ((rotationQuarterTurns % 4) * 90f) + fineRotationDegrees
+
+    val hasTransparentBackground: Boolean
+        get() = backgroundRemoval.enabled && backgroundRemoval.fillMode == BackgroundFillMode.TRANSPARENT
+
+    val hasEdits: Boolean
+        get() = (rotationQuarterTurns % 4) != 0 ||
+            abs(fineRotationDegrees) > 0.05f ||
+            flipHorizontal ||
+            flipVertical ||
+            !cropRect.isFull ||
+            filterPreset != ImageFilterPreset.ORIGINAL ||
+            abs(exposure) > 0.005f ||
+            abs(brightness) > 0.005f ||
+            abs(contrast) > 0.005f ||
+            abs(saturation) > 0.005f ||
+            abs(warmth) > 0.005f ||
+            vignette > 0.005f ||
+            sharpness > 0.005f ||
+            strokes.isNotEmpty() ||
+            textItems.isNotEmpty() ||
+            backgroundRemoval.enabled
+}
+
+data class LoadedEditableImage(
+    val previewBitmap: Bitmap,
+    val originalWidth: Int,
+    val originalHeight: Int,
+    val sourceFile: File,
+    val exifOrientation: Int
+)
+
+/**
+ * Undo/Redo snapshot manager for [ImageEditState].
+ */
+class EditHistoryStack(initial: ImageEditState = ImageEditState(), private val maxEntries: Int = 40) {
+    private val undoStack = ArrayDeque<ImageEditState>()
+    private val redoStack = ArrayDeque<ImageEditState>()
+
+    var current: ImageEditState = initial
+        private set
+
+    val canUndo: Boolean get() = undoStack.isNotEmpty()
+    val canRedo: Boolean get() = redoStack.isNotEmpty()
+
+    fun push(next: ImageEditState): ImageEditState {
+        if (next == current) return current
+        undoStack.addLast(current)
+        while (undoStack.size > maxEntries) {
+            undoStack.removeFirst()
+        }
+        redoStack.clear()
+        current = next
+        return current
+    }
+
+    /** Updates the current state without adding an undo checkpoint (for continuous slider drags). */
+    fun replaceCurrent(next: ImageEditState): ImageEditState {
+        current = next
+        return current
+    }
+
+    fun undo(): ImageEditState {
+        if (undoStack.isEmpty()) return current
+        redoStack.addLast(current)
+        current = undoStack.removeLast()
+        return current
+    }
+
+    fun redo(): ImageEditState {
+        if (redoStack.isEmpty()) return current
+        undoStack.addLast(current)
+        current = redoStack.removeLast()
+        return current
+    }
+}
+
+/**
+ * Pure image editing, color matrix math, EXIF-aware decoding, full-resolution rendering,
+ * and file export engine.
+ */
+object ImageEditorEngine {
+
+    private const val PREVIEW_MAX_DIM = 1600
+    private const val EXPORT_MAX_DIM = 4096
+
+    /**
+     * Loads a memory-safe, EXIF-upright preview bitmap plus true original dimensions.
+     */
+    suspend fun loadEditableImage(sourceFile: File): Result<LoadedEditableImage> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(sourceFile.exists() && sourceFile.isFile) { "Image file does not exist" }
+            val exifOrientation = readExifOrientation(sourceFile)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Unsupported or corrupted image file" }
+
+            val rawW = bounds.outWidth
+            val rawH = bounds.outHeight
+            val swapped = exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                exifOrientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                exifOrientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                exifOrientation == ExifInterface.ORIENTATION_TRANSVERSE
+
+            val uprightW = if (swapped) rawH else rawW
+            val uprightH = if (swapped) rawW else rawH
+
+            val preview = decodeUprightBitmap(sourceFile, exifOrientation, PREVIEW_MAX_DIM)
+                ?: error("Failed to decode image preview")
+
+            LoadedEditableImage(
+                previewBitmap = preview,
+                originalWidth = uprightW,
+                originalHeight = uprightH,
+                sourceFile = sourceFile,
+                exifOrientation = exifOrientation
+            )
+        }
+    }
+
+    /**
+     * Generates a small square thumbnail for filter strip previews.
+     */
+    suspend fun buildFilterThumbBitmap(previewBitmap: Bitmap, maxEdge: Int = 180): Bitmap = withContext(Dispatchers.Default) {
+        val w = previewBitmap.width
+        val h = previewBitmap.height
+        val scale = min(maxEdge.toFloat() / max(w, 1), maxEdge.toFloat() / max(h, 1)).coerceAtMost(1f)
+        val tw = max(1, (w * scale).roundToInt())
+        val th = max(1, (h * scale).roundToInt())
+        Bitmap.createScaledBitmap(previewBitmap, tw, th, true)
+    }
+
+    /**
+     * Builds the 20-element 4x5 Android/Compose color matrix combining tone adjustments and
+     * the selected [ImageFilterPreset] blended by [ImageEditState.filterIntensity].
+     */
+    fun buildCombinedColorMatrixValues(state: ImageEditState): FloatArray {
+        val matrix = FloatArray(20)
+        setIdentity(matrix)
+
+        // 1. Exposure (multiplicative gain: 2^(exposure * 0.85))
+        if (abs(exposureVal(state)) > 0.001f) {
+            val gain = Math.pow(2.0, (state.exposure * 0.85f).toDouble()).toFloat()
+            val expMat = floatArrayOf(
+                gain, 0f, 0f, 0f, 0f,
+                0f, gain, 0f, 0f, 0f,
+                0f, 0f, gain, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+            postConcat(matrix, expMat)
+        }
+
+        // 2. Contrast (centered around 128)
+        if (abs(state.contrast) > 0.001f) {
+            val c = (1f + state.contrast * 0.85f).coerceIn(0.2f, 2.2f)
+            val translate = (-0.5f * c + 0.5f) * 255f
+            val contrastMat = floatArrayOf(
+                c, 0f, 0f, 0f, translate,
+                0f, c, 0f, 0f, translate,
+                0f, 0f, c, 0f, translate,
+                0f, 0f, 0f, 1f, 0f
+            )
+            postConcat(matrix, contrastMat)
+        }
+
+        // 3. Brightness (additive offset)
+        if (abs(state.brightness) > 0.001f) {
+            val b = state.brightness * 90f
+            val brightMat = floatArrayOf(
+                1f, 0f, 0f, 0f, b,
+                0f, 1f, 0f, 0f, b,
+                0f, 0f, 1f, 0f, b,
+                0f, 0f, 0f, 1f, 0f
+            )
+            postConcat(matrix, brightMat)
+        }
+
+        // 4. Saturation (Rec.709 luminance weights)
+        if (abs(state.saturation) > 0.001f) {
+            val s = (1f + state.saturation).coerceIn(0f, 2.2f)
+            val inv = 1f - s
+            val r = 0.2126f * inv
+            val g = 0.7152f * inv
+            val b = 0.0722f * inv
+            val satMat = floatArrayOf(
+                r + s, g, b, 0f, 0f,
+                r, g + s, b, 0f, 0f,
+                r, g, b + s, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+            postConcat(matrix, satMat)
+        }
+
+        // 5. Warmth / Temperature shift (red/blue balance)
+        if (abs(state.warmth) > 0.001f) {
+            val w = state.warmth
+            val rScale = (1f + w * 0.18f).coerceIn(0.75f, 1.25f)
+            val gScale = (1f + w * 0.04f).coerceIn(0.92f, 1.08f)
+            val bScale = (1f - w * 0.20f).coerceIn(0.75f, 1.25f)
+            val warmMat = floatArrayOf(
+                rScale, 0f, 0f, 0f, w * 10f,
+                0f, gScale, 0f, 0f, 0f,
+                0f, 0f, bScale, 0f, -w * 10f,
+                0f, 0f, 0f, 1f, 0f
+            )
+            postConcat(matrix, warmMat)
+        }
+
+        // 6. Filter preset blended by filterIntensity
+        if (state.filterPreset != ImageFilterPreset.ORIGINAL && state.filterIntensity > 0.001f) {
+            val presetMat = presetMatrixValues(state.filterPreset)
+            val blended = lerpMatrix(identityMatrix(), presetMat, state.filterIntensity.coerceIn(0f, 1f))
+            postConcat(matrix, blended)
+        }
+
+        return matrix
+    }
+
+    private fun exposureVal(state: ImageEditState): Float = state.exposure
+
+    fun presetMatrixValues(preset: ImageFilterPreset): FloatArray = when (preset) {
+        ImageFilterPreset.ORIGINAL -> identityMatrix()
+        ImageFilterPreset.VIVID -> floatArrayOf(
+            1.22f, -0.08f, -0.04f, 0f, 4f,
+            -0.06f, 1.20f, -0.04f, 0f, 4f,
+            -0.05f, -0.05f, 1.24f, 0f, 4f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.CINEMA -> floatArrayOf(
+            1.10f, 0.05f, -0.05f, 0f, -6f,
+            0.00f, 1.04f, 0.04f, 0f, -4f,
+            -0.06f, 0.06f, 1.12f, 0f, 8f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.NOIR -> floatArrayOf(
+            0.34f, 0.68f, 0.16f, 0f, -24f,
+            0.34f, 0.68f, 0.16f, 0f, -24f,
+            0.34f, 0.68f, 0.16f, 0f, -24f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.MONO -> floatArrayOf(
+            0.299f, 0.587f, 0.114f, 0f, 0f,
+            0.299f, 0.587f, 0.114f, 0f, 0f,
+            0.299f, 0.587f, 0.114f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.SEPIA -> floatArrayOf(
+            0.393f, 0.769f, 0.189f, 0f, 0f,
+            0.349f, 0.686f, 0.168f, 0f, 0f,
+            0.272f, 0.534f, 0.131f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.WARM_GOLD -> floatArrayOf(
+            1.14f, 0.04f, 0f, 0f, 10f,
+            0f, 1.05f, 0f, 0f, 4f,
+            0f, 0f, 0.86f, 0f, -6f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.COOL_MIST -> floatArrayOf(
+            0.90f, 0f, 0.04f, 0f, -4f,
+            0f, 1.02f, 0.05f, 0f, 2f,
+            0.02f, 0.06f, 1.16f, 0f, 12f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.FADE_FILM -> floatArrayOf(
+            0.92f, 0.04f, 0.04f, 0f, 22f,
+            0.04f, 0.90f, 0.04f, 0f, 20f,
+            0.04f, 0.05f, 0.88f, 0f, 26f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.DRAMATIC -> floatArrayOf(
+            1.28f, -0.05f, -0.05f, 0f, -20f,
+            -0.05f, 1.24f, -0.05f, 0f, -20f,
+            -0.05f, -0.05f, 1.22f, 0f, -16f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.VINTAGE -> floatArrayOf(
+            0.92f, 0.18f, 0.05f, 0f, 10f,
+            0.08f, 0.88f, 0.08f, 0f, 6f,
+            0.05f, 0.12f, 0.72f, 0f, 12f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        ImageFilterPreset.INVERT -> floatArrayOf(
+            -1f, 0f, 0f, 0f, 255f,
+            0f, -1f, 0f, 0f, 255f,
+            0f, 0f, -1f, 0f, 255f,
+            0f, 0f, 0f, 1f, 0f
+        )
+    }
+
+    /**
+     * Computes expected output pixel dimensions (width, height) given original upright dimensions,
+     * current edit state, and export scale percentage.
+     */
+    fun computeOutputDimensions(
+        originalWidth: Int,
+        originalHeight: Int,
+        state: ImageEditState,
+        scalePercent: Int = 100
+    ): Pair<Int, Int> {
+        val quarterSwapped = (state.rotationQuarterTurns % 2) != 0
+        val rotW = if (quarterSwapped) originalHeight else originalWidth
+        val rotH = if (quarterSwapped) originalWidth else originalHeight
+        val crop = state.cropRect.clamped()
+        val croppedW = max(1, (rotW * crop.width).roundToInt())
+        val croppedH = max(1, (rotH * crop.height).roundToInt())
+        val factor = (scalePercent.coerceIn(10, 100) / 100f)
+        val outW = max(1, (croppedW * factor).roundToInt())
+        val outH = max(1, (croppedH * factor).roundToInt())
+        return outW to outH
+    }
+
+    /**
+     * Renders the full edit pipeline onto a new [Bitmap] and writes it to disk, returning the
+     * saved [File].
+     */
+    suspend fun exportEditedImage(
+        context: Context,
+        sourceFile: File,
+        state: ImageEditState,
+        options: ImageExportOptions,
+        preferredOutputDirectory: File? = null,
+        subjectMask: SubjectAlphaMask? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val exifOrientation = readExifOrientation(sourceFile)
+            val decoded = decodeUprightBitmap(sourceFile, exifOrientation, EXPORT_MAX_DIM)
+                ?: error("Could not decode source image for export")
+
+            val rendered = try {
+                renderEditedBitmap(decoded, state, options.scalePercent, subjectMask)
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+
+            val outputFile = try {
+                val targetFile = if (options.overwriteOriginal && sourceFile.parentFile?.canWrite() == true) {
+                    sourceFile
+                } else {
+                    resolveCopyOutputFile(sourceFile, options.format, preferredOutputDirectory)
+                }
+
+                // Write atomically via temp sibling then rename so original is never corrupted on failure
+                val parent = targetFile.parentFile ?: error("Output directory unavailable")
+                if (!parent.exists()) parent.mkdirs()
+                val tempOut = File(parent, ".openfile_edit_${UUID.randomUUID().toString().take(8)}.tmp")
+                try {
+                    val bitmapToEncode = if (options.format == ImageExportFormat.JPEG && state.hasTransparentBackground) {
+                        Bitmap.createBitmap(rendered.width, rendered.height, Bitmap.Config.ARGB_8888).apply {
+                            val c = Canvas(this)
+                            c.drawColor(Color.WHITE)
+                            c.drawBitmap(rendered, 0f, 0f, null)
+                        }
+                    } else {
+                        rendered
+                    }
+                    try {
+                        FileOutputStream(tempOut).use { fos ->
+                            val compressFormat = when (options.format) {
+                                ImageExportFormat.JPEG -> Bitmap.CompressFormat.JPEG
+                                ImageExportFormat.PNG -> Bitmap.CompressFormat.PNG
+                                ImageExportFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    Bitmap.CompressFormat.WEBP_LOSSY
+                                } else {
+                                    @Suppress("DEPRECATION")
+                                    Bitmap.CompressFormat.WEBP
+                                }
+                            }
+                            val ok = bitmapToEncode.compress(compressFormat, options.quality.coerceIn(50, 100), fos)
+                            if (!ok) error("Failed to encode image as ${options.format.label}")
+                            fos.flush()
+                        }
+                    } finally {
+                        if (bitmapToEncode !== rendered && !bitmapToEncode.isRecycled) {
+                            bitmapToEncode.recycle()
+                        }
+                    }
+
+                    if (targetFile.exists()) {
+                        val backup = File(parent, ".${targetFile.name}.bak_${UUID.randomUUID().toString().take(4)}")
+                        val backedUp = targetFile.renameTo(backup)
+                        try {
+                            if (!tempOut.renameTo(targetFile)) {
+                                tempOut.copyTo(targetFile, overwrite = true)
+                                tempOut.delete()
+                            }
+                            if (backedUp) runCatching { backup.delete() }
+                        } catch (writeErr: Throwable) {
+                            if (backedUp && backup.exists() && !targetFile.exists()) {
+                                runCatching { backup.renameTo(targetFile) }
+                            }
+                            throw writeErr
+                        }
+                    } else if (!tempOut.renameTo(targetFile)) {
+                        tempOut.copyTo(targetFile, overwrite = true)
+                        tempOut.delete()
+                    }
+                } catch (t: Throwable) {
+                    runCatching { tempOut.delete() }
+                    throw t
+                }
+
+                runCatching {
+                    MediaScannerConnection.scanFile(
+                        context.applicationContext,
+                        arrayOf(targetFile.absolutePath),
+                        arrayOf(options.format.mimeType),
+                        null
+                    )
+                }
+                targetFile
+            } finally {
+                if (!rendered.isRecycled) rendered.recycle()
+            }
+
+            outputFile
+        }
+    }
+
+    /**
+     * Resolves a non-colliding copy file path in the source directory (or Pictures/OpenFile Edited
+     * if the source directory is read-only or inside the app cache).
+     */
+    fun resolveCopyOutputFile(
+        sourceFile: File,
+        format: ImageExportFormat,
+        preferredOutputDirectory: File? = null
+    ): File {
+        val parent = preferredOutputDirectory?.takeIf { it.exists() || it.mkdirs() }
+            ?: sourceFile.parentFile?.takeIf {
+                it.canWrite() && !it.absolutePath.contains("/cache/")
+            }
+            ?: File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "OpenFile Edited"
+            ).apply { mkdirs() }
+
+        val base = sourceFile.nameWithoutExtension
+            .removeSuffix("_edited")
+            .ifBlank { "image" }
+        var candidate = File(parent, "${base}_edited.${format.extension}")
+        var counter = 2
+        while (candidate.exists()) {
+            candidate = File(parent, "${base}_edited_${counter}.${format.extension}")
+            counter++
+        }
+        return candidate
+    }
+
+    /**
+     * Applies transforms (rotation, flip, fine straighten, crop), color matrix adjustments/filters,
+     * sharpness, vignette, drawing/pixelate strokes, and text overlays to [source].
+     */
+    fun renderEditedBitmap(
+        source: Bitmap,
+        state: ImageEditState,
+        scalePercent: Int = 100,
+        subjectMask: SubjectAlphaMask? = null
+    ): Bitmap {
+        // 0. Optional Background Removal (transparent cutout, solid backdrop, or bokeh blur)
+        val cutoutSource = if (state.backgroundRemoval.enabled && subjectMask != null) {
+            BackgroundRemoverEngine.applyBackgroundRemoval(source, subjectMask, state.backgroundRemoval)
+        } else {
+            source
+        }
+
+        // 1. Apply 90° quarter-turn rotation + flip
+        val quarterDeg = ((state.rotationQuarterTurns % 4) + 4) % 4 * 90f
+        val baseMatrix = Matrix().apply {
+            if (state.flipHorizontal || state.flipVertical) {
+                postScale(if (state.flipHorizontal) -1f else 1f, if (state.flipVertical) -1f else 1f)
+            }
+            if (quarterDeg != 0f) {
+                postRotate(quarterDeg)
+            }
+        }
+        val transformed = Bitmap.createBitmap(cutoutSource, 0, 0, cutoutSource.width, cutoutSource.height, baseMatrix, true)
+        if (cutoutSource !== source && cutoutSource !== transformed && !cutoutSource.isRecycled) {
+            cutoutSource.recycle()
+        }
+
+        // 2. Apply fine straighten rotation (zooming cleanly to avoid empty black corners)
+        val straightened = if (abs(state.fineRotationDegrees) > 0.05f) {
+            val out = Bitmap.createBitmap(transformed.width, transformed.height, Bitmap.Config.ARGB_8888)
+            val c = Canvas(out)
+            val rad = Math.toRadians(abs(state.fineRotationDegrees).toDouble())
+            val w = transformed.width.toDouble()
+            val h = transformed.height.toDouble()
+            val scaleX = (w * cos(rad) + h * sin(rad)) / w
+            val scaleY = (h * cos(rad) + w * sin(rad)) / h
+            val autoZoom = max(scaleX, scaleY).toFloat()
+            val m = Matrix().apply {
+                postTranslate(-transformed.width / 2f, -transformed.height / 2f)
+                postRotate(state.fineRotationDegrees)
+                postScale(autoZoom, autoZoom)
+                postTranslate(transformed.width / 2f, transformed.height / 2f)
+            }
+            c.drawBitmap(transformed, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+            if (transformed !== source) transformed.recycle()
+            out
+        } else {
+            transformed
+        }
+
+        // 3. Apply crop & optional resize
+        val crop = state.cropRect.clamped()
+        val cropLeft = (crop.left * straightened.width).roundToInt().coerceIn(0, max(0, straightened.width - 1))
+        val cropTop = (crop.top * straightened.height).roundToInt().coerceIn(0, max(0, straightened.height - 1))
+        val cropW = (crop.width * straightened.width).roundToInt().coerceIn(1, straightened.width - cropLeft)
+        val cropH = (crop.height * straightened.height).roundToInt().coerceIn(1, straightened.height - cropTop)
+
+        val scaleFactor = (scalePercent.coerceIn(10, 100) / 100f)
+        val outW = max(1, (cropW * scaleFactor).roundToInt())
+        val outH = max(1, (cropH * scaleFactor).roundToInt())
+
+        val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(result)
+
+        // 4. Draw cropped image with combined ColorMatrix (tone + filter preset)
+        val colorPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(ColorMatrix(buildCombinedColorMatrixValues(state)))
+        }
+        canvas.drawBitmap(
+            straightened,
+            Rect(cropLeft, cropTop, cropLeft + cropW, cropTop + cropH),
+            Rect(0, 0, outW, outH),
+            colorPaint
+        )
+        if (straightened !== source) straightened.recycle()
+
+        // 5. Optional unsharp-mask sharpness pass
+        val finalBitmap = if (state.sharpness > 0.02f) {
+            val sharpened = applySharpen(result, state.sharpness)
+            result.recycle()
+            sharpened
+        } else {
+            result
+        }
+
+        val overlayCanvas = Canvas(finalBitmap)
+
+        // 6. Optional vignette
+        if (state.vignette > 0.01f) {
+            drawVignette(overlayCanvas, outW.toFloat(), outH.toFloat(), state.vignette)
+        }
+
+        // 7. Draw strokes (including Mosaic/Pixelate privacy brush!)
+        val minDim = min(outW, outH).toFloat()
+        for (stroke in state.strokes) {
+            drawStrokeOnCanvas(overlayCanvas, finalBitmap, stroke, outW.toFloat(), outH.toFloat(), minDim)
+        }
+
+        // 8. Draw text overlays
+        for (item in state.textItems) {
+            drawTextOverlayOnCanvas(overlayCanvas, item, outW.toFloat(), outH.toFloat(), minDim)
+        }
+
+        return finalBitmap
+    }
+
+    private fun drawVignette(canvas: Canvas, width: Float, height: Float, amount: Float) {
+        val radius = max(width, height) * 0.78f
+        val alpha = (amount.coerceIn(0f, 1f) * 210f).roundToInt()
+        val gradient = RadialGradient(
+            width / 2f,
+            height / 2f,
+            radius.coerceAtLeast(1f),
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(alpha, 0, 0, 0)),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = gradient }
+        canvas.drawRect(0f, 0f, width, height, paint)
+    }
+
+    private fun drawStrokeOnCanvas(
+        canvas: Canvas,
+        backingBitmap: Bitmap,
+        stroke: DrawStroke,
+        width: Float,
+        height: Float,
+        minDim: Float
+    ) {
+        if (stroke.points.isEmpty()) return
+        val pxWidth = (stroke.strokeWidthFraction * minDim).coerceAtLeast(2f)
+
+        if (stroke.tool == DrawToolType.PIXELATE) {
+            val blockSize = max(8, (pxWidth * 0.65f).roundToInt())
+            val paint = Paint().apply { style = Paint.Style.FILL }
+            val radius = max(blockSize.toFloat(), pxWidth * 0.75f)
+            val seenCells = HashSet<Long>()
+            for (pt in stroke.points) {
+                val cx = pt.x * width
+                val cy = pt.y * height
+                val startX = ((cx - radius) / blockSize).toInt() * blockSize
+                val endX = ((cx + radius) / blockSize).toInt() * blockSize
+                val startY = ((cy - radius) / blockSize).toInt() * blockSize
+                val endY = ((cy + radius) / blockSize).toInt() * blockSize
+                var bx = startX
+                while (bx <= endX) {
+                    var by = startY
+                    while (by <= endY) {
+                        val key = (bx.toLong() shl 32) or (by.toLong() and 0xFFFFFFFFL)
+                        if (seenCells.add(key)) {
+                            val sx = (bx + blockSize / 2).coerceIn(0, backingBitmap.width - 1)
+                            val sy = (by + blockSize / 2).coerceIn(0, backingBitmap.height - 1)
+                            paint.color = backingBitmap.getPixel(sx, sy)
+                            canvas.drawRect(
+                                bx.toFloat(),
+                                by.toFloat(),
+                                (bx + blockSize).toFloat(),
+                                (by + blockSize).toFloat(),
+                                paint
+                            )
+                        }
+                        by += blockSize
+                    }
+                    bx += blockSize
+                }
+            }
+            return
+        }
+
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = stroke.colorArgb
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = if (stroke.tool == DrawToolType.HIGHLIGHTER) pxWidth * 2.1f else pxWidth
+            if (stroke.tool == DrawToolType.HIGHLIGHTER) {
+                alpha = 110
+            }
+        }
+
+        when (stroke.tool) {
+            DrawToolType.PEN, DrawToolType.HIGHLIGHTER -> {
+                if (stroke.points.size == 1) {
+                    val p = stroke.points.first()
+                    paint.style = Paint.Style.FILL
+                    canvas.drawCircle(p.x * width, p.y * height, paint.strokeWidth / 2f, paint)
+                } else {
+                    val path = Path()
+                    val first = stroke.points.first()
+                    path.moveTo(first.x * width, first.y * height)
+                    for (i in 1 until stroke.points.size) {
+                        val prev = stroke.points[i - 1]
+                        val cur = stroke.points[i]
+                        val midX = (prev.x + cur.x) * 0.5f * width
+                        val midY = (prev.y + cur.y) * 0.5f * height
+                        path.quadTo(prev.x * width, prev.y * height, midX, midY)
+                    }
+                    val last = stroke.points.last()
+                    path.lineTo(last.x * width, last.y * height)
+                    canvas.drawPath(path, paint)
+                }
+            }
+            DrawToolType.RECTANGLE -> {
+                val p0 = stroke.points.first()
+                val p1 = stroke.points.last()
+                canvas.drawRect(
+                    min(p0.x, p1.x) * width,
+                    min(p0.y, p1.y) * height,
+                    max(p0.x, p1.x) * width,
+                    max(p0.y, p1.y) * height,
+                    paint
+                )
+            }
+            DrawToolType.OVAL -> {
+                val p0 = stroke.points.first()
+                val p1 = stroke.points.last()
+                canvas.drawOval(
+                    RectF(
+                        min(p0.x, p1.x) * width,
+                        min(p0.y, p1.y) * height,
+                        max(p0.x, p1.x) * width,
+                        max(p0.y, p1.y) * height
+                    ),
+                    paint
+                )
+            }
+            DrawToolType.ARROW -> {
+                val p0 = stroke.points.first()
+                val p1 = stroke.points.last()
+                val x0 = p0.x * width
+                val y0 = p0.y * height
+                val x1 = p1.x * width
+                val y1 = p1.y * height
+                canvas.drawLine(x0, y0, x1, y1, paint)
+                val angle = atan2((y1 - y0).toDouble(), (x1 - x0).toDouble())
+                val headLen = max(pxWidth * 4.2f, minDim * 0.035f)
+                val headAngle = Math.toRadians(28.0)
+                val hx1 = x1 - (headLen * cos(angle - headAngle)).toFloat()
+                val hy1 = y1 - (headLen * sin(angle - headAngle)).toFloat()
+                val hx2 = x1 - (headLen * cos(angle + headAngle)).toFloat()
+                val hy2 = y1 - (headLen * sin(angle + headAngle)).toFloat()
+                canvas.drawLine(x1, y1, hx1, hy1, paint)
+                canvas.drawLine(x1, y1, hx2, hy2, paint)
+            }
+            DrawToolType.PIXELATE -> Unit
+        }
+    }
+
+    private fun drawTextOverlayOnCanvas(
+        canvas: Canvas,
+        item: TextOverlayItem,
+        width: Float,
+        height: Float,
+        minDim: Float
+    ) {
+        if (item.text.isBlank()) return
+        val textSizePx = (item.sizeFraction * minDim).coerceAtLeast(16f)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = item.colorArgb
+            textSize = textSizePx
+            typeface = if (item.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            textAlign = Paint.Align.CENTER
+            if (item.backgroundStyle == TextBackgroundStyle.NONE) {
+                setShadowLayer(textSizePx * 0.14f, 0f, textSizePx * 0.05f, Color.argb(180, 0, 0, 0))
+            }
+        }
+        val lines = item.text.split("\n")
+        val fm = textPaint.fontMetrics
+        val lineHeight = (fm.descent - fm.ascent) * 1.15f
+        val maxLineW = lines.maxOf { textPaint.measureText(it) }
+        val totalH = lineHeight * lines.size
+        val cx = item.x * width
+        val cy = item.y * height
+
+        if (item.backgroundStyle != TextBackgroundStyle.NONE) {
+            val padH = textSizePx * 0.45f
+            val padV = textSizePx * 0.28f
+            val isLightText = Color.luminance(item.colorArgb) > 0.45f
+            val bgColor = when (item.backgroundStyle) {
+                TextBackgroundStyle.TRANSLUCENT -> if (isLightText) Color.argb(145, 16, 18, 24) else Color.argb(175, 255, 255, 255)
+                TextBackgroundStyle.SOLID -> if (isLightText) Color.rgb(18, 20, 26) else Color.WHITE
+                TextBackgroundStyle.NONE -> Color.TRANSPARENT
+            }
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = bgColor
+                style = Paint.Style.FILL
+            }
+            val bgRect = RectF(
+                cx - maxLineW / 2f - padH,
+                cy - totalH / 2f - padV,
+                cx + maxLineW / 2f + padH,
+                cy + totalH / 2f + padV
+            )
+            canvas.drawRoundRect(bgRect, textSizePx * 0.35f, textSizePx * 0.35f, bgPaint)
+        }
+
+        var baseline = cy - totalH / 2f - fm.ascent + (lineHeight - (fm.descent - fm.ascent)) / 2f
+        for (line in lines) {
+            canvas.drawText(line, cx, baseline, textPaint)
+            baseline += lineHeight
+        }
+    }
+
+    /**
+     * Lightweight 3x3 sharpening kernel blended by [strength] (`0f..1f`).
+     */
+    private fun applySharpen(src: Bitmap, strength: Float): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w < 3 || h < 3) return src.copy(Bitmap.Config.ARGB_8888, true)
+        val pixels = IntArray(w * h)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = pixels.copyOf()
+        val k = (strength.coerceIn(0f, 1f) * 0.85f)
+
+        for (y in 1 until h - 1) {
+            val row = y * w
+            for (x in 1 until w - 1) {
+                val idx = row + x
+                val c = pixels[idx]
+                val t = pixels[idx - w]
+                val b = pixels[idx + w]
+                val l = pixels[idx - 1]
+                val r = pixels[idx + 1]
+
+                val a = (c ushr 24) and 0xFF
+                val cr = (c ushr 16) and 0xFF
+                val cg = (c ushr 8) and 0xFF
+                val cb = c and 0xFF
+
+                val nr = (cr + k * (4 * cr - ((t ushr 16) and 0xFF) - ((b ushr 16) and 0xFF) - ((l ushr 16) and 0xFF) - ((r ushr 16) and 0xFF))).roundToInt().coerceIn(0, 255)
+                val ng = (cg + k * (4 * cg - ((t ushr 8) and 0xFF) - ((b ushr 8) and 0xFF) - ((l ushr 8) and 0xFF) - ((r ushr 8) and 0xFF))).roundToInt().coerceIn(0, 255)
+                val nb = (cb + k * (4 * cb - (t and 0xFF) - (b and 0xFF) - (l and 0xFF) - (r and 0xFF))).roundToInt().coerceIn(0, 255)
+
+                out[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+            }
+        }
+        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
+            setPixels(out, 0, w, 0, 0, w, h)
+        }
+    }
+
+    private fun readExifOrientation(file: File): Int {
+        return runCatching {
+            ExifInterface(file.absolutePath).getAttributeInt(
+                ExifInterface.TAG_ORIENTATION,
+                ExifInterface.ORIENTATION_NORMAL
+            )
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+    }
+
+    private fun decodeUprightBitmap(file: File, exifOrientation: Int, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val rawMax = max(bounds.outWidth, bounds.outHeight)
+        if (rawMax <= 0) return null
+
+        var sample = 1
+        while (rawMax / (sample * 2) >= maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+
+        val m = Matrix()
+        var needsTransform = false
+        when (exifOrientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> { m.postRotate(90f); needsTransform = true }
+            ExifInterface.ORIENTATION_ROTATE_180 -> { m.postRotate(180f); needsTransform = true }
+            ExifInterface.ORIENTATION_ROTATE_270 -> { m.postRotate(270f); needsTransform = true }
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> { m.postScale(-1f, 1f); needsTransform = true }
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> { m.postScale(1f, -1f); needsTransform = true }
+            ExifInterface.ORIENTATION_TRANSPOSE -> { m.postRotate(90f); m.postScale(-1f, 1f); needsTransform = true }
+            ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f); needsTransform = true }
+        }
+        if (!needsTransform) return decoded
+        val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+        if (upright !== decoded) decoded.recycle()
+        return upright
+    }
+
+    // ---- Pure Kotlin 4x5 ColorMatrix helpers (testable on pure JVM without android.graphics.ColorMatrix) ----
+
+    fun identityMatrix(): FloatArray = floatArrayOf(
+        1f, 0f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f, 0f,
+        0f, 0f, 1f, 0f, 0f,
+        0f, 0f, 0f, 1f, 0f
+    )
+
+    private fun setIdentity(dst: FloatArray) {
+        val id = identityMatrix()
+        id.copyInto(dst)
+    }
+
+    private fun lerpMatrix(a: FloatArray, b: FloatArray, t: Float): FloatArray {
+        val out = FloatArray(20)
+        for (i in 0 until 20) {
+            out[i] = a[i] + (b[i] - a[i]) * t
+        }
+        return out
+    }
+
+    /** Computes `dst = post * dst` for 4x5 RGBA color matrices. */
+    private fun postConcat(dst: FloatArray, post: FloatArray) {
+        val tmp = FloatArray(20)
+        for (row in 0 until 4) {
+            val r = row * 5
+            for (col in 0 until 4) {
+                tmp[r + col] =
+                    post[r + 0] * dst[0 * 5 + col] +
+                    post[r + 1] * dst[1 * 5 + col] +
+                    post[r + 2] * dst[2 * 5 + col] +
+                    post[r + 3] * dst[3 * 5 + col]
+            }
+            tmp[r + 4] =
+                post[r + 0] * dst[4] +
+                post[r + 1] * dst[9] +
+                post[r + 2] * dst[14] +
+                post[r + 3] * dst[19] +
+                post[r + 4]
+        }
+        tmp.copyInto(dst)
+    }
+}
