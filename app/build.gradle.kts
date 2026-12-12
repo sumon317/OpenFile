@@ -24,12 +24,14 @@ android {
 
   // Per-ABI APK splits: each device downloads only the native libraries for its
   // CPU architecture instead of one universal APK carrying all of them.
+  // The universal APK is kept as a fallback for clients/devices that cannot
+  // pick an ABI-specific asset.
   splits {
     abi {
       isEnable = true
       reset()
       include("arm64-v8a", "armeabi-v7a")
-      isUniversalApk = false
+      isUniversalApk = true
     }
   }
 

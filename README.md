@@ -147,8 +147,9 @@ OpenFile includes a built-in **GitHub Releases Auto-Updater** (`AppUpdateEngine`
 ./gradlew testDebugUnitTest
 
 # Assemble signed Release APK (uses KEYSTORE_PATH, STORE_PASSWORD, KEY_PASSWORD)
-# ABI splits produce one APK per architecture: app-arm64-v8a-release.apk and
-# app-armeabi-v7a-release.apk (each device downloads only its own native libraries)
+# ABI splits produce one APK per architecture plus a universal fallback:
+# app-arm64-v8a-release.apk, app-armeabi-v7a-release.apk and app-universal-release.apk
+# (each device downloads only its own native libraries when possible)
 ./gradlew assembleRelease
 ```
 
