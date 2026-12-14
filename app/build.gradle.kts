@@ -179,6 +179,14 @@ dependencies {
   implementation(libs.mlkit.segmentation.selfie)
   implementation(libs.zip4j)
 
+  // Security: force patched versions of transitive libraries flagged by Dependabot.
+  // These are pulled in through smbj / commons-net / media3 dependency chains.
+  constraints {
+    implementation("com.google.guava:guava:33.7.2-android")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.85")
+    implementation("org.apache.commons:commons-lang3:3.18.0")
+  }
+
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
