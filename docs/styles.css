@@ -7,7 +7,7 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text: #f3f5f7;
   --text-muted: #98a2b3;
-  --text-subtle: #667085;
+  --text-subtle: #8a94a6;
   --accent: #8dd175;
   --accent-strong: #a7e491;
   --accent-ink: #081406;
@@ -37,7 +37,7 @@ html[data-theme="light"] {
   --border-strong: rgba(16, 24, 18, 0.18);
   --text: #111713;
   --text-muted: #4b574e;
-  --text-subtle: #6f7c72;
+  --text-subtle: #5f6b61;
   --accent: #2f7a26;
   --accent-strong: #235e1c;
   --accent-ink: #ffffff;
@@ -505,6 +505,7 @@ html[data-theme="light"] .hero-phone {
 
 .hero-stage-caption {
   position: absolute;
+  z-index: 5;
   bottom: -10px;
   left: 50%;
   transform: translateX(-50%);
@@ -522,17 +523,32 @@ html[data-theme="light"] .hero-phone {
 }
 
 .stage-dots button {
-  width: 26px;
-  height: 6px;
-  border-radius: 3px;
+  position: relative;
+  width: 28px;
+  height: 28px;
   border: 0;
   padding: 0;
+  background: transparent;
+  transition: width 180ms var(--ease-out);
+}
+
+.stage-dots button::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 11px;
+  height: 6px;
+  border-radius: 3px;
   background: var(--border-strong);
-  transition: background-color 180ms var(--ease-out), width 180ms var(--ease-out);
+  transition: background-color 180ms var(--ease-out);
 }
 
 .stage-dots button[aria-pressed="true"] {
   width: 40px;
+}
+
+.stage-dots button[aria-pressed="true"]::before {
   background: var(--accent);
 }
 

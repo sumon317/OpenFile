@@ -851,6 +851,7 @@
       }
 
       svg.innerHTML = markup;
+      svg.setAttribute('aria-valuenow', String(Math.round(progress * 100)));
       if (timeEl) {
         timeEl.textContent = `${formatTime(progress * totalSec)} / ${formatTime(totalSec)}`;
       }
