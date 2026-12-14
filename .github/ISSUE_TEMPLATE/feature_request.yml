@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an idea or improvement for OpenFile
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+      description: Describe the use case or frustration.
+      placeholder: I often need to ... but there is no way to ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: What would you like the app to do?
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or other approaches you have tried?
+
+  - type: markdown
+    attributes:
+      value: |
+        Tip: search the existing issues first - the feature may already be planned or implemented.
