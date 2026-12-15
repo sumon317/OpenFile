@@ -1096,6 +1096,7 @@ private fun DestinationRouter(
                 onCompressSelected = { name, fmt -> viewModel.createArchiveFromSelection(name, fmt) },
                 onCompressSelectedWithPassword = { name, fmt, pwd -> viewModel.createArchiveFromSelection(name, fmt, pwd) },
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
+                onToggleNoMedia = { viewModel.toggleFolderMediaVisibility(it) },
                 onExtractArchive = { archiveRef, entries -> viewModel.extractArchiveToFolder(archiveRef, entries) },
                 onCloseArchiveInspector = { viewModel.navigateUpInBrowser() },
                 onDownloadRemoteItem = { viewModel.downloadRemoteItemToDownloads(it) },

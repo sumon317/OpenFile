@@ -225,7 +225,7 @@ enum class FileCategory(val title: String, val extensions: Set<String>) {
         "Videos",
         setOf(
             "mp4", "mkv", "webm", "avi", "mov", "3gp", "flv", "ts", "m2ts",
-            "mts", "m4v", "mpg", "mpeg", "wmv", "vob", "ogv"
+            "mts", "m4v", "mpg", "mpeg", "wmv", "vob", "ogv", "rm", "rmvb"
         )
     ),
     AUDIO(

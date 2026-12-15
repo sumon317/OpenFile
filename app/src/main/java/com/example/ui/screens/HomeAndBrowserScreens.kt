@@ -1005,6 +1005,7 @@ fun FileBrowserScreen(
     onCompressSelected: (String, ArchiveCreationFormat) -> Unit,
     onCompressSelectedWithPassword: ((String, ArchiveCreationFormat, String?) -> Unit)? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
+    onToggleNoMedia: ((FileReference) -> Unit)? = null,
     onExtractArchive: (FileReference, Set<String>?) -> Unit,
     onCloseArchiveInspector: () -> Unit,
     onDownloadRemoteItem: (FileReference) -> Unit,
@@ -2227,6 +2228,7 @@ fun FileBrowserScreen(
                                         onOpenParentFolder = if ((browserState.currentDirectory == null || isRecursiveSearchActive) && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
                                         onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
                                         onPasswordProtect = if (onPasswordProtect != null && !isRemote && item.providerType == ProviderType.LOCAL) ({ onPasswordProtect(item) }) else null,
+                                        onToggleNoMedia = if (onToggleNoMedia != null && !isRemote && item.providerType == ProviderType.LOCAL) ({ onToggleNoMedia(item) }) else null,
                                         showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
                                         highlightQuery = browserState.searchQuery,
                                         context = context

@@ -33,6 +33,7 @@ import com.example.core.filesystem.ClipboardState
 import com.example.core.filesystem.ConflictPromptRequest
 import com.example.core.filesystem.FileChecksums
 import com.example.core.filesystem.FileSortAndFilterEngine
+import com.example.core.filesystem.MediaVisibilityEngine
 import com.example.core.filesystem.NaturalOrderComparator
 import com.example.core.filesystem.LocalFileSystemProvider
 import com.example.core.filesystem.MediaStoreProvider
@@ -3250,6 +3251,28 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     )
                 )
                 showStatus("Added '${item.displayName}' to Favorites")
+            }
+        }
+    }
+
+    /**
+     * Toggles the `.nomedia` marker of a local folder: hides its media from Android's
+     * media scanners (gallery / music / video apps) or makes it visible again.
+     */
+    fun toggleFolderMediaVisibility(item: FileReference) {
+        if (!item.isDirectory) return
+        if (item.providerType != ProviderType.LOCAL || !item.uriOrPath.startsWith("/")) {
+            showStatus("Media visibility is only available for local folders.")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val hidden = MediaVisibilityEngine.toggleMediaVisibility(File(item.uriOrPath))
+            withContext(Dispatchers.Main) {
+                when (hidden) {
+                    true -> showStatus("Hidden from media scanners - created .nomedia in '${item.displayName}'")
+                    false -> showStatus("Visible to media scanners again - removed .nomedia from '${item.displayName}'")
+                    null -> showStatus("Could not update the .nomedia marker in '${item.displayName}'")
+                }
             }
         }
     }

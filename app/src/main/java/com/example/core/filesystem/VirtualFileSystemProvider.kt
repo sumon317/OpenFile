@@ -904,6 +904,7 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             "flv" -> "video/x-flv"
             "ts" -> "video/mp2t"
             "wmv" -> "video/x-ms-wmv"
+            "rm", "rmvb" -> "video/vnd.rn-realvideo"
             "mp3" -> "audio/mpeg"
             "flac" -> "audio/flac"
             "wav" -> "audio/wav"

@@ -13,14 +13,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import com.example.core.model.FileReference
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegMediaSourceFactory
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -457,7 +460,20 @@ object MediaPlaybackStateHolder {
             }
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-            val mediaSourceFactory = DefaultMediaSourceFactory(appContext, extractorsFactory)
+            // PHASE 0 SPIKE: RealMedia (.rm/.rmvb) has no platform/ExoPlayer extractor, so route it
+            // through NextLib's FFmpeg (libavformat) demuxer. Everything else keeps the platform path.
+            val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(appContext, extractorsFactory)
+            val ffmpegSourceFactory = FfmpegMediaSourceFactory(DefaultDataSource.Factory(appContext))
+            val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
+                override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+                    val path = mediaItem.localConfiguration?.uri?.path?.lowercase().orEmpty()
+                    return if (path.endsWith(".rm") || path.endsWith(".rmvb")) {
+                        ffmpegSourceFactory.createMediaSource(mediaItem)
+                    } else {
+                        primarySourceFactory.createMediaSource(mediaItem)
+                    }
+                }
+            }
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
                     /* minBufferMs = */ 3_000,

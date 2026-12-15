@@ -88,6 +88,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.VisibilityOff
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.filled.Check
@@ -518,6 +519,7 @@ fun FileItemRow(
     onOpenParentFolder: (() -> Unit)? = null,
     onCompress: (() -> Unit)? = null,
     onPasswordProtect: (() -> Unit)? = null,
+    onToggleNoMedia: (() -> Unit)? = null,
     onDrillDownAnalyze: (() -> Unit)? = null,
     showParentPath: Boolean = false,
     highlightQuery: String = "",
@@ -783,6 +785,16 @@ fun FileItemRow(
                                 onClick = {
                                     menuExpanded = false
                                     onPasswordProtect()
+                                }
+                            )
+                        }
+                        if (onToggleNoMedia != null && file.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text("Media Visibility (.nomedia)") },
+                                leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleNoMedia()
                                 }
                             )
                         }

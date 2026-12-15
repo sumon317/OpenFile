@@ -233,9 +233,12 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegMediaSourceFactory
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -3383,7 +3386,20 @@ private fun buildVideoExoPlayer(
     val extractorsFactory = DefaultExtractorsFactory()
         .setConstantBitrateSeekingEnabled(true)
 
-    val mediaSourceFactory = DefaultMediaSourceFactory(appContext, extractorsFactory)
+    // PHASE 0 SPIKE: route RealMedia (.rm/.rmvb) through NextLib's FFmpeg demuxer,
+    // since no platform/ExoPlayer extractor supports the RealMedia container.
+    val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(appContext, extractorsFactory)
+    val ffmpegSourceFactory = FfmpegMediaSourceFactory(DefaultDataSource.Factory(appContext))
+    val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
+        override fun createMediaSource(mediaItem: MediaItem): MediaSource {
+            val path = mediaItem.localConfiguration?.uri?.path?.lowercase().orEmpty()
+            return if (path.endsWith(".rm") || path.endsWith(".rmvb")) {
+                ffmpegSourceFactory.createMediaSource(mediaItem)
+            } else {
+                primarySourceFactory.createMediaSource(mediaItem)
+            }
+        }
+    }
 
     // Fast, deadlock-free LoadControl for local & high-bitrate 1080p/4K videos:
     // - Prioritize time over byte cap (LENGTH_UNSET) so high-bitrate streams never stall permanently in STATE_BUFFERING on seek.
