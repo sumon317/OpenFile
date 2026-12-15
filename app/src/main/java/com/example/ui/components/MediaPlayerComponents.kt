@@ -258,6 +258,7 @@ import com.example.core.media.LrcParser
 import com.example.core.media.MediaPlaybackForegroundService
 import com.example.core.media.MediaPlaybackStateHolder
 import com.example.core.model.FileCategory
+import com.example.core.media.MediaContainerSupport
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
 import com.example.ui.theme.AudioPurple
@@ -3386,14 +3387,14 @@ private fun buildVideoExoPlayer(
     val extractorsFactory = DefaultExtractorsFactory()
         .setConstantBitrateSeekingEnabled(true)
 
-    // PHASE 0 SPIKE: route RealMedia (.rm/.rmvb) through NextLib's FFmpeg demuxer,
-    // since no platform/ExoPlayer extractor supports the RealMedia container.
+    // Route legacy containers (RealMedia, ASF, MPEG-PS, ...) through NextLib's FFmpeg
+    // (libavformat) demuxer; everything else uses the platform extractors.
     val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(appContext, extractorsFactory)
     val ffmpegSourceFactory = FfmpegMediaSourceFactory(DefaultDataSource.Factory(appContext))
     val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-            val path = mediaItem.localConfiguration?.uri?.path?.lowercase().orEmpty()
-            return if (path.endsWith(".rm") || path.endsWith(".rmvb")) {
+            val path = mediaItem.localConfiguration?.uri?.path.orEmpty()
+            return if (MediaContainerSupport.shouldUseFfmpegExtractor(path)) {
                 ffmpegSourceFactory.createMediaSource(mediaItem)
             } else {
                 primarySourceFactory.createMediaSource(mediaItem)
