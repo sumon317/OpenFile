@@ -39,6 +39,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.core.media.Media3VideoFrameGrabber
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
 import com.example.ui.theme.AudioPurple
@@ -144,6 +145,14 @@ object MediaThumbnailCache {
                     try {
                         retriever.release()
                     } catch (_: Throwable) {}
+                }
+            }
+
+            // 3. Media3 + FFmpeg frame grab for containers the platform retriever cannot read
+            if (extracted == null && !localPath.isNullOrBlank()) {
+                val fallbackFile = File(localPath)
+                if (fallbackFile.exists() && fallbackFile.canRead()) {
+                    extracted = Media3VideoFrameGrabber.grabFirstFrame(context, fallbackFile.absolutePath, targetPx)
                 }
             }
 

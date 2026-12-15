@@ -4774,6 +4774,9 @@ fun VideoPlayerPreview(
                                 tint = Color.White
                             )
                         }
+
+                        // Cast the current video to a TV (opens a device picker when none is connected)
+                        CastToTvButton(file = file)
                     }
                 }
 
