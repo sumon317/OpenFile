@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -82,6 +83,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1626,9 +1628,16 @@ fun ApplicationsScreen(
     onToggleSystemApps: (Boolean) -> Unit,
     onLaunchApp: (String) -> Unit,
     onOpenAppInfo: (String) -> Unit,
-    onShareApk: (File) -> Unit
+    onShareApk: (File) -> Unit,
+    onBackupApk: ((InstalledAppInfo, String) -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var backupTarget by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var backupFolder by rememberSaveable {
+        mutableStateOf(
+            File(android.os.Environment.getExternalStorageDirectory(), "Download/AppBackups").absolutePath
+        )
+    }
     val filtered by produceState(initialValue = apps, apps, searchQuery) {
         value = if (searchQuery.isBlank()) {
             apps
@@ -1642,6 +1651,38 @@ fun ApplicationsScreen(
         }
     }
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
+
+    backupTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { backupTarget = null },
+            title = { Text("Back up APK") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Save the installed APK of '${target.appName}' to this folder:" +
+                            if (target.canShareApk) "" else " (split installs are saved as one .apks archive)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    OutlinedTextField(
+                        value = backupFolder,
+                        onValueChange = { backupFolder = it },
+                        label = { Text("Backup folder") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onBackupApk?.invoke(target, backupFolder.trim())
+                    backupTarget = null
+                }) { Text("Backup") }
+            },
+            dismissButton = {
+                TextButton(onClick = { backupTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -1757,6 +1798,15 @@ fun ApplicationsScreen(
                                         Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Share APK")
+                                    }
+                                }
+                                if (onBackupApk != null) {
+                                    IconButton(onClick = { backupTarget = app }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Archive,
+                                            contentDescription = "Back up APK",
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                     }
                                 }
                                 TextButton(onClick = { onLaunchApp(app.packageName) }) {

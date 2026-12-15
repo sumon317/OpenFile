@@ -3751,6 +3751,25 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Backs up the installed APK(s) of [app] into [targetFolderPath].
+     * Split installs are saved as a single `.apks` archive.
+     */
+    fun backupAppApk(app: InstalledAppInfo, targetFolderPath: String) {
+        viewModelScope.launch {
+            val result = appManager.backupInstalledApp(app.packageName, File(targetFolderPath))
+            result
+                .onSuccess { files ->
+                    val saved = files.firstOrNull()
+                    showStatus(
+                        if (saved != null) "Backed up '${app.appName}' to ${saved.absolutePath}"
+                        else "Backed up '${app.appName}'"
+                    )
+                }
+                .onFailure { showStatus("Backup failed: ${it.message ?: "unknown error"}") }
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Network Suite: Local FTP Server & Remote FTP/FTPS/SFTP/SMB Clients
     // ---------------------------------------------------------------------------------------------

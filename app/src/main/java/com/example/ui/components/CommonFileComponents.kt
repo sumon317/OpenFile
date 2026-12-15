@@ -152,6 +152,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -236,12 +237,13 @@ fun FileIconBadge(
     showThumbnails: Boolean,
     isSelected: Boolean,
     modifier: Modifier = Modifier,
+    badgeSize: Dp = 42.dp,
     context: android.content.Context = LocalContext.current
 ) {
     if (isSelected) {
         Box(
             modifier = modifier
-                .size(42.dp)
+                .size(badgeSize)
                 .background(MaterialTheme.colorScheme.primary, FileIconBadgeShape),
             contentAlignment = Alignment.Center
         ) {
@@ -274,7 +276,7 @@ fun FileIconBadge(
                 .crossfade(false)
                 .build()
         }
-        Box(modifier = modifier.size(42.dp)) {
+        Box(modifier = modifier.size(badgeSize)) {
             AsyncImage(
                 model = imageRequest,
                 contentDescription = file.displayName,
@@ -323,7 +325,7 @@ fun FileIconBadge(
             contentDescription = file.displayName,
             contentScale = ContentScale.Crop,
             modifier = modifier
-                .size(42.dp)
+                .size(badgeSize)
                 .clip(FileIconBadgeShape)
         )
         return
@@ -333,7 +335,7 @@ fun FileIconBadge(
     if (showThumbnails && !file.isDirectory && ext in FileCategory.VIDEOS.extensions) {
         VideoThumbnailBadge(
             file = file,
-            size = 42.dp,
+            size = badgeSize,
             modifier = modifier
         )
         return
@@ -343,7 +345,7 @@ fun FileIconBadge(
     if (showThumbnails && !file.isDirectory && ext in FileCategory.AUDIO.extensions) {
         AudioThumbnailBadge(
             file = file,
-            size = 42.dp,
+            size = badgeSize,
             modifier = modifier
         )
         return
@@ -355,7 +357,7 @@ fun FileIconBadge(
         if (apkPath != null && (apkPath.startsWith("content://") || File(apkPath).exists())) {
             AppIcon(
                 apkPath = apkPath,
-                size = 42.dp,
+                size = badgeSize,
                 modifier = modifier
             )
             return
@@ -381,7 +383,7 @@ fun FileIconBadge(
 
     Box(
         modifier = modifier
-            .size(42.dp)
+            .size(badgeSize)
             .background(tintColor.copy(alpha = 0.14f), FileIconBadgeShape),
         contentAlignment = Alignment.Center
     ) {
@@ -389,7 +391,7 @@ fun FileIconBadge(
             imageVector = icon,
             contentDescription = file.displayName,
             tint = tintColor,
-            modifier = Modifier.size(24.dp)
+            modifier = Modifier.size(badgeSize * 0.57f)
         )
     }
 }
@@ -879,6 +881,13 @@ fun FileItemGridCard(
     val highlightedName = remember(file.displayName, highlightQuery, gridHighlightStyle) {
         buildSearchHighlightedText(file.displayName, highlightQuery, gridHighlightStyle)
     }
+    val childCountLabel = if (file.isDirectory) {
+        file.metadata["childCount"]?.takeIf { it.isNotBlank() }?.let { "$it items" }
+    } else null
+    val extensionChip = if (!file.isDirectory) {
+        file.extension.takeIf { it.isNotBlank() }?.uppercase()?.take(5)
+    } else null
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
@@ -896,72 +905,115 @@ fun FileItemGridCard(
             )
             .testTag("file_grid_${file.displayName}")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            FileIconBadge(
-                file = file,
-                showThumbnails = showThumbnails,
-                isSelected = isSelected,
-                context = context
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = highlightedName,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (showParentPath && !file.parentUriOrPath.isNullOrBlank()) {
-                val formattedParent = remember(file.parentUriOrPath) {
-                    formatParentPathForDisplay(file.parentUriOrPath)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Thumbnail hero area with overlay badges
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp)
+                    .background(
+                        if (isSelected) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f)
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                FileIconBadge(
+                    file = file,
+                    showThumbnails = showThumbnails,
+                    isSelected = isSelected,
+                    badgeSize = 56.dp,
+                    context = context
+                )
+                if (extensionChip != null && !isSelected) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = extensionChip,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
-                val pathHighlightStyle = remember(highlightBg, highlightFg) {
-                    SpanStyle(
-                        fontWeight = FontWeight.SemiBold,
-                        color = highlightFg,
-                        background = highlightBg.copy(alpha = 0.75f)
-                    )
+                if (childCountLabel != null && !isSelected) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = childCountLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
-                val highlightedParent = remember(formattedParent, highlightQuery, pathHighlightStyle) {
-                    buildSearchHighlightedText(formattedParent, highlightQuery, pathHighlightStyle)
-                }
-                Spacer(modifier = Modifier.height(2.dp))
+            }
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
                 Text(
-                    text = highlightedParent,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 1,
+                    text = highlightedName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-            Spacer(modifier = Modifier.height(2.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = formattedSize,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1
-                )
-                IconButton(
-                    onClick = onProperties,
-                    modifier = Modifier.size(24.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Info,
-                        contentDescription = "Info",
-                        modifier = Modifier.size(16.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                if (showParentPath && !file.parentUriOrPath.isNullOrBlank()) {
+                    val formattedParent = remember(file.parentUriOrPath) {
+                        formatParentPathForDisplay(file.parentUriOrPath)
+                    }
+                    val pathHighlightStyle = remember(highlightBg, highlightFg) {
+                        SpanStyle(
+                            fontWeight = FontWeight.SemiBold,
+                            color = highlightFg,
+                            background = highlightBg.copy(alpha = 0.75f)
+                        )
+                    }
+                    val highlightedParent = remember(formattedParent, highlightQuery, pathHighlightStyle) {
+                        buildSearchHighlightedText(formattedParent, highlightQuery, pathHighlightStyle)
+                    }
+                    Text(
+                        text = highlightedParent,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = formattedSize,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1
+                    )
+                    IconButton(
+                        onClick = onProperties,
+                        modifier = Modifier.size(24.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Info,
+                            contentDescription = "Info",
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

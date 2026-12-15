@@ -19,7 +19,11 @@ import com.example.core.model.InstalledAppInfo
 import com.example.core.model.ProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
+import java.io.FileOutputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 /**
  * Manages installed application discovery, APK metadata inspection, APK sharing,
@@ -203,6 +207,61 @@ class AppManagerEngine(
     }
 
     /**
+     * Backs up the installed APKs of [packageName] into [targetDir].
+     * Single-APK apps are copied as `<label>_v<version>.apk`; apps installed from
+     * splits are packed as `<label>_v<version>.apks` (zip) so every split survives.
+     */
+    suspend fun backupInstalledApp(
+        packageName: String,
+        targetDir: File
+    ): Result<List<File>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val pm = context.packageManager
+            val appInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getApplicationInfo(packageName, PackageManager.ApplicationInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getApplicationInfo(packageName, 0)
+            }
+            val label = pm.getApplicationLabel(appInfo).toString()
+            val versionName = runCatching {
+                pm.getPackageInfo(packageName, 0).versionName
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "unknown"
+            val baseName = "${sanitizeBackupName(label)}_v${sanitizeBackupName(versionName)}"
+
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw IllegalStateException("Cannot create backup folder: ${targetDir.absolutePath}")
+            }
+
+            val sourceApks = buildList {
+                appInfo.sourceDir?.let { add(File(it)) }
+                appInfo.splitSourceDirs?.forEach { add(File(it)) }
+            }.filter { it.exists() && it.isFile }
+                .distinctBy { it.absolutePath }
+
+            if (sourceApks.isEmpty()) {
+                throw IllegalStateException("No installed APK files found for $packageName")
+            }
+
+            if (sourceApks.size == 1) {
+                val out = File(targetDir, "$baseName.apk")
+                sourceApks.first().copyTo(out, overwrite = true)
+                listOf(out)
+            } else {
+                val out = File(targetDir, "$baseName.apks")
+                ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use { zip ->
+                    sourceApks.forEach { apk ->
+                        zip.putNextEntry(ZipEntry(apk.name))
+                        apk.inputStream().use { input -> input.copyTo(zip) }
+                        zip.closeEntry()
+                    }
+                }
+                listOf(out)
+            }
+        }
+    }
+
+    /**
      * Stages a local readable [File] for any APK [FileReference] (local path, local backing file,
      * SAF document URI, or MediaStore URI) so native package inspection and the system installer
      * always receive a clean, seekable local file.
@@ -280,6 +339,13 @@ class AppManagerEngine(
 
     companion object {
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
+
+        /** Keeps APK backup file names filesystem-safe. */
+        fun sanitizeBackupName(raw: String): String =
+            raw.replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .ifBlank { "app" }
 
         private val KNOWN_SYSTEM_INSTALLER_PACKAGES = setOf(
             "com.google.android.packageinstaller",

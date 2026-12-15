@@ -241,6 +241,16 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun `backup names are sanitized for the filesystem`() {
+        val sanitize = com.example.core.apps.AppManagerEngine::sanitizeBackupName
+        val name = sanitize("My App: v1.2.3/beta")
+        assertFalse(name.contains('/'))
+        assertFalse(name.contains(':'))
+        assertEquals("My App_ v1.2.3_beta", name)
+        assertEquals("app", sanitize("   "))
+    }
+
+    @Test
     fun `release asset selection prefers the apk matching the device abi`() {
         val splitReleaseJson = """
             {

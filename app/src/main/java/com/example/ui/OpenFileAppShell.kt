@@ -1200,7 +1200,8 @@ private fun DestinationRouter(
                 onShareApk = { apkFile ->
                     viewModel.appManager.shareApkOrFile(apkFile)
                         .onFailure { viewModel.showStatus("Cannot share APK: ${it.message}") }
-                }
+                },
+                onBackupApk = { app, folder -> viewModel.backupAppApk(app, folder) }
             )
         }
 
