@@ -1207,6 +1207,7 @@ fun AudioPlayerPreview(
                         )
                     }
                 }
+                CastToTvButton(file = file, tint = Color.White)
                 Box {
                     IconButton(
                         onClick = { showMoreMenu = true },
@@ -3394,7 +3395,9 @@ private fun buildVideoExoPlayer(
     val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
             val path = mediaItem.localConfiguration?.uri?.path.orEmpty()
-            return if (MediaContainerSupport.shouldUseFfmpegExtractor(path)) {
+            val title = mediaItem.mediaMetadata.title?.toString()
+            val mime = mediaItem.localConfiguration?.mimeType
+            return if (MediaContainerSupport.shouldUseFfmpegExtractor(path, title, mime)) {
                 ffmpegSourceFactory.createMediaSource(mediaItem)
             } else {
                 primarySourceFactory.createMediaSource(mediaItem)
@@ -4491,8 +4494,9 @@ fun VideoPlayerPreview(
                     modifier = Modifier
                         .align(
                             when (hud) {
-                                GestureHudType.BRIGHTNESS -> Alignment.CenterStart
-                                GestureHudType.VOLUME -> Alignment.CenterEnd
+                                // Show indicator on the opposite side of the swipe so the hand never covers it
+                                GestureHudType.BRIGHTNESS -> Alignment.CenterEnd
+                                GestureHudType.VOLUME -> Alignment.CenterStart
                                 GestureHudType.SEEK -> Alignment.Center
                             }
                         )

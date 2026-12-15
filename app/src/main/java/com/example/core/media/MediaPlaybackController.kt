@@ -467,7 +467,9 @@ object MediaPlaybackStateHolder {
             val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
                 override fun createMediaSource(mediaItem: MediaItem): MediaSource {
                     val path = mediaItem.localConfiguration?.uri?.path.orEmpty()
-                    return if (MediaContainerSupport.shouldUseFfmpegExtractor(path)) {
+                    val title = mediaItem.mediaMetadata.title?.toString()
+                    val mime = mediaItem.localConfiguration?.mimeType
+                    return if (MediaContainerSupport.shouldUseFfmpegExtractor(path, title, mime)) {
                         ffmpegSourceFactory.createMediaSource(mediaItem)
                     } else {
                         primarySourceFactory.createMediaSource(mediaItem)

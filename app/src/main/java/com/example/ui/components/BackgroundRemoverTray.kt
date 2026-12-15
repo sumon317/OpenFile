@@ -19,7 +19,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.AutoFixNormal
+import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GridOn
@@ -52,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.core.image.BackgroundFillMode
 import com.example.core.image.BackgroundRemovalConfig
 import com.example.core.image.BackgroundRemovalMode
+import com.example.core.image.MaskBrushMode
 import kotlin.math.roundToInt
 
 private val BackdropReplacementColors: List<Color> = listOf(
@@ -76,7 +80,13 @@ internal fun CutoutToolTray(
     onRunRemoval: (BackgroundRemovalMode) -> Unit,
     onUpdateConfigLive: (BackgroundRemovalConfig) -> Unit,
     onUpdateConfigCommit: (BackgroundRemovalConfig) -> Unit,
-    onRestoreBackground: () -> Unit
+    onRestoreBackground: () -> Unit,
+    maskBrushMode: MaskBrushMode = MaskBrushMode.NONE,
+    maskBrushSize: Float = 0.06f,
+    canUndoMaskBrush: Boolean = false,
+    onSelectMaskBrush: (MaskBrushMode) -> Unit = {},
+    onMaskBrushSizeChange: (Float) -> Unit = {},
+    onUndoMaskBrush: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -154,6 +164,17 @@ internal fun CutoutToolTray(
                     modifier = Modifier.weight(1f)
                 )
                 Spacer(modifier = Modifier.width(10.dp))
+                OutlinedButton(
+                    onClick = { onSelectMaskBrush(MaskBrushMode.ERASE) },
+                    enabled = !isSegmenting,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("editor_bg_manual_erase_start")
+                ) {
+                    Icon(Icons.Filled.AutoFixNormal, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Manual", style = MaterialTheme.typography.labelSmall)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
                 Button(
                     onClick = { onRunRemoval(config.mode) },
                     enabled = !isSegmenting,
@@ -321,6 +342,78 @@ internal fun CutoutToolTray(
                             inactiveTrackColor = Color.White.copy(alpha = 0.22f)
                         )
                     )
+                }
+            }
+
+            // Manual Brush Refinement Strip: Erase (remove parts) & Restore (bring back cut parts)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                FilterChip(
+                    selected = maskBrushMode == MaskBrushMode.ERASE,
+                    onClick = {
+                        onSelectMaskBrush(if (maskBrushMode == MaskBrushMode.ERASE) MaskBrushMode.NONE else MaskBrushMode.ERASE)
+                    },
+                    label = { Text("Erase", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Filled.AutoFixNormal, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color(0xFF1F232D),
+                        labelColor = Color.White,
+                        iconColor = Color(0xFFFF8A80),
+                        selectedContainerColor = Color(0xFFD32F2F),
+                        selectedLabelColor = Color.White,
+                        selectedLeadingIconColor = Color.White
+                    ),
+                    border = null,
+                    modifier = Modifier.testTag("editor_bg_brush_erase")
+                )
+                FilterChip(
+                    selected = maskBrushMode == MaskBrushMode.RESTORE,
+                    onClick = {
+                        onSelectMaskBrush(if (maskBrushMode == MaskBrushMode.RESTORE) MaskBrushMode.NONE else MaskBrushMode.RESTORE)
+                    },
+                    label = { Text("Restore", style = MaterialTheme.typography.labelSmall) },
+                    leadingIcon = { Icon(Icons.Filled.Brush, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = Color(0xFF1F232D),
+                        labelColor = Color.White,
+                        iconColor = Color(0xFF81C784),
+                        selectedContainerColor = Color(0xFF2E7D32),
+                        selectedLabelColor = Color.White,
+                        selectedLeadingIconColor = Color.White
+                    ),
+                    border = null,
+                    modifier = Modifier.testTag("editor_bg_brush_restore")
+                )
+                if (maskBrushMode != MaskBrushMode.NONE) {
+                    Slider(
+                        value = maskBrushSize,
+                        onValueChange = onMaskBrushSizeChange,
+                        valueRange = 0.02f..0.18f,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("editor_bg_brush_size_slider"),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = if (maskBrushMode == MaskBrushMode.ERASE) Color(0xFFEF5350) else Color(0xFF66BB6A),
+                            inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                        )
+                    )
+                } else {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+                if (canUndoMaskBrush) {
+                    OutlinedButton(
+                        onClick = onUndoMaskBrush,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("editor_bg_brush_undo")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo brush stroke", modifier = Modifier.size(15.dp))
+                    }
                 }
             }
 

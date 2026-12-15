@@ -64,7 +64,9 @@ class TransferQueueEngine(
     private val localProvider: LocalFileSystemProvider,
     private val safProvider: SafDocumentProvider,
     private val appScope: CoroutineScope,
-    private val credentialVault: com.example.core.security.KeystoreCredentialVault = com.example.core.security.KeystoreCredentialVault(context)
+    private val credentialVault: com.example.core.security.KeystoreCredentialVault = com.example.core.security.KeystoreCredentialVault(context),
+    private val shizukuProvider: com.example.core.shizuku.ShizukuFileSystemProvider? = null,
+    private val rootProvider: RootFileSystemProvider? = null
 ) {
     private val _clipboard = MutableStateFlow(ClipboardState())
     val clipboard: StateFlow<ClipboardState> = _clipboard.asStateFlow()
@@ -119,6 +121,10 @@ class TransferQueueEngine(
     private suspend fun providerFor(ref: FileReference): VirtualFileSystemProvider = when {
         ref.providerType.isRemote -> remoteProviderFor(ref)
         ref.providerType == ProviderType.SAF -> safProvider
+        ref.providerType == ProviderType.SHIZUKU -> shizukuProvider
+            ?: throw IllegalStateException("Shizuku provider is not initialized.")
+        ref.providerType == ProviderType.ROOT -> rootProvider
+            ?: throw IllegalStateException("Root provider is not initialized.")
         else -> localProvider
     }
 
@@ -526,11 +532,24 @@ class TransferQueueEngine(
         checkPaused: suspend () -> Unit = {}
     ): FileReference {
         coroutineContext.ensureActive()
-        val srcProvider = providerFor(source)
-        val dstProvider = providerFor(destinationParent)
+        val primaryRoot = localProvider.getPrimaryRootDirectory().absolutePath
+        val resolvedSource = if (source.providerType == ProviderType.LOCAL &&
+            localProvider.isRestrictedAndroidDirectory(File(source.uriOrPath))
+        ) {
+            safProvider.findGrantedSafReferenceForLocalPath(source.uriOrPath, primaryRoot) ?: source
+        } else source
+        val resolvedDestParent = if (destinationParent.providerType == ProviderType.LOCAL &&
+            localProvider.isRestrictedAndroidDirectory(File(destinationParent.uriOrPath))
+        ) {
+            safProvider.findGrantedSafReferenceForLocalPath(destinationParent.uriOrPath, primaryRoot) ?: destinationParent
+        } else destinationParent
+        val srcProvider = providerFor(resolvedSource)
+        val dstProvider = providerFor(resolvedDestParent)
 
+        val effectiveSource = resolvedSource
+        val effectiveDestParent = resolvedDestParent
         // Prevent copying or moving a folder into itself or its own subdirectory
-        if (source.isDirectory && source.providerType == destinationParent.providerType) {
+        if (effectiveSource.isDirectory && effectiveSource.providerType == effectiveDestParent.providerType) {
             if (source.providerType == ProviderType.LOCAL) {
                 val srcCanonical = runCatching { File(source.uriOrPath).canonicalPath }.getOrDefault(source.uriOrPath)
                 val dstCanonical = runCatching { File(destinationParent.uriOrPath, targetName).canonicalPath }
@@ -549,8 +568,8 @@ class TransferQueueEngine(
 
         // Fast atomic move when both source and destination are on LocalFileSystemProvider
         if (isMove &&
-            source.providerType == ProviderType.LOCAL &&
-            destinationParent.providerType == ProviderType.LOCAL
+            effectiveSource.providerType == ProviderType.LOCAL &&
+            effectiveDestParent.providerType == ProviderType.LOCAL
         ) {
             val srcFile = File(source.uriOrPath)
             val dstFile = File(destinationParent.uriOrPath, targetName)
@@ -591,9 +610,9 @@ class TransferQueueEngine(
             }
         }
 
-        if (source.isDirectory) {
-            val children = srcProvider.listChildren(source, showHidden = true).getOrDefault(emptyList())
-            if (source.providerType != ProviderType.LOCAL) {
+        if (effectiveSource.isDirectory) {
+            val children = srcProvider.listChildren(effectiveSource, showHidden = true).getOrDefault(emptyList())
+            if (effectiveSource.providerType != ProviderType.LOCAL) {
                 val newlyDiscoveredFiles = children.filter { !it.isDirectory }
                 val extraBytes = newlyDiscoveredFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
                 val extraFiles = newlyDiscoveredFiles.size
@@ -601,7 +620,7 @@ class TransferQueueEngine(
                     onDirectoryChildrenDiscovered(extraBytes, extraFiles)
                 }
             }
-            val createdDir = dstProvider.createDirectory(destinationParent, targetName).getOrThrow()
+            val createdDir = dstProvider.createDirectory(effectiveDestParent, targetName).getOrThrow()
             if (children.isEmpty()) {
                 onFileCompleted()
             } else {
@@ -622,13 +641,13 @@ class TransferQueueEngine(
                 }
             }
             if (isMove) {
-                srcProvider.delete(source)
+                srcProvider.delete(effectiveSource)
             }
             return createdDir
         } else {
             // Stream file bytes
             val sourceSha256 = if (verifyChecksum) {
-                srcProvider.openInputStream(source).getOrThrow().use {
+                srcProvider.openInputStream(effectiveSource).getOrThrow().use {
                     ChecksumAndDuplicateEngine.computeChecksums(it).sha256Hex
                 }
             } else null
@@ -636,8 +655,8 @@ class TransferQueueEngine(
             var destRef: FileReference? = null
             var bytesCopiedForFile = 0L
             val isLocalToLocal = !verifyChecksum &&
-                source.providerType == ProviderType.LOCAL &&
-                destinationParent.providerType == ProviderType.LOCAL
+                effectiveSource.providerType == ProviderType.LOCAL &&
+                effectiveDestParent.providerType == ProviderType.LOCAL
 
             try {
                 if (isLocalToLocal) {
@@ -666,8 +685,8 @@ class TransferQueueEngine(
                         }
                     }
                 } else {
-                    srcProvider.openInputStream(source).getOrThrow().buffered(256 * 1024).use { input ->
-                        val (createdRef, output) = dstProvider.openOutputStream(destinationParent, targetName, append = false).getOrThrow()
+                    srcProvider.openInputStream(effectiveSource).getOrThrow().buffered(256 * 1024).use { input ->
+                        val (createdRef, output) = dstProvider.openOutputStream(effectiveDestParent, targetName, append = false).getOrThrow()
                         destRef = createdRef
                         output.buffered(256 * 1024).use { out ->
                             val buffer = ByteArray(256 * 1024)
@@ -698,7 +717,7 @@ class TransferQueueEngine(
 
                 if (isMove) {
                     // Only delete source after verified 100% completion
-                    srcProvider.delete(source).getOrThrow()
+                    srcProvider.delete(effectiveSource).getOrThrow()
                 }
 
                 onFileCompleted()

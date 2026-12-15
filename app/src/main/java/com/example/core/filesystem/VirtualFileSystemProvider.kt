@@ -453,8 +453,15 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             val sanitized = sanitizeFileName(name)
             val newDir = File(parent.uriOrPath, sanitized)
             if (newDir.exists()) throw IllegalStateException("A file or folder named '$sanitized' already exists.")
-            if (!newDir.mkdirs()) throw IllegalStateException("Failed to create folder '$sanitized'.")
-            toFileReference(newDir)
+            if (newDir.mkdirs()) {
+                return@runCatching toFileReference(newDir)
+            }
+            val safProvider = SafDocumentProvider(context)
+            val safParent = safProvider.findGrantedSafReferenceForLocalPath(parent.uriOrPath, getPrimaryRootDirectory().absolutePath)
+            if (safParent != null) {
+                return@runCatching safProvider.createDirectory(safParent, sanitized).getOrThrow()
+            }
+            throw IllegalStateException("Failed to create folder '$sanitized'.")
         }
     }
 
@@ -467,8 +474,19 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             val sanitized = sanitizeFileName(name)
             val target = File(parent.uriOrPath, sanitized)
             if (target.exists()) throw IllegalStateException("File '$sanitized' already exists.")
-            target.writeText(content, Charsets.UTF_8)
-            toFileReference(target)
+            val wroteDirectly = runCatching {
+                target.writeText(content, Charsets.UTF_8)
+                true
+            }.getOrDefault(false)
+            if (wroteDirectly) {
+                return@runCatching toFileReference(target)
+            }
+            val safProvider = SafDocumentProvider(context)
+            val safParent = safProvider.findGrantedSafReferenceForLocalPath(parent.uriOrPath, getPrimaryRootDirectory().absolutePath)
+            if (safParent != null) {
+                return@runCatching safProvider.createTextFile(safParent, sanitized, content).getOrThrow()
+            }
+            throw IllegalStateException("Failed to create file '$sanitized'.")
         }
     }
 
@@ -482,10 +500,15 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             val parentFile = sourceFile.parentFile ?: throw IllegalStateException("Cannot rename root directory.")
             val destFile = File(parentFile, sanitized)
             if (destFile.exists()) throw IllegalStateException("Target '$sanitized' already exists.")
-            if (!sourceFile.renameTo(destFile)) {
-                throw IllegalStateException("Failed to rename '${sourceFile.name}' to '$sanitized'.")
+            if (sourceFile.renameTo(destFile)) {
+                return@runCatching toFileReference(destFile)
             }
-            toFileReference(destFile)
+            val safProvider = SafDocumentProvider(context)
+            val safTarget = safProvider.findGrantedSafReferenceForLocalPath(sourceFile.absolutePath, getPrimaryRootDirectory().absolutePath)
+            if (safTarget != null) {
+                return@runCatching safProvider.rename(safTarget, sanitized).getOrThrow()
+            }
+            throw IllegalStateException("Failed to rename '${sourceFile.name}' to '$sanitized'.")
         }
     }
 
@@ -940,9 +963,15 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
     }
 
     fun persistTreePermission(uri: Uri): String {
-        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(uri, flags)
+        val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val persistedRw = runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, rwFlags)
+            true
+        }.getOrDefault(false)
+        if (!persistedRw) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
         }
         val doc = DocumentFile.fromTreeUri(context, uri)
         return doc?.name ?: uri.lastPathSegment ?: "Granted Folder"
@@ -979,7 +1008,8 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
                 return null
             }
             val docId = if (relPath.isEmpty()) "primary:" else "primary:$relPath"
-            DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", docId)
+            val treeUri = DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", docId)
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         }.getOrNull()
     }
 
@@ -1023,8 +1053,8 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
                     } else {
                         DocumentsContract.buildDocumentUriUsingTree(perm.uri, targetDocId)
                     }
-                    val doc = DocumentFile.fromSingleUri(context, childDocUri)
-                        ?: DocumentFile.fromTreeUri(context, childDocUri)
+                    val doc = runCatching { DocumentFile.fromTreeUri(context, childDocUri) }.getOrNull()
+                        ?: DocumentFile.fromSingleUri(context, childDocUri)
                     if (doc != null && (doc.canRead() || doc.exists())) {
                         return toFileReference(doc, parentUri = null).copy(
                             displayName = normPath.substringAfterLast('/'),
@@ -1150,9 +1180,14 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
         runCatching {
             val sanitized = LocalFileSystemProvider.sanitizeFileName(newName)
             val targetUri = Uri.parse(target.uriOrPath)
-            val renamedUri = DocumentsContract.renameDocument(context.contentResolver, targetUri, sanitized)
-                ?: throw IllegalStateException("SAF provider does not support renaming '${target.displayName}'.")
-            val doc = DocumentFile.fromSingleUri(context, renamedUri)
+            val renamedUri = runCatching {
+                DocumentsContract.renameDocument(context.contentResolver, targetUri, sanitized)
+            }.getOrNull() ?: run {
+                val doc = resolveDocumentFile(target)
+                if (doc.renameTo(sanitized)) doc.uri else null
+            } ?: throw IllegalStateException("SAF provider does not support renaming '${target.displayName}'.")
+            val doc = runCatching { DocumentFile.fromTreeUri(context, renamedUri) }.getOrNull()
+                ?: DocumentFile.fromSingleUri(context, renamedUri)
                 ?: throw IllegalStateException("Failed to resolve renamed SAF document.")
             toFileReference(doc, parentUri = target.parentUriOrPath)
         }
@@ -1186,8 +1221,9 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
                 LocalFileSystemProvider.guessMimeType(sanitized.substringAfterLast('.', "")),
                 sanitized
             ) ?: throw IllegalStateException("Failed to create SAF document '$sanitized'.")
-            val mode = if (append) "wa" else "w"
-            val stream = context.contentResolver.openOutputStream(targetDoc.uri, mode)
+            val mode = if (append) "wa" else "wt"
+            val stream = runCatching { context.contentResolver.openOutputStream(targetDoc.uri, mode) }.getOrNull()
+                ?: context.contentResolver.openOutputStream(targetDoc.uri, if (append) "wa" else "w")
                 ?: throw IllegalStateException("Failed to open SAF output stream for '$sanitized'.")
             try {
                 toFileReference(targetDoc, parentUri = parent.uriOrPath) to stream
@@ -1281,7 +1317,8 @@ class MediaStoreProvider(
                         collectionUri = MediaStore.Files.getContentUri("external"),
                         selection = selection,
                         selectionArgs = selectionArgs,
-                        sink = results
+                        sink = results,
+                        maxResults = RecentFilesEngine.MAX_RECENT_ITEMS * 2
                     )
                 }
                 FileCategory.APPLICATIONS -> {
@@ -1296,24 +1333,36 @@ class MediaStoreProvider(
             }
         }
 
-        // 2. Supplement with a single shared pass over accessible directories on primary storage
-        // so files not yet indexed by MediaStore (APKs, Archives, Documents, Downloads, etc.)
-        // are discovered without walking the filesystem 8 separate times.
+        // 2. Supplement with a fast targeted scan (for Downloads / Recent) or shared cached scan
+        // so files not yet indexed by MediaStore are discovered without stalling on full-disk walks.
         runCatching {
             val primaryRoot = localProvider.getPrimaryRootDirectory()
-            val supplementalFiles = if (category == FileCategory.DOWNLOADS) {
-                val dlDir = File(primaryRoot, "Download")
-                dlDir.listFiles()
-                    ?.asSequence()
-                    ?.filter { !it.isDirectory && !it.name.startsWith(".") }
-                    ?.map { localProvider.toFileReference(it) }
-                    ?.toList()
-                    .orEmpty()
-            } else {
-                getOrScanSupplementalFiles(primaryRoot)
-            }
-
             val recentCutoffMs = System.currentTimeMillis() - RecentFilesEngine.RECENT_WINDOW_DAYS * RecentFilesEngine.DAY_MS
+            val supplementalFiles = when (category) {
+                FileCategory.DOWNLOADS -> {
+                    val dlDir = File(primaryRoot, "Download")
+                    dlDir.listFiles()
+                        ?.asSequence()
+                        ?.filter { !it.isDirectory && !it.name.startsWith(".") }
+                        ?.map { localProvider.toFileReference(it) }
+                        ?.toList()
+                        .orEmpty()
+                }
+                FileCategory.RECENT_FILES -> {
+                    // Reuse warm supplemental cache if available; otherwise do a fast shallow scan
+                    // of common user folders instead of walking 50,000 files at depth 8.
+                    val now = System.currentTimeMillis()
+                    if (primaryRoot.absolutePath == cachedSupplementalRootPath &&
+                        now - cachedSupplementalAtMs < 120_000L &&
+                        cachedSupplementalFiles.isNotEmpty()
+                    ) {
+                        cachedSupplementalFiles
+                    } else {
+                        scanCommonRecentDirs(primaryRoot, recentCutoffMs)
+                    }
+                }
+                else -> getOrScanSupplementalFiles(primaryRoot)
+            }
             for (ref in supplementalFiles) {
                 if (results.containsKey(ref.uriOrPath)) continue
                 val matches = when (category) {
@@ -1368,12 +1417,56 @@ class MediaStoreProvider(
         cachedSupplementalFiles = emptyList()
     }
 
+    private fun scanCommonRecentDirs(primaryRoot: File, recentCutoffMs: Long): List<FileReference> {
+        val targetDirNames = listOf("Download", "Documents", "DCIM", "Pictures", "Movies", "Music", "Recordings")
+        val collected = ArrayList<FileReference>(128)
+        val maxScan = 2_500
+
+        fun walkShallow(dir: File, depth: Int) {
+            if (depth > 3 || collected.size >= maxScan) return
+            val children = dir.listFiles() ?: return
+            for (file in children) {
+                if (file.name.startsWith(".")) continue
+                if (file.isDirectory) {
+                    if (!file.name.equals("Android", ignoreCase = true) &&
+                        !file.name.equals("data", ignoreCase = true) &&
+                        !file.name.equals("obb", ignoreCase = true)
+                    ) {
+                        walkShallow(file, depth + 1)
+                    }
+                } else {
+                    val mod = file.lastModified()
+                    if (mod >= recentCutoffMs && file.length() > 0L) {
+                        collected.add(localProvider.toFileReference(file))
+                        if (collected.size >= maxScan) return
+                    }
+                }
+            }
+        }
+
+        // Top-level files in primary root
+        primaryRoot.listFiles().orEmpty().forEach { file ->
+            if (!file.isDirectory && !file.name.startsWith(".") && file.lastModified() >= recentCutoffMs && file.length() > 0L) {
+                collected.add(localProvider.toFileReference(file))
+            }
+        }
+        // Common user directories at shallow depth
+        for (dirName in targetDirNames) {
+            val dir = File(primaryRoot, dirName)
+            if (dir.isDirectory) {
+                walkShallow(dir, 1)
+                if (collected.size >= maxScan) break
+            }
+        }
+        return collected
+    }
+
     @Synchronized
     private fun getOrScanSupplementalFiles(primaryRoot: File): List<FileReference> {
         val now = System.currentTimeMillis()
         val rootPath = primaryRoot.absolutePath
         if (rootPath == cachedSupplementalRootPath &&
-            now - cachedSupplementalAtMs < 30_000L &&
+            now - cachedSupplementalAtMs < 120_000L &&
             cachedSupplementalFiles.isNotEmpty()
         ) {
             return cachedSupplementalFiles
@@ -1424,7 +1517,8 @@ class MediaStoreProvider(
         collectionUri: Uri,
         selection: String? = null,
         selectionArgs: Array<String>? = null,
-        sink: MutableMap<String, FileReference>
+        sink: MutableMap<String, FileReference>,
+        maxResults: Int = Int.MAX_VALUE
     ) {
         val projection = arrayOf(
             MediaStore.MediaColumns._ID,
@@ -1445,7 +1539,7 @@ class MediaStoreProvider(
             val dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
             val bucketCol = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
 
-            while (cursor.moveToNext()) {
+            while (cursor.moveToNext() && sink.size < maxResults) {
                 try {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol) ?: "Media_$id"
@@ -1458,10 +1552,10 @@ class MediaStoreProvider(
 
                     if (!rawPath.isNullOrBlank() && rawPath.startsWith("/")) {
                         val backingFile = File(rawPath)
-                        if (backingFile.isDirectory || !backingFile.exists()) continue
+                        if (!backingFile.isFile) continue
                         val parentPath = rawPath.substringBeforeLast('/', "").ifEmpty { null }
-                        val actualModifiedMs = backingFile.lastModified().takeIf { it > 0L } ?: (dateSec * 1000L)
-                        val actualSize = backingFile.length().takeIf { it > 0L } ?: size
+                        val actualModifiedMs = if (dateSec > 0L) dateSec * 1000L else backingFile.lastModified()
+                        val actualSize = if (size > 0L) size else backingFile.length()
                         sink[rawPath] = FileReference(
                             providerType = ProviderType.LOCAL,
                             uriOrPath = rawPath,

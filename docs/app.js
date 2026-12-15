@@ -941,7 +941,7 @@
         (shot) => `
       <button type="button" class="shot-card ${shot.orientation === 'landscape' ? 'shot-card--landscape' : ''}" data-shot-index="${shot.id - 1}">
         <div class="shot-thumb">
-          <img src="${shot.file}" alt="${shot.title} — OpenFile Android screenshot" loading="lazy" referrerpolicy="no-referrer">
+          <img src="${shot.file}" alt="${shot.title} — OpenFile Android screenshot" width="${shot.orientation === 'landscape' ? 2400 : 1080}" height="${shot.orientation === 'landscape' ? 1080 : 2400}" loading="lazy" decoding="async" referrerpolicy="no-referrer">
         </div>
         <div class="shot-meta">
           <span class="shot-cat">${shot.category}</span>

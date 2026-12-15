@@ -4,21 +4,31 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OpenFile — Privacy-First Android File Manager &amp; Media Studio</title>
-  <meta name="description" content="OpenFile is a fast, privacy-first Android file manager built with Jetpack Compose. Local &amp; SD storage, Zip-Slip hardened archives, Wi-Fi FTP server, SFTP/SMB3 clients, FFmpeg video + ASS subtitles, and an animated Music Studio in under 18 MB.">
+  <meta name="description" content="OpenFile is a free, open-source, privacy-first Android file manager &amp; media studio. Local, SD, /Android/data &amp; OBB access, ZIP/7Z archives, Wi-Fi FTP, SFTP &amp; SMB3, FFmpeg + ASS video, IPTV, Music Studio, and background remover in under 18 MB.">
+  <meta name="keywords" content="OpenFile, Android file manager, open source Android file manager, ad-free file manager APK, Android data OBB file manager, Wi-Fi FTP server Android, SMB3 SFTP Android client, FFmpeg ASS subtitle player Android, IPTV M3U player Android, Jetpack Compose file manager">
+  <meta name="author" content="sumon317">
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <link rel="canonical" href="https://sumon317.github.io/OpenFile/">
+  <link rel="manifest" href="manifest.webmanifest">
   <meta property="og:title" content="OpenFile — Privacy-First Android File Manager &amp; Media Studio">
-  <meta property="og:description" content="Local storage, multi-format archives, Wi-Fi FTP server, SFTP/SMB3 shares, native PDF/DOCX/Code viewers, FFmpeg video + ASS subtitles, and 12 curated themes in a signed Android APK under 18 MB.">
-  <meta property="og:image" content="https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg">
-  <meta property="og:image:alt" content="OpenFile home dashboard">
+  <meta property="og:description" content="Free, ad-free Android file manager with local/SD/OBB storage, Zip-Slip hardened archives, Wi-Fi FTP server, SFTP/SMB3 shares, native PDF/DOCX/Code viewers, FFmpeg video + ASS subtitles, IPTV, and 12 curated themes under 18 MB.">
+  <meta property="og:image" content="https://sumon317.github.io/OpenFile/assets/og-card.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="OpenFile privacy-first Android file manager and media studio preview card">
   <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
   <meta property="og:url" content="https://sumon317.github.io/OpenFile/">
   <meta property="og:site_name" content="OpenFile">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenFile — Privacy-First Android File Manager &amp; Media Studio">
-  <meta name="twitter:description" content="OpenFile is a fast, privacy-first Android file manager built with Jetpack Compose. Local &amp; SD storage, Zip-Slip hardened archives, Wi-Fi FTP server, SFTP/SMB3 clients, FFmpeg video + ASS subtitles, and an animated Music Studio in under 18 MB.">
-  <meta name="twitter:image" content="https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg">
+  <meta name="twitter:description" content="Open-source Android file manager with local/SD/OBB access, ZIP/7Z archives, Wi-Fi FTP &amp; SMB3, FFmpeg + ASS subtitles, IPTV streaming, and Music Studio in under 18 MB.">
+  <meta name="twitter:image" content="https://sumon317.github.io/OpenFile/assets/og-card.jpg">
+  <meta name="twitter:image:alt" content="OpenFile privacy-first Android file manager and media studio preview card">
   <meta name="theme-color" content="#080a0d">
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="preload" as="image" href="screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" fetchpriority="high">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -26,30 +36,121 @@
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
-    "@type": "SoftwareApplication",
-    "name": "OpenFile",
-    "applicationCategory": "UtilitiesApplication",
-    "operatingSystem": "Android 7.0+",
-    "description": "Fast, privacy-first Android file manager with local and SD storage, multi-format archives, a Wi-Fi FTP server, FTP/SFTP/SMB clients, native PDF/DOCX/code viewers, an FFmpeg video player with ASS subtitles, and an animated Music Studio.",
-    "url": "https://sumon317.github.io/OpenFile/",
-    "downloadUrl": "https://github.com/sumon317/OpenFile/releases/latest",
-    "softwareVersion": "2.2.14",
-    "offers": {
-      "@type": "Offer",
-      "price": "0",
-      "priceCurrency": "USD"
-    },
-    "author": {
-      "@type": "Organization",
-      "name": "sumon317",
-      "url": "https://github.com/sumon317"
-    },
-    "license": "https://github.com/sumon317/OpenFile",
-    "screenshot": "https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg"
+    "@graph": [
+      {
+        "@type": "WebSite",
+        "@id": "https://sumon317.github.io/OpenFile/#website",
+        "name": "OpenFile",
+        "url": "https://sumon317.github.io/OpenFile/",
+        "description": "Official landing page and release hub for OpenFile, a free and open-source privacy-first Android file manager and media studio.",
+        "inLanguage": "en"
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://sumon317.github.io/OpenFile/#app",
+        "name": "OpenFile",
+        "applicationCategory": "UtilitiesApplication",
+        "applicationSubCategory": "File Manager",
+        "operatingSystem": "Android 7.0+",
+        "softwareRequirements": "Android 7.0 (API 24) to Android 16 (API 36)",
+        "description": "Fast, privacy-first, open-source Android file manager with local, SD, USB OTG, and /Android/data & OBB access, Zip-Slip hardened archives, a Wi-Fi FTP server, FTP/SFTP/SMB3 clients, native PDF/DOCX/code viewers, an FFmpeg video player with ASS subtitles and Chromecast, IPTV/FreeTV M3U streaming, an animated Music Studio, and a background remover.",
+        "url": "https://sumon317.github.io/OpenFile/",
+        "downloadUrl": "https://github.com/sumon317/OpenFile/releases/latest",
+        "releaseNotes": "https://github.com/sumon317/OpenFile/releases/latest",
+        "softwareVersion": "2.2.14",
+        "dateModified": "2026-12-15",
+        "isAccessibleForFree": true,
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "sumon317",
+          "url": "https://github.com/sumon317"
+        },
+        "license": "https://www.gnu.org/licenses/gpl-3.0.en.html",
+        "image": "https://sumon317.github.io/OpenFile/assets/og-card.jpg",
+        "screenshot": [
+          "https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg",
+          "https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg",
+          "https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg",
+          "https://sumon317.github.io/OpenFile/screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg"
+        ],
+        "featureList": [
+          "Internal storage, SD card, USB OTG, and /Android/data & /Android/obb access via SAF, Shizuku, or Root",
+          "Zip-Slip hardened ZIP, 7Z, TAR, GZ, BZ2, and XZ archive inspection and selective extraction",
+          "Embedded Wi-Fi FTP server plus FTP, FTPS, SFTP, and SMB2/3 LAN clients",
+          "Native PDF, DOCX, comic (CBZ), and line-numbered source code viewers",
+          "Media3 & NextLib FFmpeg video player with libass ASS/SSA subtitles and Chromecast casting",
+          "Built-in IPTV & FreeTV M3U/HLS live stream player",
+          "Animated Music Studio with 10 progress bar styles and DSP equalizer",
+          "Photo editor with AI and manual Erase/Restore background remover",
+          "APK & split-APKS backup, .nomedia folder manager, and 12 Material 3 themes",
+          "Zero ads, zero trackers, and hardware Keystore AES-256-GCM credential vault"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "@id": "https://sumon317.github.io/OpenFile/#faq",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Is OpenFile completely free and open-source with no ads or trackers?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. OpenFile is licensed under GPL-3.0 with zero ads, zero analytics SDKs, and zero cloud telemetry. All file operations, media playback, and credential encryption stay strictly on your Android device."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does OpenFile access /Android/data and /Android/obb on Android 11–16?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "OpenFile supports out-of-the-box folder grants through Android's Storage Access Framework (SAF) for renaming, moving, copying, and deleting files inside /Android/data and /Android/obb, plus optional Shizuku and Root backends for power users."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Which archive, document, and video formats does OpenFile support?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "OpenFile inspects and extracts ZIP, 7Z, TAR, GZ, BZ2, and XZ archives with Zip-Slip path validation; opens PDF, DOCX, CBZ comics, and source code natively; and plays MKV, MP4, M2TS, and HLS/IPTV streams with bundled FFmpeg, libass ASS/SSA styled subtitles, and Chromecast support."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I transfer files between Android and Windows, macOS, or Linux over Wi-Fi?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Start OpenFile's built-in Wi-Fi FTP server to browse your phone from any desktop file manager on the same LAN, or connect directly from OpenFile to network shares using FTP, FTPS, SFTP (with SSH key pinning), and SMB2/3."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does OpenFile stay updated without the Google Play Store?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "OpenFile includes a built-in GitHub Releases auto-updater that checks for new signed release APKs and installs updates natively through Android's PackageInstaller. It also works with Obtainium if you prefer a dedicated release tracker."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How small is the OpenFile APK and which Android devices are supported?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "The signed release APK is under 18 MB even with bundled ARM64-v8a and ARMv7a FFmpeg and libass libraries, and runs on Android 7.0 through Android 16 (API 24–36) across phones, tablets, and foldables."
+            }
+          }
+        ]
+      }
+    ]
   }
   </script>
 </head>
 <body>
+  <a href="#top" class="skip-link">Skip to main content</a>
   <div class="scroll-rail" aria-hidden="true">
     <div class="scroll-rail__fill" id="scroll-rail-fill"></div>
   </div>
@@ -80,6 +181,7 @@
         <a href="#gallery">Screenshots</a>
         <a href="#download">Download</a>
         <a href="#architecture">Privacy</a>
+        <a href="#faq">FAQ</a>
       </nav>
 
       <a href="#download" class="header-cta">Download APK</a>
@@ -103,7 +205,7 @@
             <span class="sep" aria-hidden="true">·</span>
             <span>Zero Trackers</span>
             <span class="sep" aria-hidden="true">·</span>
-            <span data-latest-version>v2.2.12</span>
+            <span data-latest-version>v2.2.14</span>
           </div>
 
           <h1 class="hero-title">
@@ -145,13 +247,13 @@
         <div class="hero-stage" aria-label="Interactive app preview gallery">
           <div class="phone-stack">
             <div class="hero-phone" data-slot="center" role="button" tabindex="0" aria-label="Home Dashboard screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Home Dashboard in Matcha AMOLED theme" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Home Dashboard in Matcha AMOLED theme" width="1080" height="2400" fetchpriority="high" decoding="async" referrerpolicy="no-referrer">
             </div>
             <div class="hero-phone" data-slot="left" role="button" tabindex="0" aria-label="Music Player Studio screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Full Music Player Studio with animated progress bar" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Full Music Player Studio with animated progress bar" width="1080" height="2400" decoding="async" referrerpolicy="no-referrer">
             </div>
             <div class="hero-phone" data-slot="right" role="button" tabindex="0" aria-label="Matcha Latte Light Theme screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-32-19-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Matcha Latte Daylight theme dashboard" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-32-19-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Matcha Latte Daylight theme dashboard" width="1080" height="2400" decoding="async" referrerpolicy="no-referrer">
             </div>
           </div>
           <div class="hero-stage-caption">
@@ -213,7 +315,7 @@
               <div class="card-meta-line">Soft-delete Trash · Duplicate Finder · MD5 &amp; SHA-256 Checksums</div>
             </div>
             <div class="card-preview-frame" data-open-shot="5" role="button" tabindex="0" aria-label="Inspect Internal Storage Explorer screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-27-34-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Internal Storage explorer with search and folder listing" loading="lazy" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-27-34-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Internal Storage explorer with search and folder listing" width="1080" height="2400" loading="lazy" decoding="async" referrerpolicy="no-referrer">
             </div>
           </article>
 
@@ -227,7 +329,7 @@
               </p>
             </div>
             <div class="card-preview-frame" data-open-shot="19" role="button" tabindex="0" aria-label="Inspect Archive Explorer screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Archive Inspector showing Zip-Slip Guard active" loading="lazy" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Archive Inspector showing Zip-Slip Guard active" width="1080" height="2400" loading="lazy" decoding="async" referrerpolicy="no-referrer">
             </div>
           </article>
 
@@ -242,7 +344,7 @@
               <div class="card-meta-line">LAN Auto-Discovery · Passive Port Config · AES-256-GCM Keystore Vault</div>
             </div>
             <div class="card-preview-frame" data-open-shot="1" role="button" tabindex="0" aria-label="Inspect Wi-Fi FTP Server screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-26-35-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Wi-Fi FTP Server running on local network" loading="lazy" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-26-35-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Wi-Fi FTP Server running on local network" width="1080" height="2400" loading="lazy" decoding="async" referrerpolicy="no-referrer">
             </div>
           </article>
 
@@ -257,7 +359,7 @@
               <div class="card-meta-line">PDF Scrubber · DOCX Light / Dark / Sepia · Line-Numbered Code Editor</div>
             </div>
             <div class="card-preview-frame" data-open-shot="11" role="button" tabindex="0" aria-label="Inspect Code Editor screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-29-13-54_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in line-numbered source code viewer and editor" loading="lazy" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-29-13-54_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in line-numbered source code viewer and editor" width="1080" height="2400" loading="lazy" decoding="async" referrerpolicy="no-referrer">
             </div>
           </article>
 
@@ -272,7 +374,7 @@
               <div class="card-meta-line">libass Styled Rendering · Multi-Audio Streams · Lock, Aspect Ratio &amp; PiP</div>
             </div>
             <div class="card-preview-frame card-preview-frame--landscape" data-open-shot="24" role="button" tabindex="0" aria-label="Inspect Video Player with ASS subtitles screenshot">
-              <img src="screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile FFmpeg video player rendering styled ASS anime subtitles" loading="lazy" referrerpolicy="no-referrer">
+              <img src="screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile FFmpeg video player rendering styled ASS anime subtitles" width="2400" height="1080" loading="lazy" decoding="async" referrerpolicy="no-referrer">
             </div>
           </article>
         </div>
@@ -298,7 +400,7 @@
           <div class="walkthrough-stage">
             <div class="stage-visual-wrap">
               <div class="stage-device" id="stage-device" role="button" tabindex="0" aria-label="Expand current screenshot">
-                <img id="stage-image" src="screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="Selected OpenFile feature preview" referrerpolicy="no-referrer">
+                <img id="stage-image" src="screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="Selected OpenFile feature preview" width="1080" height="2400" loading="lazy" decoding="async" referrerpolicy="no-referrer">
               </div>
             </div>
             <div class="stage-meta-bar">
@@ -388,7 +490,7 @@
           <div class="download-card" data-reveal>
             <div>
               <div class="release-headline">
-                <h3 class="release-version">OpenFile <span data-latest-version>v2.2.12</span></h3>
+                <h3 class="release-version">OpenFile <span data-latest-version>v2.2.14</span></h3>
                 <span class="release-specs" id="latest-release-date">Latest GitHub Release</span>
               </div>
               <p class="card-copy" style="margin-bottom: 24px;">
@@ -435,7 +537,7 @@
               </div>
               <div class="release-list" id="release-history-list">
                 <a class="release-row" href="https://github.com/sumon317/OpenFile/releases/latest" target="_blank" rel="noopener noreferrer">
-                  <span><strong>v2.2.12</strong> · Latest Signed Release</span>
+                  <span><strong>v2.2.14</strong> · Latest Signed Release</span>
                   <span class="release-row-meta">17.7 MB ↓</span>
                 </a>
               </div>
@@ -517,6 +619,65 @@
         </div>
       </div>
     </section>
+
+    <!-- Frequently Asked Questions -->
+    <section class="section section--alt" id="faq">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <p class="section-kicker">Frequently Asked Questions</p>
+            <h2 class="section-title">Everything you need to know before installing.</h2>
+          </div>
+          <p class="section-desc">
+            Quick answers on privacy, /Android/data &amp; OBB permissions, supported media formats, LAN transfers, and updates.
+          </p>
+        </div>
+
+        <div class="faq-grid">
+          <details class="faq-item" open>
+            <summary>Is OpenFile completely free and open-source with no ads or trackers?</summary>
+            <div class="faq-answer">
+              <p>Yes. OpenFile is licensed under GPL-3.0 with zero ads, zero analytics SDKs, and zero cloud telemetry. All file operations, media playback, and credential encryption stay strictly on your Android device.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How does OpenFile access /Android/data and /Android/obb on Android 11–16?</summary>
+            <div class="faq-answer">
+              <p>OpenFile supports out-of-the-box folder grants through Android's Storage Access Framework (SAF) for renaming, moving, copying, and deleting files inside <code>/Android/data</code> and <code>/Android/obb</code>, plus optional Shizuku and Root backends for power users.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>Which archive, document, and video formats does OpenFile support?</summary>
+            <div class="faq-answer">
+              <p>OpenFile inspects and extracts ZIP, 7Z, TAR, GZ, BZ2, and XZ archives with Zip-Slip path validation; opens PDF, DOCX, CBZ comics, and source code natively; and plays MKV, MP4, M2TS, and HLS/IPTV streams with bundled FFmpeg, libass ASS/SSA styled subtitles, and Chromecast support.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How do I transfer files between Android and Windows, macOS, or Linux over Wi-Fi?</summary>
+            <div class="faq-answer">
+              <p>Start OpenFile's built-in Wi-Fi FTP server to browse your phone from any desktop file manager on the same LAN, or connect directly from OpenFile to network shares using FTP, FTPS, SFTP (with SSH key pinning), and SMB2/3.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How does OpenFile stay updated without the Google Play Store?</summary>
+            <div class="faq-answer">
+              <p>OpenFile includes a built-in GitHub Releases auto-updater that checks for new signed release APKs and installs updates natively through Android's PackageInstaller. It also works with Obtainium if you prefer a dedicated release tracker.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>How small is the OpenFile APK and which Android devices are supported?</summary>
+            <div class="faq-answer">
+              <p>The signed release APK is under 18 MB even with bundled ARM64-v8a and ARMv7a FFmpeg and libass libraries, and runs on Android 7.0 through Android 16 (API 24–36) across phones, tablets, and foldables.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
@@ -528,6 +689,7 @@
         <a href="https://github.com/sumon317/OpenFile" target="_blank" rel="noopener noreferrer">GitHub Repository</a>
         <a href="https://github.com/sumon317/OpenFile/releases" target="_blank" rel="noopener noreferrer">Releases</a>
         <a href="https://github.com/sumon317/OpenFile/issues" target="_blank" rel="noopener noreferrer">Report Issue</a>
+        <a href="#faq">FAQ</a>
         <a href="#top">Back to top</a>
       </div>
     </div>

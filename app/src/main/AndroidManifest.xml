@@ -41,6 +41,9 @@
 
     <!-- Fallback package visibility queries for launchable apps and file viewers -->
     <queries>
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="com.google.android.documentsui" />
+        <package android:name="com.android.documentsui" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -351,6 +354,14 @@
         <meta-data
             android:name="com.google.android.gms.cast.framework.OPTIONS_PROVIDER_CLASS_NAME"
             android:value="com.example.core.cast.CastOptionsProvider" />
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

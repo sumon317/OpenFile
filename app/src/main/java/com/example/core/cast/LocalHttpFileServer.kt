@@ -8,20 +8,27 @@ import java.io.InputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLEncoder
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
  * Tiny single-file HTTP server used to hand local media to a Cast receiver on the TV.
  *
  * The receiver fetches the file over the local network, so this supports `HEAD`, `GET`
- * and single `Range` requests (the receiver needs ranges for seeking).
+ * and single `Range` requests (the receiver needs ranges for seeking). Each instance
+ * requires a random per-session path token so arbitrary LAN scans cannot read the file.
  */
 class LocalHttpFileServer(
     private val file: File,
     private val contentType: String
 ) {
+    private val sessionToken: String = UUID.randomUUID().toString()
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
+    private var workerPool: ExecutorService? = null
 
     val port: Int
         @Synchronized get() = serverSocket?.localPort ?: -1
@@ -32,11 +39,22 @@ class LocalHttpFileServer(
         serverSocket?.let { return it.localPort }
         val socket = ServerSocket(0)
         serverSocket = socket
+        val threadIdx = AtomicInteger(1)
+        val pool = Executors.newFixedThreadPool(MAX_CONCURRENT_CLIENTS) { r ->
+            Thread(r, "openfile-cast-http-worker-${threadIdx.getAndIncrement()}").apply {
+                isDaemon = true
+            }
+        }
+        workerPool = pool
         acceptThread = thread(isDaemon = true, name = "openfile-cast-http") {
             while (!socket.isClosed) {
                 try {
                     val client = socket.accept()
-                    thread(isDaemon = true) { handleClient(client) }
+                    runCatching {
+                        pool.execute { handleClient(client) }
+                    }.onFailure {
+                        runCatching { client.close() }
+                    }
                 } catch (_: IOException) {
                     break
                 }
@@ -48,14 +66,16 @@ class LocalHttpFileServer(
     @Synchronized
     fun stop() {
         runCatching { serverSocket?.close() }
+        runCatching { workerPool?.shutdownNow() }
         serverSocket = null
+        workerPool = null
         acceptThread = null
     }
 
     /** Public URL of the file for a receiver that can reach this device at [host]. */
     fun url(host: String): String {
         val encoded = URLEncoder.encode(file.name, "UTF-8").replace("+", "%20")
-        return "http://$host:$port/$encoded"
+        return "http://$host:$port/$sessionToken/$encoded"
     }
 
     private fun handleClient(client: Socket) {
@@ -67,36 +87,54 @@ class LocalHttpFileServer(
 
                 val requestLine = readLine(input) ?: return
                 val parts = requestLine.split(' ')
-                if (parts.size < 2) return
+                if (parts.size < 2) {
+                    writeSimpleResponse(output, "400 Bad Request")
+                    return
+                }
                 val method = parts[0].uppercase()
+                if (method != "GET" && method != "HEAD") {
+                    writeSimpleResponse(output, "405 Method Not Allowed")
+                    return
+                }
 
-                var rangeStart = 0L
-                var rangeEnd = file.length() - 1
-                var isRange = false
+                val rawPath = parts[1].substringBefore('?')
+                if (rawPath != "/$sessionToken" && !rawPath.startsWith("/$sessionToken/")) {
+                    writeSimpleResponse(output, "404 Not Found")
+                    return
+                }
+
+                var rangeHeader: String? = null
+                var headerCount = 0
                 while (true) {
                     val header = readLine(input) ?: break
                     if (header.isEmpty()) break
-                    if (header.startsWith("Range:", ignoreCase = true)) {
-                        val match = Regex("bytes=(\\d*)-(\\d*)").find(header)
-                        if (match != null) {
-                            val start = match.groupValues[1]
-                            val end = match.groupValues[2]
-                            isRange = true
-                            if (start.isNotEmpty()) rangeStart = start.toLong()
-                            if (end.isNotEmpty()) rangeEnd = end.toLong()
-                            if (start.isEmpty() && end.isNotEmpty()) {
-                                rangeStart = (file.length() - end.toLong()).coerceAtLeast(0L)
-                                rangeEnd = file.length() - 1
-                            }
-                        }
+                    headerCount++
+                    if (headerCount > MAX_HEADER_COUNT) {
+                        writeSimpleResponse(output, "431 Request Header Fields Too Large")
+                        return
+                    }
+                    if (header.startsWith("Range:", ignoreCase = true) && rangeHeader == null) {
+                        rangeHeader = header.substringAfter(':').trim()
                     }
                 }
 
                 val fileLength = file.length()
-                rangeEnd = rangeEnd.coerceIn(0L, (fileLength - 1).coerceAtLeast(0L))
-                rangeStart = rangeStart.coerceIn(0L, rangeEnd)
-                val length = rangeEnd - rangeStart + 1
+                var rangeStart = 0L
+                var rangeEnd = (fileLength - 1).coerceAtLeast(0L)
+                var isRange = false
 
+                if (rangeHeader != null) {
+                    val parsed = parseSingleByteRange(rangeHeader, fileLength)
+                    if (parsed == null) {
+                        writeRangeNotSatisfiable(output, fileLength)
+                        return
+                    }
+                    isRange = true
+                    rangeStart = parsed.first
+                    rangeEnd = parsed.second
+                }
+
+                val length = if (fileLength == 0L) 0L else (rangeEnd - rangeStart + 1)
                 val status = if (isRange) "206 Partial Content" else "200 OK"
                 val headerText = buildString {
                     append("HTTP/1.1 $status\r\n")
@@ -110,7 +148,7 @@ class LocalHttpFileServer(
                 }
                 output.write(headerText.toByteArray(Charsets.US_ASCII))
 
-                if (method != "HEAD" && fileLength > 0) {
+                if (method != "HEAD" && length > 0L) {
                     file.inputStream().use { stream ->
                         stream.skipFully(rangeStart)
                         var remaining = length
@@ -127,7 +165,62 @@ class LocalHttpFileServer(
             }
         } catch (_: IOException) {
             // Receiver aborted the connection - nothing to do.
+        } catch (_: Throwable) {
+            // Protect worker pool threads from malformed client input.
         }
+    }
+
+    /**
+     * Parses a single `bytes=...` range header safely. Returns null when the header is
+     * malformed or cannot be satisfied for [fileLength].
+     */
+    private fun parseSingleByteRange(value: String, fileLength: Long): Pair<Long, Long>? {
+        if (fileLength <= 0L) return null
+        if (!value.startsWith("bytes=", ignoreCase = true)) return null
+        val spec = value.substring(6).trim()
+        if (spec.contains(',')) return null // Multi-range not supported
+        val dash = spec.indexOf('-')
+        if (dash < 0) return null
+        val startStr = spec.substring(0, dash).trim()
+        val endStr = spec.substring(dash + 1).trim()
+        if (startStr.isEmpty() && endStr.isEmpty()) return null
+
+        val start: Long
+        val end: Long
+        if (startStr.isEmpty()) {
+            val suffix = endStr.toLongOrNull() ?: return null
+            if (suffix <= 0L) return null
+            start = (fileLength - suffix).coerceAtLeast(0L)
+            end = fileLength - 1
+        } else {
+            start = startStr.toLongOrNull() ?: return null
+            if (start < 0L || start >= fileLength) return null
+            end = if (endStr.isEmpty()) {
+                fileLength - 1
+            } else {
+                val parsedEnd = endStr.toLongOrNull() ?: return null
+                if (parsedEnd < start) return null
+                minOf(parsedEnd, fileLength - 1)
+            }
+        }
+        return start to end
+    }
+
+    private fun writeSimpleResponse(output: BufferedOutputStream, status: String) {
+        val text = "HTTP/1.1 $status\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        output.write(text.toByteArray(Charsets.US_ASCII))
+        output.flush()
+    }
+
+    private fun writeRangeNotSatisfiable(output: BufferedOutputStream, fileLength: Long) {
+        val text = buildString {
+            append("HTTP/1.1 416 Range Not Satisfiable\r\n")
+            append("Content-Range: bytes */$fileLength\r\n")
+            append("Content-Length: 0\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(text.toByteArray(Charsets.US_ASCII))
+        output.flush()
     }
 
     private fun readLine(input: InputStream): String? {
@@ -137,11 +230,20 @@ class LocalHttpFileServer(
             if (b == -1) return if (sb.isEmpty()) null else sb.toString()
             when (b) {
                 '\r'.code -> {
-                    input.read()
+                    input.mark(1)
+                    val next = input.read()
+                    if (next != '\n'.code && next != -1) {
+                        input.reset()
+                    }
                     return sb.toString()
                 }
                 '\n'.code -> return sb.toString()
-                else -> sb.append(b.toChar())
+                else -> {
+                    if (sb.length >= MAX_HEADER_LINE_LENGTH) {
+                        throw IOException("HTTP header line exceeds maximum length")
+                    }
+                    sb.append(b.toChar())
+                }
             }
         }
     }
@@ -158,5 +260,11 @@ class LocalHttpFileServer(
                 remaining--
             }
         }
+    }
+
+    companion object {
+        private const val MAX_CONCURRENT_CLIENTS = 8
+        private const val MAX_HEADER_LINE_LENGTH = 4096
+        private const val MAX_HEADER_COUNT = 64
     }
 }

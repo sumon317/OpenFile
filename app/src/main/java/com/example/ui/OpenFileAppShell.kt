@@ -91,6 +91,7 @@ import com.example.ui.components.UnlockProtectedFileDialog
 import com.example.ui.components.toCollagePhotoSources
 import com.example.ui.screens.ApplicationsScreen
 import com.example.ui.screens.BookmarksScreen
+import com.example.ui.screens.IptvScreen
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NetworkScreen
@@ -125,9 +126,22 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     val coroutineScope = rememberCoroutineScope()
     var showTransferQueueSheet by remember { mutableStateOf(false) }
 
-    // SAF DocumentTree launcher
+    // SAF DocumentTree launcher with full persistable + prefix grant flags
     val safTreeLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
+        contract = remember {
+            object : ActivityResultContracts.OpenDocumentTree() {
+                override fun createIntent(context: android.content.Context, input: android.net.Uri?): android.content.Intent {
+                    return super.createIntent(context, input).apply {
+                        addFlags(
+                            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                                android.content.Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                        )
+                    }
+                }
+            }
+        }
     ) { treeUri ->
         if (treeUri != null) {
             viewModel.onSafTreeGranted(treeUri)
@@ -1061,6 +1075,7 @@ private fun DestinationRouter(
             val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
             val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
             val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
+            val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
             FileBrowserScreen(
                 browserState = browserState,
                 settings = settings,
@@ -1070,6 +1085,9 @@ private fun DestinationRouter(
                 onRequestAllFilesAccess = { viewModel.requestAllFilesAccessInSettings() },
                 onToggleShowHidden = { viewModel.setShowHiddenFiles(!settings.showHiddenFiles) },
                 onRequestSafForPath = onRequestSafForPath,
+                shizukuState = shizukuState,
+                onRequestShizukuAccess = { viewModel.requestShizukuPermissionOrOpen() },
+                onOpenSystemFiles = { viewModel.openInSystemFilesApp() },
                 onCrumbClick = { viewModel.openDirectory(it) },
                 onFileClick = { viewModel.onFileItemClicked(it) },
                 onFileLongClick = { viewModel.toggleSelection(it) },
@@ -1254,6 +1272,12 @@ private fun DestinationRouter(
             )
         }
 
+        OpenFileDestination.IPTV -> {
+            IptvScreen(
+                onShowStatus = { msg -> viewModel.showStatus(msg) }
+            )
+        }
+
         OpenFileDestination.NETWORK -> {
             val ftpState by viewModel.ftpServerState.collectAsStateWithLifecycle()
             val networkProfiles by viewModel.networkProfiles.collectAsStateWithLifecycle()
@@ -1385,7 +1409,9 @@ private fun DestinationRouter(
                 dictionaryStatus = dictionaryStatus,
                 onDownloadOfflineDictionary = { viewModel.downloadOfflineDictionary() },
                 onDeleteOfflineDictionary = { viewModel.deleteOfflineDictionary() },
-                onPdfPageWiseZoomChange = { viewModel.setPdfPageWiseZoom(it) }
+                onPdfPageWiseZoomChange = { viewModel.setPdfPageWiseZoom(it) },
+                shizukuState = viewModel.shizukuState.collectAsStateWithLifecycle().value,
+                onRequestShizukuAccess = { viewModel.requestShizukuPermissionOrOpen() }
             )
         }
     }

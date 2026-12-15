@@ -3,6 +3,10 @@ package com.example.core.storage
 import android.os.StatFs
 import com.example.core.filesystem.ChecksumAndDuplicateEngine
 import com.example.core.filesystem.LocalFileSystemProvider
+import com.example.core.filesystem.RootFileSystemProvider
+import com.example.core.filesystem.SafDocumentProvider
+import com.example.core.filesystem.VirtualFileSystemProvider
+import com.example.core.shizuku.ShizukuFileSystemProvider
 import com.example.core.model.CategoryUsageBucket
 import com.example.core.model.FileCategory
 import com.example.core.model.FileModifiedRangeBucket
@@ -25,7 +29,10 @@ import kotlin.coroutines.coroutineContext
  * without blocking the UI thread.
  */
 class StorageAnalyzerEngine(
-    private val localProvider: LocalFileSystemProvider
+    private val localProvider: LocalFileSystemProvider,
+    private val safProvider: SafDocumentProvider? = null,
+    private val shizukuProvider: ShizukuFileSystemProvider? = null,
+    private val rootProvider: RootFileSystemProvider? = null
 ) {
 
     suspend fun analyzeDirectory(
@@ -70,6 +77,25 @@ class StorageAnalyzerEngine(
                             if (childCanonical != null && visitedCanonicalDirs.add(childCanonical)) {
                                 stack.add(child)
                             }
+                        } else if (child.name.equals("obb", ignoreCase = true)) {
+                            // Include Android/obb game expansion files when Shizuku, SAF, or Root access is available
+                            val obbBytes = scanRestrictedObbDirectory(
+                                obbDir = child,
+                                primaryRootPath = rootDir.absolutePath,
+                                allFiles = allFiles,
+                                extensionStats = extensionStats,
+                                directorySizes = directorySizes,
+                                onFileCounted = { size, name ->
+                                    scannedFiles++
+                                    scannedBytes += size
+                                    val now = System.currentTimeMillis()
+                                    if (scannedFiles % 10 == 0 && now - lastProgressEmitMs >= 100L) {
+                                        lastProgressEmitMs = now
+                                        onProgress(scannedFiles, scannedBytes, name)
+                                    }
+                                }
+                            )
+                            directBytes += obbBytes
                         }
                     } else {
                         val ref = localProvider.toFileReference(child)
@@ -236,5 +262,72 @@ class StorageAnalyzerEngine(
                 modifiedDateBuckets = modifiedDateBuckets
             )
         }
+    }
+
+    private suspend fun scanRestrictedObbDirectory(
+        obbDir: File,
+        primaryRootPath: String,
+        allFiles: MutableList<FileReference>,
+        extensionStats: MutableMap<String, Pair<Int, Long>>,
+        directorySizes: MutableMap<File, Long>,
+        onFileCounted: (sizeBytes: Long, fileName: String) -> Unit
+    ): Long {
+        val providerAndRoot: Pair<VirtualFileSystemProvider, FileReference>? = when {
+            shizukuProvider != null && shizukuProvider.shizukuManager.isReady() ->
+                shizukuProvider to shizukuProvider.toShizukuReference(obbDir.absolutePath, isDirectory = true)
+            safProvider != null -> {
+                val granted = safProvider.findGrantedSafReferenceForLocalPath(obbDir.absolutePath, primaryRootPath)
+                if (granted != null) safProvider to granted else null
+            }
+            rootProvider != null && rootProvider.isRootAvailable() ->
+                rootProvider to rootProvider.toRootReference(obbDir.absolutePath, isDirectory = true)
+            else -> null
+        }
+
+        val rootsToWalk = mutableListOf<Pair<VirtualFileSystemProvider, FileReference>>()
+        if (providerAndRoot != null) {
+            rootsToWalk.add(providerAndRoot)
+        } else if (safProvider != null) {
+            val grantedChildren = safProvider.findChildSafGrantsForParentLocalPath(obbDir.absolutePath, primaryRootPath)
+            for (pkgName in grantedChildren) {
+                if (pkgName == "*") continue
+                val childRef = safProvider.findGrantedSafReferenceForLocalPath("${obbDir.absolutePath}/$pkgName", primaryRootPath)
+                if (childRef != null) {
+                    rootsToWalk.add(safProvider to childRef)
+                }
+            }
+        }
+        if (rootsToWalk.isEmpty()) return 0L
+
+        var totalObbBytes = 0L
+        var visitedDirs = 0
+        val maxDirs = 200
+        for ((provider, startRef) in rootsToWalk) {
+            val queue = ArrayDeque<Pair<FileReference, Int>>()
+            queue.add(startRef to 0)
+            while (queue.isNotEmpty() && visitedDirs < maxDirs) {
+                coroutineContext.ensureActive()
+                val (dirRef, depth) = queue.removeFirst()
+                visitedDirs++
+                val children = provider.listChildren(dirRef, showHidden = false).getOrNull() ?: continue
+                for (child in children) {
+                    if (child.isDirectory) {
+                        if (depth < 4) queue.add(child to (depth + 1))
+                    } else {
+                        val size = child.sizeBytes.coerceAtLeast(0L)
+                        totalObbBytes += size
+                        allFiles.add(child)
+                        val extKey = if (child.extension.isBlank()) "(no ext)" else ".${child.extension}"
+                        val prev = extensionStats[extKey] ?: (0 to 0L)
+                        extensionStats[extKey] = (prev.first + 1) to (prev.second + size)
+                        onFileCounted(size, child.displayName)
+                    }
+                }
+            }
+        }
+        if (totalObbBytes > 0L) {
+            directorySizes[obbDir] = (directorySizes[obbDir] ?: 0L) + totalObbBytes
+        }
+        return totalObbBytes
     }
 }

@@ -16,8 +16,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.horizontalScroll
@@ -551,6 +555,8 @@ fun FileItemRow(
     val permissionsMeta = file.metadata["permissions"]
     val appLabelMeta = file.metadata["appLabel"]
     val safMountedMeta = file.metadata["safMounted"]
+    val shizukuMountedMeta = file.metadata["shizukuMounted"]
+    val rootResolvedMeta = file.metadata["rootResolved"]
     val restrictedMeta = file.metadata["restrictedAppFolder"]
     // Memoize the complete subtitle string — date formatting is relatively expensive
     val subtitleText = remember(
@@ -561,6 +567,8 @@ fun FileItemRow(
         permissionsMeta,
         appLabelMeta,
         safMountedMeta,
+        shizukuMountedMeta,
+        rootResolvedMeta,
         restrictedMeta
     ) {
         val dateStr = if (file.lastModifiedEpochMs <= 0L) ""
@@ -572,6 +580,8 @@ fun FileItemRow(
         val sizePart = file.formattedSize
         val prefix = if (!appLabelMeta.isNullOrBlank()) "$appLabelMeta  •  " else ""
         val statusSuffix = when {
+            shizukuMountedMeta == "true" -> "  •  Shizuku"
+            rootResolvedMeta == "true" -> "  •  Root"
             safMountedMeta == "true" -> "  •  SAF Mounted"
             restrictedMeta == "true" -> "  •  Tap to open / mount"
             else -> ""
@@ -906,31 +916,152 @@ fun FileItemGridCard(
             .testTag("file_grid_${file.displayName}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Thumbnail hero area with overlay badges
+            // Full-width hero thumbnail area with corner overlay badges
+            val extLower = file.extension.lowercase()
+            val isImageMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.IMAGES.extensions
+            val isVideoMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.VIDEOS.extensions
+            val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
+            val folderCoverPath = if (showThumbnails && file.isDirectory) {
+                file.metadata["coverUri"]?.takeIf { it.isNotBlank() }
+            } else null
+
+            val imageThumbPath = remember(file.uriOrPath, isImageMedia) {
+                if (isImageMedia) resolveFastThumbnailPath(file) else null
+            }
+            val mediaCacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
+                MediaThumbnailCache.getCacheKey(file)
+            }
+            var heroMediaBitmap by remember(mediaCacheKey, isVideoMedia, isAudioMedia) {
+                mutableStateOf(
+                    if (isVideoMedia || isAudioMedia) MediaThumbnailCache.get(mediaCacheKey) else null
+                )
+            }
+            LaunchedEffect(mediaCacheKey, isVideoMedia, isAudioMedia) {
+                if ((isVideoMedia || isAudioMedia) &&
+                    heroMediaBitmap == null &&
+                    !MediaThumbnailCache.hasNoThumbnail(mediaCacheKey)
+                ) {
+                    val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        if (isVideoMedia) {
+                            MediaThumbnailCache.loadVideoThumbnail(context, file, targetPx = 320)
+                        } else {
+                            MediaThumbnailCache.loadAudioThumbnail(context, file, targetPx = 320)
+                        }
+                    }
+                    if (loaded != null) heroMediaBitmap = loaded
+                }
+            }
+
+            val hasFullBleedHero = !isSelected && (
+                folderCoverPath != null ||
+                    imageThumbPath != null ||
+                    heroMediaBitmap != null
+                )
+            val cornerBadgeText = if (file.isDirectory) {
+                childCountLabel
+            } else {
+                formattedSize.takeIf { it.isNotBlank() }
+            }
+            val badgeBg = if (hasFullBleedHero) {
+                Color.Black.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
+            }
+            val badgeFg = if (hasFullBleedHero) {
+                Color.White
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(96.dp)
+                    .height(124.dp)
                     .background(
                         if (isSelected) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                         } else {
                             MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f)
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                FileIconBadge(
-                    file = file,
-                    showThumbnails = showThumbnails,
-                    isSelected = isSelected,
-                    badgeSize = 56.dp,
-                    context = context
-                )
+                when {
+                    !isSelected && folderCoverPath != null -> {
+                        val model: Any = if (folderCoverPath.startsWith("content://")) Uri.parse(folderCoverPath) else File(folderCoverPath)
+                        val req = remember(folderCoverPath, context) {
+                            ImageRequest.Builder(context)
+                                .data(model)
+                                .size(360, 260)
+                                .bitmapConfig(Bitmap.Config.RGB_565)
+                                .memoryCacheKey("grid_cover_$folderCoverPath")
+                                .diskCacheKey("grid_cover_$folderCoverPath")
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = req,
+                            contentDescription = file.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    !isSelected && imageThumbPath != null -> {
+                        val model: Any = if (imageThumbPath.startsWith("content://")) Uri.parse(imageThumbPath) else File(imageThumbPath)
+                        val req = remember(imageThumbPath, context) {
+                            ImageRequest.Builder(context)
+                                .data(model)
+                                .size(360, 260)
+                                .bitmapConfig(Bitmap.Config.RGB_565)
+                                .memoryCacheKey("grid_img_$imageThumbPath")
+                                .diskCacheKey("grid_img_$imageThumbPath")
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = req,
+                            contentDescription = file.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    !isSelected && heroMediaBitmap != null -> {
+                        androidx.compose.foundation.Image(
+                            bitmap = heroMediaBitmap!!,
+                            contentDescription = file.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        if (isVideoMedia) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        FileIconBadge(
+                            file = file,
+                            showThumbnails = showThumbnails,
+                            isSelected = isSelected,
+                            badgeSize = 56.dp,
+                            context = context
+                        )
+                    }
+                }
                 if (extensionChip != null && !isSelected) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        color = badgeBg,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(6.dp)
@@ -939,69 +1070,41 @@ fun FileItemGridCard(
                             text = extensionChip,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = badgeFg,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
-                if (childCountLabel != null && !isSelected) {
+                if (cornerBadgeText != null && !isSelected) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        color = badgeBg,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(6.dp)
                     ) {
                         Text(
-                            text = childCountLabel,
+                            text = cornerBadgeText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                            color = badgeFg,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                 }
             }
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
-                Text(
-                    text = highlightedName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (showParentPath && !file.parentUriOrPath.isNullOrBlank()) {
-                    val formattedParent = remember(file.parentUriOrPath) {
-                        formatParentPathForDisplay(file.parentUriOrPath)
-                    }
-                    val pathHighlightStyle = remember(highlightBg, highlightFg) {
-                        SpanStyle(
-                            fontWeight = FontWeight.SemiBold,
-                            color = highlightFg,
-                            background = highlightBg.copy(alpha = 0.75f)
-                        )
-                    }
-                    val highlightedParent = remember(formattedParent, highlightQuery, pathHighlightStyle) {
-                        buildSearchHighlightedText(formattedParent, highlightQuery, pathHighlightStyle)
-                    }
-                    Text(
-                        text = highlightedParent,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.height(2.dp))
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = formattedSize,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1
+                        text = highlightedName,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
                     IconButton(
                         onClick = onProperties,
@@ -1349,7 +1452,34 @@ fun FilePreviewScreen(
 
     // Overflow 3-dots menu & viewer tool states
     var showOverflowMenu by remember { mutableStateOf(false) }
-    var isPdfImmersive by remember(file) { mutableStateOf(false) }
+    var isViewerImmersive by remember(file) { mutableStateOf(false) }
+
+    // Hide both status bar and bottom navigation bar when viewing photos or docs in fullscreen
+    DisposableEffect(isViewerImmersive, isMedia) {
+        val window = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+            ?.window
+        if (!isMedia && window != null) {
+            runCatching {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (isViewerImmersive) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+        onDispose {
+            if (!isMedia && window != null) {
+                runCatching {
+                    WindowCompat.getInsetsController(window, window.decorView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
     var localPageWiseZoom by remember(pdfPageWiseZoom) { mutableStateOf(pdfPageWiseZoom) }
     var showSearchBar by remember(file) { mutableStateOf(false) }
     var pdfOcrTriggerNonce by remember(file) { mutableIntStateOf(0) }
@@ -1405,15 +1535,15 @@ fun FilePreviewScreen(
         modifier = Modifier
             .fillMaxSize()
             .then(
-                if (isVideo) Modifier
+                if (isVideo || (!isMedia && isViewerImmersive)) Modifier
                 else Modifier.statusBarsPadding().navigationBarsPadding()
             ),
         color = if (isImageOrDarkMedia) Color.Black else MaterialTheme.colorScheme.background
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Full-Window Top App Bar: only for non-media document and image types
+            // Full-Window Top App Bar: hidden in fullscreen immersive mode for photos & docs
             AnimatedVisibility(
-                visible = !isMedia && !(isPdf && isPdfImmersive),
+                visible = !isMedia && !isViewerImmersive,
                 enter = slideInVertically(initialOffsetY = { -it }),
                 exit = slideOutVertically(targetOffsetY = { -it })
             ) {
@@ -1661,14 +1791,15 @@ fun FilePreviewScreen(
                             onActiveImageChanged = { ref, archiveLocal ->
                                 activeImageRef = ref
                                 activeArchiveImageFile = archiveLocal
-                            }
+                            },
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive }
                         )
                     }
                     isPdf -> {
                         PdfDocumentViewer(
                             file = file,
-                            isBarsVisible = !isPdfImmersive,
-                            onToggleImmersive = { isPdfImmersive = !isPdfImmersive },
+                            isBarsVisible = !isViewerImmersive,
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
                             onOpenExternal = { onOpenExternal(file) },
                             isPageWiseZoom = localPageWiseZoom,
                             dictionaryEngine = dictionaryEngine,
@@ -1679,7 +1810,12 @@ fun FilePreviewScreen(
                         )
                     }
                     isDocx -> {
-                        DocxDocumentPreview(file = file, dictionaryEngine = dictionaryEngine)
+                        DocxDocumentPreview(
+                            file = file,
+                            dictionaryEngine = dictionaryEngine,
+                            isBarsVisible = !isViewerImmersive,
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive }
+                        )
                     }
                     isPptx -> {
                         PptxDocumentPreview(file = file, dictionaryEngine = dictionaryEngine)
@@ -1688,7 +1824,10 @@ fun FilePreviewScreen(
                         SpreadsheetPreview(file)
                     }
                     isCbz -> {
-                        CbzComicPreview(file)
+                        CbzComicPreview(
+                            file = file,
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive }
+                        )
                     }
                     isMarkdown -> {
                         MarkdownDocumentPreview(
@@ -1871,7 +2010,8 @@ private fun ImagePagerPreview(
     reloadNonce: Int = 0,
     onLoadArchiveImage: (suspend (ArchiveEntryItem) -> File?)? = null,
     onPageTitleChanged: (title: String, subtitle: String) -> Unit,
-    onActiveImageChanged: ((FileReference, File?) -> Unit)? = null
+    onActiveImageChanged: ((FileReference, File?) -> Unit)? = null,
+    onToggleImmersive: (() -> Unit)? = null
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
 
@@ -1950,7 +2090,8 @@ private fun ImagePagerPreview(
                             if (pagerState.currentPage == page) {
                                 isCurrentPageZoomed = isZoomed
                             }
-                        }
+                        },
+                        onSingleTap = onToggleImmersive
                     )
                 } else {
                     Box(
@@ -2014,7 +2155,8 @@ private fun ImagePagerPreview(
                         if (pagerState.currentPage == page) {
                             isCurrentPageZoomed = isZoomed
                         }
-                    }
+                    },
+                    onSingleTap = onToggleImmersive
                 )
             }
         }
@@ -2026,7 +2168,8 @@ private fun ZoomableImagePreview(
     imageModel: Any,
     title: String,
     reloadNonce: Int = 0,
-    onZoomChanged: ((Boolean) -> Unit)? = null
+    onZoomChanged: ((Boolean) -> Unit)? = null,
+    onSingleTap: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val requestModel = remember(imageModel, reloadNonce) {
@@ -2047,16 +2190,24 @@ private fun ZoomableImagePreview(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(imageModel) {
+            .pointerInput(imageModel, onSingleTap) {
                 detectTapGestures(
-                    onDoubleTap = {
+                    onTap = { onSingleTap?.invoke() },
+                    onDoubleTap = { tapOffset ->
                         if (scale > 1.05f) {
                             scale = 1f
                             offsetX = 0f
                             offsetY = 0f
                             onZoomChanged?.invoke(false)
                         } else {
-                            scale = 2.5f
+                            val newScale = 2.5f
+                            val cx = tapOffset.x - size.width / 2f
+                            val cy = tapOffset.y - size.height / 2f
+                            val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                            val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                            scale = newScale
+                            offsetX = (cx * (1f - newScale)).coerceIn(-maxOffsetX, maxOffsetX)
+                            offsetY = (cy * (1f - newScale)).coerceIn(-maxOffsetY, maxOffsetY)
                             onZoomChanged?.invoke(true)
                         }
                     }
@@ -2070,15 +2221,22 @@ private fun ZoomableImagePreview(
                         val pointerCount = event.changes.count { it.pressed }
 
                         if (scale > 1.05f) {
+                            val oldScale = scale
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
                             scale = newScale
                             if (newScale > 1.05f) {
+                                val scaleRatio = newScale / oldScale
+                                val cx = if (centroid != Offset.Unspecified) centroid.x - size.width / 2f else 0f
+                                val cy = if (centroid != Offset.Unspecified) centroid.y - size.height / 2f else 0f
                                 val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
                                 val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                                offsetX = (offsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                offsetY = (offsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                offsetX = (offsetX * scaleRatio + cx * (1f - scaleRatio) + panChange.x)
+                                    .coerceIn(-maxOffsetX, maxOffsetX)
+                                offsetY = (offsetY * scaleRatio + cy * (1f - scaleRatio) + panChange.y)
+                                    .coerceIn(-maxOffsetY, maxOffsetY)
                                 onZoomChanged?.invoke(true)
                             } else {
                                 scale = 1f
@@ -2094,15 +2252,22 @@ private fun ZoomableImagePreview(
                             }
                         } else {
                             if (pointerCount >= 2) {
+                                val oldScale = scale
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
-                                val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
                                 if (newScale > 1.05f) {
                                     scale = newScale
+                                    val scaleRatio = newScale / oldScale
+                                    val cx = if (centroid != Offset.Unspecified) centroid.x - size.width / 2f else 0f
+                                    val cy = if (centroid != Offset.Unspecified) centroid.y - size.height / 2f else 0f
                                     val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
                                     val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                                    offsetX = (offsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                    offsetY = (offsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                    offsetX = (offsetX * scaleRatio + cx * (1f - scaleRatio) + panChange.x)
+                                        .coerceIn(-maxOffsetX, maxOffsetX)
+                                    offsetY = (offsetY * scaleRatio + cy * (1f - scaleRatio) + panChange.y)
+                                        .coerceIn(-maxOffsetY, maxOffsetY)
                                     onZoomChanged?.invoke(true)
 
                                     event.changes.forEach { change ->

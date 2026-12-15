@@ -44,4 +44,50 @@ class LocalHttpFileServerTest {
             file.delete()
         }
     }
+
+    @Test
+    fun rejectsWrongTokenAndMalformedRangesAndHandlesEmptyFiles() {
+        val file = Files.createTempFile("cast_media_edge", ".mp4").toFile()
+        file.writeBytes(ByteArray(256) { it.toByte() })
+        val server = LocalHttpFileServer(file, "video/mp4")
+        try {
+            val port = server.start()
+            val validUrl = URL(server.url("127.0.0.1"))
+
+            // Unauthorized / missing session token path -> 404
+            val wrongPath = URL("http://127.0.0.1:$port/wrong-token/file.mp4").openConnection() as HttpURLConnection
+            wrongPath.requestMethod = "GET"
+            assertEquals(404, wrongPath.responseCode)
+
+            // Malformed Range header -> 416 (must not crash worker thread)
+            val badRange = validUrl.openConnection() as HttpURLConnection
+            badRange.setRequestProperty("Range", "bytes=999999999999999999999999-abc")
+            assertEquals(416, badRange.responseCode)
+
+            // Server still healthy after malformed Range
+            val okAfterBad = validUrl.openConnection() as HttpURLConnection
+            okAfterBad.requestMethod = "HEAD"
+            assertEquals(200, okAfterBad.responseCode)
+            assertEquals("256", okAfterBad.getHeaderField("Content-Length"))
+        } finally {
+            server.stop()
+            file.delete()
+        }
+
+        // Empty (0-byte) file -> 200 OK with Content-Length: 0
+        val emptyFile = Files.createTempFile("cast_empty", ".mp4").toFile()
+        val emptyServer = LocalHttpFileServer(emptyFile, "video/mp4")
+        try {
+            emptyServer.start()
+            val emptyUrl = URL(emptyServer.url("127.0.0.1"))
+            val conn = emptyUrl.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            assertEquals(200, conn.responseCode)
+            assertEquals("0", conn.getHeaderField("Content-Length"))
+            assertEquals(0, conn.inputStream.readBytes().size)
+        } finally {
+            emptyServer.stop()
+            emptyFile.delete()
+        }
+    }
 }

@@ -5,6 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -243,7 +247,9 @@ fun paginateDocxBlocks(blocks: List<DocxBlock>): List<DocxPage> {
 fun DocxViewer(
     file: FileReference,
     modifier: Modifier = Modifier,
-    dictionaryEngine: DictionaryEngine? = null
+    dictionaryEngine: DictionaryEngine? = null,
+    isBarsVisible: Boolean = true,
+    onToggleImmersive: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -408,6 +414,12 @@ fun DocxViewer(
         // -----------------------------------------------------------------------------------------
         // 1. Desktop Document Toolbar
         // -----------------------------------------------------------------------------------------
+        AnimatedVisibility(
+            visible = isBarsVisible,
+            enter = slideInVertically(initialOffsetY = { -it }),
+            exit = slideOutVertically(targetOffsetY = { -it })
+        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
         Surface(
             tonalElevation = 2.dp,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -608,6 +620,8 @@ fun DocxViewer(
         }
 
         HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+        }
+        }
 
         // -----------------------------------------------------------------------------------------
         // 2. Document Paper Viewport (Vertical Scroll)
@@ -616,7 +630,16 @@ fun DocxViewer(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(readingTheme.backgroundColor),
+                .background(readingTheme.backgroundColor)
+                .then(
+                    if (onToggleImmersive != null) {
+                        Modifier.pointerInput(onToggleImmersive) {
+                            detectTapGestures(onTap = { onToggleImmersive() })
+                        }
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.TopCenter
         ) {
             WordLookupTextToolbarProvider(

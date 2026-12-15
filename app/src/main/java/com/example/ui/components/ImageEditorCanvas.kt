@@ -53,6 +53,7 @@ import com.example.core.image.CropAspectRatio
 import com.example.core.image.DrawStroke
 import com.example.core.image.DrawToolType
 import com.example.core.image.ImageEditState
+import com.example.core.image.MaskBrushMode
 import com.example.core.image.ImageEditorEngine
 import com.example.core.image.NormalizedCropRect
 import com.example.core.image.NormalizedPoint
@@ -107,6 +108,10 @@ internal fun ImageEditorCanvas(
     onMoveTextLive: (String, Float, Float) -> Unit,
     onMoveTextCommit: (String, Float, Float) -> Unit,
     onEditTextRequested: (TextOverlayItem) -> Unit,
+    maskBrushMode: MaskBrushMode = MaskBrushMode.NONE,
+    maskBrushRadiusFraction: Float = 0.06f,
+    onMaskBrushStrokeStart: () -> Unit = {},
+    onMaskBrushPaint: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val activeBitmap = if (!isComparingOriginal && editState.backgroundRemoval.enabled && cutoutPreviewBitmap != null && !cutoutPreviewBitmap.isRecycled) {
@@ -124,7 +129,13 @@ internal fun ImageEditorCanvas(
     val latestDrawColor by rememberUpdatedState(activeDrawColor)
     val latestBrushFraction by rememberUpdatedState(activeBrushWidthFraction)
 
+    val latestMaskBrushMode by rememberUpdatedState(maskBrushMode)
+    val latestMaskBrushRadius by rememberUpdatedState(maskBrushRadiusFraction)
+    val latestOnMaskBrushStart by rememberUpdatedState(onMaskBrushStrokeStart)
+    val latestOnMaskBrushPaint by rememberUpdatedState(onMaskBrushPaint)
+
     var activeStroke by remember { mutableStateOf<DrawStroke?>(null) }
+    var activeMaskCursor by remember { mutableStateOf<Offset?>(null) }
 
     val colorMatrixFilter = remember(editState, isComparingOriginal) {
         if (isComparingOriginal) {
@@ -241,6 +252,44 @@ internal fun ImageEditorCanvas(
                                         imageAspect = latestRotAspect
                                     )
                                     onCropRectLiveChange(updated)
+                                }
+                            )
+                        } else if (activeTab == ImageEditorTab.CUTOUT && latestMaskBrushMode != MaskBrushMode.NONE) {
+                            var lastNormX = -1f
+                            var lastNormY = -1f
+                            detectDragGestures(
+                                onDragStart = { pos ->
+                                    val rect = latestDisplayRect
+                                    if (!rect.contains(pos)) return@detectDragGestures
+                                    activeMaskCursor = pos
+                                    val nx = ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                                    val ny = ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                                    lastNormX = nx
+                                    lastNormY = ny
+                                    latestOnMaskBrushStart()
+                                    latestOnMaskBrushPaint(nx, ny, nx, ny)
+                                },
+                                onDragEnd = {
+                                    activeMaskCursor = null
+                                    lastNormX = -1f
+                                    lastNormY = -1f
+                                },
+                                onDragCancel = {
+                                    activeMaskCursor = null
+                                    lastNormX = -1f
+                                    lastNormY = -1f
+                                },
+                                onDrag = { change, _ ->
+                                    if (lastNormX < 0f) return@detectDragGestures
+                                    change.consume()
+                                    val rect = latestDisplayRect
+                                    val pos = change.position
+                                    activeMaskCursor = pos
+                                    val nx = ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                                    val ny = ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                                    latestOnMaskBrushPaint(lastNormX, lastNormY, nx, ny)
+                                    lastNormX = nx
+                                    lastNormY = ny
                                 }
                             )
                         } else if (activeTab == ImageEditorTab.DRAW) {
@@ -397,6 +446,24 @@ internal fun ImageEditorCanvas(
                 // Crop overlay frame & handles when on Crop tab
                 if (activeTab == ImageEditorTab.CROP && !isComparingOriginal) {
                     drawCropOverlay(displayRect, editState.cropRect.clamped())
+                }
+
+                // Live brush cursor ring while painting Erase/Restore mask strokes
+                val cursor = activeMaskCursor
+                if (activeTab == ImageEditorTab.CUTOUT && maskBrushMode != MaskBrushMode.NONE && cursor != null) {
+                    val radiusPx = (maskBrushRadiusFraction * min(displayRect.width, displayRect.height)).coerceAtLeast(8f)
+                    val ringColor = if (maskBrushMode == MaskBrushMode.ERASE) Color(0xFFFF5252) else Color(0xFF69F0AE)
+                    drawCircle(
+                        color = ringColor.copy(alpha = 0.22f),
+                        radius = radiusPx,
+                        center = cursor
+                    )
+                    drawCircle(
+                        color = ringColor,
+                        radius = radiusPx,
+                        center = cursor,
+                        style = Stroke(width = 2.dp.toPx())
+                    )
                 }
             }
 

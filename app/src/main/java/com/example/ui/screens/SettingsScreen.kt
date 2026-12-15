@@ -197,7 +197,9 @@ fun SettingsScreen(
     dictionaryStatus: DictionaryStatus = DictionaryStatus(),
     onDownloadOfflineDictionary: () -> Unit = {},
     onDeleteOfflineDictionary: () -> Unit = {},
-    onPdfPageWiseZoomChange: (Boolean) -> Unit = {}
+    onPdfPageWiseZoomChange: (Boolean) -> Unit = {},
+    shizukuState: com.example.core.shizuku.ShizukuState = com.example.core.shizuku.ShizukuState(),
+    onRequestShizukuAccess: () -> Unit = {}
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.ALL) }
@@ -224,7 +226,7 @@ fun SettingsScreen(
     val showFiles = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.FILES) &&
         matches(
             "file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum",
-            "sha", "verify", "saf", "sd", "usb", "folder", "category", "open", "viewer",
+            "sha", "verify", "saf", "shizuku", "obb", "data", "sd", "usb", "folder", "category", "open", "viewer",
             "external", "pdf", "zoom", "pgz", "page", "dictionary", "english", "ocr", "meaning", "offline"
         )
 
@@ -921,6 +923,40 @@ fun SettingsScreen(
                                 text = "Grant persistent Storage Access Framework read/write access",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    SettingsCardDivider()
+
+                    // Shizuku Privileged Access row (Android/data & Android/obb on Android 13+)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onRequestShizukuAccess)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsIconBadge(
+                            icon = Icons.Filled.Shield,
+                            tint = if (shizukuState.isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Shizuku Access (Android/data & obb)",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = shizukuState.statusSummary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (shizukuState.isReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Icon(

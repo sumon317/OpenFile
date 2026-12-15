@@ -31,6 +31,12 @@ enum class BackgroundFillMode(val label: String) {
     SOLID_COLOR("Color")
 }
 
+enum class MaskBrushMode(val label: String) {
+    NONE("Off"),
+    ERASE("Erase"),
+    RESTORE("Restore")
+}
+
 data class BackgroundRemovalConfig(
     val enabled: Boolean = false,
     val mode: BackgroundRemovalMode = BackgroundRemovalMode.AUTO_SUBJECT,
@@ -63,6 +69,71 @@ class SubjectAlphaMask(
             if (c >= threshold) count++
         }
         return count.toFloat() / confidences.size.toFloat()
+    }
+
+    /**
+     * Paints a soft-edged circular brush stroke from `(fromNormX, fromNormY)` to `(toNormX, toNormY)`
+     * onto a cloned mask array (`targetValue = 0f` to erase, `1f` to restore).
+     */
+    fun paintStroke(
+        fromNormX: Float,
+        fromNormY: Float,
+        toNormX: Float,
+        toNormY: Float,
+        radiusNorm: Float,
+        targetValue: Float
+    ): SubjectAlphaMask {
+        if (width <= 0 || height <= 0 || confidences.size < width * height) return this
+        val next = confidences.copyOf()
+        val x0 = fromNormX.coerceIn(0f, 1f) * (width - 1)
+        val y0 = fromNormY.coerceIn(0f, 1f) * (height - 1)
+        val x1 = toNormX.coerceIn(0f, 1f) * (width - 1)
+        val y1 = toNormY.coerceIn(0f, 1f) * (height - 1)
+        val radiusPx = (radiusNorm * minOf(width, height)).coerceIn(2f, minOf(width, height) * 0.25f)
+        val dist = sqrt((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0))
+        val steps = maxOf(1, (dist / (radiusPx * 0.35f).coerceAtLeast(1f)).roundToInt())
+        val rInt = radiusPx.roundToInt()
+        val rSq = radiusPx * radiusPx
+
+        for (s in 0..steps) {
+            val t = s.toFloat() / steps.toFloat()
+            val cx = x0 + (x1 - x0) * t
+            val cy = y0 + (y1 - y0) * t
+            val minX = (cx.roundToInt() - rInt).coerceAtLeast(0)
+            val maxX = (cx.roundToInt() + rInt).coerceAtMost(width - 1)
+            val minY = (cy.roundToInt() - rInt).coerceAtLeast(0)
+            val maxY = (cy.roundToInt() + rInt).coerceAtMost(height - 1)
+            for (py in minY..maxY) {
+                val dy = py - cy
+                val rowOff = py * width
+                for (px in minX..maxX) {
+                    val dx = px - cx
+                    val dSq = dx * dx + dy * dy
+                    if (dSq <= rSq) {
+                        val d = sqrt(dSq) / radiusPx
+                        // Crisp core (0..0.65) with smooth feathered edge (0.65..1.0)
+                        val strength = if (d <= 0.65f) 1f else ((1f - d) / 0.35f).coerceIn(0f, 1f)
+                        val idx = rowOff + px
+                        val cur = next[idx]
+                        next[idx] = if (targetValue <= 0.5f) {
+                            minOf(cur, 1f - strength)
+                        } else {
+                            maxOf(cur, strength)
+                        }
+                    }
+                }
+            }
+        }
+        return SubjectAlphaMask(width, height, next, engineLabel)
+    }
+
+    companion object {
+        /** Creates an all-foreground mask for manual-only background erasing. */
+        fun createFullForeground(width: Int, height: Int): SubjectAlphaMask {
+            val w = width.coerceAtLeast(1)
+            val h = height.coerceAtLeast(1)
+            return SubjectAlphaMask(w, h, FloatArray(w * h) { 1f }, "Manual")
+        }
     }
 }
 

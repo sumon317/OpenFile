@@ -1,0 +1,18 @@
+{
+  "name": "OpenFile — Android File Manager & Media Studio",
+  "short_name": "OpenFile",
+  "description": "Fast, privacy-first, open-source Android file manager with local/SD/OBB storage, Zip-Slip hardened archives, Wi-Fi FTP/SFTP/SMB3, FFmpeg video + ASS subtitles, IPTV, and Music Studio.",
+  "start_url": "/OpenFile/",
+  "scope": "/OpenFile/",
+  "display": "standalone",
+  "background_color": "#080a0d",
+  "theme_color": "#080a0d",
+  "icons": [
+    {
+      "src": "favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

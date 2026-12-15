@@ -245,16 +245,40 @@ class AppManagerEngine(
 
             if (sourceApks.size == 1) {
                 val out = File(targetDir, "$baseName.apk")
-                sourceApks.first().copyTo(out, overwrite = true)
+                val tmp = File(targetDir, ".$baseName.apk.tmp")
+                try {
+                    sourceApks.first().copyTo(tmp, overwrite = true)
+                    if (out.exists()) out.delete()
+                    if (!tmp.renameTo(out)) {
+                        tmp.copyTo(out, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    throw e
+                }
                 listOf(out)
             } else {
                 val out = File(targetDir, "$baseName.apks")
-                ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use { zip ->
-                    sourceApks.forEach { apk ->
-                        zip.putNextEntry(ZipEntry(apk.name))
-                        apk.inputStream().use { input -> input.copyTo(zip) }
-                        zip.closeEntry()
+                val tmp = File(targetDir, ".$baseName.apks.tmp")
+                try {
+                    ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zip ->
+                        // Split APKs are already zip-compressed; avoid burning CPU re-deflating.
+                        zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
+                        sourceApks.forEach { apk ->
+                            zip.putNextEntry(ZipEntry(apk.name))
+                            apk.inputStream().use { input -> input.copyTo(zip) }
+                            zip.closeEntry()
+                        }
                     }
+                    if (out.exists()) out.delete()
+                    if (!tmp.renameTo(out)) {
+                        tmp.copyTo(out, overwrite = true)
+                        tmp.delete()
+                    }
+                } catch (e: Throwable) {
+                    tmp.delete()
+                    throw e
                 }
                 listOf(out)
             }

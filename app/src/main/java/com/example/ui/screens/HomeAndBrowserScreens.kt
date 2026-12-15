@@ -48,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Analytics
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bookmark
@@ -69,6 +70,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
@@ -340,6 +342,14 @@ fun HomeScreen(
                 badgeColor = Color(0xFF00ACC1),
                 testTag = "home_access_pc_button",
                 onClick = onOpenAccessFromPc
+            ),
+            HomeTileSpec(
+                label = "IPTV & FreeTV",
+                subtitle = "Live Streams",
+                icon = Icons.Filled.LiveTv,
+                badgeColor = Color(0xFFE53935),
+                testTag = "shortcut_${OpenFileDestination.IPTV.route}",
+                onClick = { onNavigateDestination(OpenFileDestination.IPTV) }
             ),
             HomeTileSpec(
                 label = "Storage Analysis",
@@ -1032,7 +1042,10 @@ fun FileBrowserScreen(
     onSearchSubmit: ((String) -> Unit)? = null,
     onRemoveSearchHistoryItem: ((String) -> Unit)? = null,
     onClearSearchHistory: (() -> Unit)? = null,
-    onOpenMultiPhotoTools: ((List<FileReference>) -> Unit)? = null
+    onOpenMultiPhotoTools: ((List<FileReference>) -> Unit)? = null,
+    shizukuState: com.example.core.shizuku.ShizukuState = com.example.core.shizuku.ShizukuState(),
+    onRequestShizukuAccess: (() -> Unit)? = null,
+    onOpenSystemFiles: (() -> Unit)? = null
 ) {
     if (browserState.inspectArchiveFile != null) {
         NativeZipViewer(
@@ -1070,7 +1083,9 @@ fun FileBrowserScreen(
         browserState.activeCategoryFilter == null &&
         browserState.activeRemoteProfile == null &&
         (browserState.currentDirectory.providerType == ProviderType.LOCAL ||
-            browserState.currentDirectory.providerType == ProviderType.SAF)
+            browserState.currentDirectory.providerType == ProviderType.SAF ||
+            browserState.currentDirectory.providerType == ProviderType.SHIZUKU ||
+            browserState.currentDirectory.providerType == ProviderType.ROOT)
     val isRecursiveSearchActive = browserState.searchQuery.isNotBlank() &&
         browserState.recursiveSearchResults != null
 
@@ -1688,10 +1703,12 @@ fun FileBrowserScreen(
                         }
 
                         if (onRecentFilterChange != null) {
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RecentFilesFilter.entries.forEach { filter ->
                                     val selected = browserState.recentFilesFilter == filter
@@ -1960,17 +1977,18 @@ fun FileBrowserScreen(
             }
         }
 
-        // Restricted /Android/obb and /Android/data helper banner with 1-tap SAF mount
+        // Restricted /Android/obb and /Android/data helper banner with Shizuku + SAF fallback
         val currentLocalPath = browserState.currentDirectory?.uriOrPath.orEmpty().replace('\\', '/')
-        val isInsideRestrictedAndroidDir = browserState.currentDirectory?.providerType == ProviderType.LOCAL &&
+        val isInsideRestrictedAndroidDir = (browserState.currentDirectory?.providerType == ProviderType.LOCAL ||
+            browserState.currentDirectory?.providerType == ProviderType.SHIZUKU) &&
             (currentLocalPath.endsWith("/Android/obb", ignoreCase = true) ||
                 currentLocalPath.contains("/Android/obb/", ignoreCase = true) ||
                 currentLocalPath.endsWith("/Android/data", ignoreCase = true) ||
                 currentLocalPath.contains("/Android/data/", ignoreCase = true))
 
-        if (isInsideRestrictedAndroidDir && onRequestSafForPath != null) {
+        if (isInsideRestrictedAndroidDir && (onRequestShizukuAccess != null || onRequestSafForPath != null)) {
             Surface(
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = if (shizukuState.isReady) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("browser_restricted_saf_banner")
@@ -1984,25 +2002,68 @@ fun FileBrowserScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Android Scoped Storage: ${browserState.currentDirectory?.displayName}",
+                            text = if (shizukuState.isReady) {
+                                "Shizuku Active (${shizukuState.privilegeLabel})"
+                            } else {
+                                "Restricted Android Folder: ${browserState.currentDirectory?.displayName}"
+                            },
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                            color = if (shizukuState.isReady) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
                         )
                         Text(
-                            text = "Select an app folder below or tap 'Mount SAF' to grant direct folder access.",
+                            text = if (shizukuState.isReady) {
+                                "Full read/write access enabled for Android/data and Android/obb."
+                            } else if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                "Android 13+ blocks SAF here. Use Shizuku for full access without root."
+                            } else {
+                                "Use Shizuku or tap Mount SAF to grant direct folder access."
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                            color = if (shizukuState.isReady) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    FilledTonalButton(
-                        onClick = { onRequestSafForPath(browserState.currentDirectory?.uriOrPath) },
-                        modifier = Modifier.testTag("browser_mount_saf_button")
-                    ) {
-                        Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Mount SAF", style = MaterialTheme.typography.labelSmall)
+                    if (!shizukuState.isReady) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (onOpenSystemFiles != null) {
+                            OutlinedButton(
+                                onClick = onOpenSystemFiles,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("browser_system_files_button")
+                            ) {
+                                Text("System Files", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (onRequestSafForPath != null) {
+                            FilledTonalButton(
+                                onClick = { onRequestSafForPath(browserState.currentDirectory?.uriOrPath) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("browser_mount_saf_button")
+                            ) {
+                                Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Grant SAF", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (onRequestShizukuAccess != null) {
+                            val shizukuBtnLabel = when (shizukuState.status) {
+                                com.example.core.shizuku.ShizukuStatus.PERMISSION_REQUIRED -> "Shizuku"
+                                com.example.core.shizuku.ShizukuStatus.NOT_RUNNING -> "Shizuku"
+                                com.example.core.shizuku.ShizukuStatus.NOT_INSTALLED -> "Shizuku"
+                                com.example.core.shizuku.ShizukuStatus.READY -> "Shizuku"
+                            }
+                            OutlinedButton(
+                                onClick = onRequestShizukuAccess,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("browser_shizuku_access_button")
+                            ) {
+                                Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(shizukuBtnLabel, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        }
                     }
                 }
             }
@@ -2091,13 +2152,45 @@ fun FileBrowserScreen(
                                 if (isSafRequired) {
                                     Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "Android 11+ requires a one-time Storage Access Framework (SAF) confirmation for this app's OBB/Data folder. Tap below and select 'Use this folder'.",
+                                        text = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                            "Android 13+ blocks standard file access and SAF for Android/data and Android/obb. Use Shizuku (via Wireless Debugging, no root needed) to unlock full access."
+                                        } else {
+                                            "Android 11+ requires Shizuku or a one-time Storage Access Framework (SAF) confirmation for this folder."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (onRequestSafForPath != null) {
+                                    if (onRequestShizukuAccess != null) {
+                                        val shizukuActionText = when (shizukuState.status) {
+                                            com.example.core.shizuku.ShizukuStatus.PERMISSION_REQUIRED -> "Grant Shizuku Permission"
+                                            com.example.core.shizuku.ShizukuStatus.NOT_RUNNING -> "Open & Start Shizuku"
+                                            com.example.core.shizuku.ShizukuStatus.NOT_INSTALLED -> "Install Shizuku"
+                                            com.example.core.shizuku.ShizukuStatus.READY -> "Retry with Shizuku"
+                                        }
                                         Spacer(modifier = Modifier.height(14.dp))
                                         Button(
+                                            onClick = onRequestShizukuAccess,
+                                            modifier = Modifier.testTag("grant_shizuku_access_button")
+                                        ) {
+                                            Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(shizukuActionText)
+                                        }
+                                    }
+                                    if (onOpenSystemFiles != null) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        FilledTonalButton(
+                                            onClick = onOpenSystemFiles,
+                                            modifier = Modifier.testTag("open_system_files_button")
+                                        ) {
+                                            Icon(Icons.Filled.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text("Open in System Files (Zero Setup)")
+                                        }
+                                    }
+                                    if (onRequestSafForPath != null) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        OutlinedButton(
                                             onClick = { onRequestSafForPath(targetRestrictedPath) },
                                             modifier = Modifier.testTag("grant_targeted_saf_button")
                                         ) {

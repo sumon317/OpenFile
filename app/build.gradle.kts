@@ -85,6 +85,7 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = true
   }
   packaging {
     jniLibs {
@@ -164,6 +165,7 @@ dependencies {
   implementation(libs.jsch)
   implementation(libs.smbj)
   implementation(libs.androidx.media3.exoplayer)
+  implementation(libs.androidx.media3.exoplayer.hls)
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.media3.session)
@@ -181,6 +183,8 @@ dependencies {
   implementation(libs.mlkit.subject.segmentation)
   implementation(libs.mlkit.segmentation.selfie)
   implementation(libs.zip4j)
+  implementation(libs.rikka.shizuku.api)
+  implementation(libs.rikka.shizuku.provider)
 
   // Security: force patched versions of transitive libraries flagged by Dependabot.
   // These are pulled in through smbj / commons-net / media3 dependency chains.

@@ -286,6 +286,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshStorageVolumes()
+        viewModel.refreshShizukuStatus()
         viewModel.onResumeCheckPendingUpdateInstall()
     }
 

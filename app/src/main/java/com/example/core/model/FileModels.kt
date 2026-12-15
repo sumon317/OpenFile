@@ -9,6 +9,8 @@ import java.text.DecimalFormat
 enum class ProviderType(val label: String, val isRemote: Boolean) {
     LOCAL("Local Storage", false),
     SAF("SAF Document Tree", false),
+    SHIZUKU("Shizuku Privileged Storage", false),
+    ROOT("Root Storage (su)", false),
     MEDIA_STORE("MediaStore Index", false),
     ARCHIVE_VIRTUAL("Archive Container", false),
     FTP("FTP Server", true),
@@ -168,6 +170,8 @@ data class FileReference(
             return when (provider) {
                 ProviderType.LOCAL -> if (isDirectory) LOCAL_DIR_CAPS else LOCAL_FILE_CAPS
                 ProviderType.SAF -> if (isDirectory) SAF_DIR_CAPS else SAF_FILE_CAPS
+                ProviderType.SHIZUKU -> if (isDirectory) SAF_DIR_CAPS else SAF_FILE_CAPS
+                ProviderType.ROOT -> if (isDirectory) SAF_DIR_CAPS else SAF_FILE_CAPS
                 ProviderType.MEDIA_STORE -> MEDIA_STORE_CAPS
                 ProviderType.ARCHIVE_VIRTUAL -> if (isDirectory) ARCHIVE_DIR_CAPS else ARCHIVE_FILE_CAPS
                 ProviderType.FTP, ProviderType.FTPS, ProviderType.SFTP, ProviderType.SMB ->
@@ -182,6 +186,8 @@ data class FileReference(
             return when (provider) {
                 ProviderType.LOCAL -> if (isDirectory) LOCAL_READONLY_DIR_CAPS else LOCAL_READONLY_FILE_CAPS
                 ProviderType.SAF -> if (isDirectory) SAF_READONLY_DIR_CAPS else SAF_READONLY_FILE_CAPS
+                ProviderType.SHIZUKU -> if (isDirectory) SAF_READONLY_DIR_CAPS else SAF_READONLY_FILE_CAPS
+                ProviderType.ROOT -> if (isDirectory) SAF_READONLY_DIR_CAPS else SAF_READONLY_FILE_CAPS
                 else -> defaultCapabilitiesFor(provider, isDirectory)
             }
         }

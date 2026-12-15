@@ -46,7 +46,16 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
@@ -1823,6 +1832,45 @@ fun ApplicationsScreen(
     }
 }
 
+private enum class FavoriteMediaFolder(
+    val title: String,
+    val itemSingular: String,
+    val itemPlural: String
+) {
+    AUDIO("Audio", "audio file", "audio files"),
+    PHOTOS("Photos", "photo", "photos"),
+    VIDEOS("Videos", "video", "videos"),
+    DOCUMENTS("Documents", "document", "documents"),
+    ARCHIVES("Archives", "archive", "archives"),
+    OTHER("Other Files", "file", "files");
+
+    companion object {
+        fun classify(bm: BookmarkEntity): FavoriteMediaFolder {
+            val ext = bm.uriOrPath.substringAfterLast('.', "")
+                .ifBlank { bm.title.substringAfterLast('.', "") }
+                .lowercase()
+            val mime = bm.mimeType.lowercase()
+            return when {
+                ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/") -> AUDIO
+                ext in FileCategory.IMAGES.extensions || mime.startsWith("image/") -> PHOTOS
+                ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/") -> VIDEOS
+                ext in FileCategory.DOCUMENTS.extensions ||
+                    mime.startsWith("text/") ||
+                    mime.contains("pdf") ||
+                    mime.contains("word") ||
+                    mime.contains("document") ||
+                    mime.contains("spreadsheet") ||
+                    mime.contains("presentation") -> DOCUMENTS
+                ext in FileCategory.ARCHIVES.extensions ||
+                    mime.contains("zip") ||
+                    mime.contains("rar") ||
+                    mime.contains("7z") -> ARCHIVES
+                else -> OTHER
+            }
+        }
+    }
+}
+
 /**
  * Favorites & Liked Folders / Bookmarks Manager Screen.
  */
@@ -1846,6 +1894,7 @@ fun BookmarksScreen(
     moveToTrashByDefault: Boolean = true
 ) {
     var selectedFilterIndex by remember { mutableIntStateOf(0) } // 0: Folders, 1: All, 2: Files
+    var activeCategoryFolder by remember { mutableStateOf<FavoriteMediaFolder?>(null) }
     var searchQuery by remember { mutableStateOf("") }
     var editingBookmark by remember { mutableStateOf<BookmarkEntity?>(null) }
     var renameOnDiskTarget by remember { mutableStateOf<BookmarkEntity?>(null) }
@@ -1864,11 +1913,36 @@ fun BookmarksScreen(
     val folderBookmarks = remember(bookmarks) { bookmarks.filter { it.isDirectory } }
     val fileBookmarks = remember(bookmarks) { bookmarks.filter { !it.isDirectory } }
 
-    val displayedBookmarks = remember(bookmarks, selectedFilterIndex, searchQuery) {
-        val baseList = when (selectedFilterIndex) {
-            0 -> folderBookmarks
-            2 -> fileBookmarks
-            else -> bookmarks
+    // Auto-group liked files into respective category folders (Audio, Photos, Videos, Documents, etc.)
+    val categorizedFileFolders = remember(fileBookmarks) {
+        val grouped = fileBookmarks.groupBy { FavoriteMediaFolder.classify(it) }
+        FavoriteMediaFolder.entries.mapNotNull { folder ->
+            val items = grouped[folder].orEmpty()
+            if (items.isNotEmpty()) folder to items else null
+        }
+    }
+
+    // If the user un-favorites the last file in the open category folder, pop back to root
+    LaunchedEffect(categorizedFileFolders, activeCategoryFolder) {
+        val current = activeCategoryFolder
+        if (current != null && categorizedFileFolders.none { it.first == current }) {
+            activeCategoryFolder = null
+        }
+    }
+
+    BackHandler(enabled = activeCategoryFolder != null) {
+        activeCategoryFolder = null
+    }
+
+    val displayedBookmarks = remember(bookmarks, selectedFilterIndex, searchQuery, activeCategoryFolder, categorizedFileFolders) {
+        val baseList = if (activeCategoryFolder != null) {
+            categorizedFileFolders.firstOrNull { it.first == activeCategoryFolder }?.second.orEmpty()
+        } else {
+            when (selectedFilterIndex) {
+                0 -> folderBookmarks
+                2 -> fileBookmarks
+                else -> bookmarks
+            }
         }
         if (searchQuery.isBlank()) {
             baseList
@@ -2002,10 +2076,57 @@ fun BookmarksScreen(
             filterOptions.forEachIndexed { index, label ->
                 FilterChip(
                     selected = selectedFilterIndex == index,
-                    onClick = { selectedFilterIndex = index },
+                    onClick = {
+                        selectedFilterIndex = index
+                        activeCategoryFolder = null
+                    },
                     label = { Text(label) },
                     modifier = Modifier.testTag("favorites_tab_$index")
                 )
+            }
+        }
+
+        // Breadcrumb bar when inside an auto-created Favorites category folder (e.g. Favorites / Audio)
+        activeCategoryFolder?.let { folder ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = { activeCategoryFolder = null },
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("favorites_folder_back")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Favorites",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Favorites / ${folder.title}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "${displayedBookmarks.size} ${if (displayedBookmarks.size == 1) folder.itemSingular else folder.itemPlural}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+                }
             }
         }
 
@@ -2031,7 +2152,14 @@ fun BookmarksScreen(
 
         HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
 
-        if (displayedBookmarks.isEmpty()) {
+        val showCategoryFolders = activeCategoryFolder == null && searchQuery.isBlank() && categorizedFileFolders.isNotEmpty()
+        val listItemsToShow = if (selectedFilterIndex == 2 && showCategoryFolders) {
+            emptyList()
+        } else {
+            displayedBookmarks
+        }
+
+        if (listItemsToShow.isEmpty() && !showCategoryFolders) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -2118,8 +2246,86 @@ fun BookmarksScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                if (showCategoryFolders) {
+                    items(
+                        items = categorizedFileFolders,
+                        key = { (folder, _) -> "fav_cat_${folder.name}" },
+                        contentType = { "favorite_category_folder" }
+                    ) { (folder, folderItems) ->
+                        val folderIcon = when (folder) {
+                            FavoriteMediaFolder.AUDIO -> Icons.Filled.AudioFile
+                            FavoriteMediaFolder.PHOTOS -> Icons.Filled.Image
+                            FavoriteMediaFolder.VIDEOS -> Icons.Filled.VideoFile
+                            FavoriteMediaFolder.DOCUMENTS -> Icons.Filled.Description
+                            FavoriteMediaFolder.ARCHIVES -> Icons.Filled.FolderZip
+                            FavoriteMediaFolder.OTHER -> Icons.Filled.InsertDriveFile
+                        }
+                        val folderTint = when (folder) {
+                            FavoriteMediaFolder.AUDIO -> Color(0xFF9C27B0)
+                            FavoriteMediaFolder.PHOTOS -> Color(0xFF2196F3)
+                            FavoriteMediaFolder.VIDEOS -> Color(0xFFF44336)
+                            FavoriteMediaFolder.DOCUMENTS -> Color(0xFF009688)
+                            FavoriteMediaFolder.ARCHIVES -> Color(0xFFFF9800)
+                            FavoriteMediaFolder.OTHER -> FolderAmber
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = RoundedCornerShape(14.dp),
+                            tonalElevation = 1.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("favorite_category_folder_${folder.name}")
+                                .clickable { activeCategoryFolder = folder }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .background(folderTint.copy(alpha = 0.14f), RoundedCornerShape(12.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = folderIcon,
+                                        contentDescription = folder.title,
+                                        tint = folderTint,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = folder.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val count = folderItems.size
+                                    Text(
+                                        text = "$count ${if (count == 1) folder.itemSingular else folder.itemPlural} in Favorites",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Filled.ChevronRight,
+                                    contentDescription = "Open ${folder.title}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 items(
-                    items = displayedBookmarks,
+                    items = listItemsToShow,
                     key = { it.id },
                     contentType = { if (it.isDirectory) "folder_bookmark" else "file_bookmark" }
                 ) { bm ->

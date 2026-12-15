@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.image.BackgroundRemovalMode
 import com.example.core.image.BackgroundRemoverEngine
+import com.example.core.image.MaskBrushMode
 import com.example.core.image.CollagePhotoSource
 import com.example.core.image.CropAspectRatio
 import com.example.core.image.DrawToolType
@@ -129,6 +130,9 @@ fun ImageEditorScreen(
     var cutoutPreviewBitmap by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<Bitmap?>(null) }
     var isSegmenting by remember { mutableStateOf(false) }
     var segmentError by remember { mutableStateOf<String?>(null) }
+    var maskBrushMode by remember(sourceFileRef, explicitLocalFile) { mutableStateOf(MaskBrushMode.NONE) }
+    var maskBrushSize by remember { mutableFloatStateOf(0.06f) }
+    var maskUndoStack by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<List<SubjectAlphaMask>>(emptyList()) }
 
     var isComparingOriginal by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
@@ -427,7 +431,27 @@ fun ImageEditorScreen(
                                     )
                                 )
                             },
-                            onEditTextRequested = { item -> editingTextTarget = item }
+                            onEditTextRequested = { item -> editingTextTarget = item },
+                            maskBrushMode = maskBrushMode,
+                            maskBrushRadiusFraction = maskBrushSize,
+                            onMaskBrushStrokeStart = {
+                                val current = subjectMask ?: loadedImage?.previewBitmap?.let { bmp ->
+                                    SubjectAlphaMask.createFullForeground(bmp.width.coerceAtMost(768), bmp.height.coerceAtMost(768))
+                                }
+                                if (current != null) {
+                                    maskUndoStack = (maskUndoStack + current).takeLast(15)
+                                    if (subjectMask == null) {
+                                        subjectMask = current
+                                    }
+                                }
+                            },
+                            onMaskBrushPaint = { x0, y0, x1, y1 ->
+                                val current = subjectMask ?: return@ImageEditorCanvas
+                                val eraseValue = if (editState.backgroundRemoval.invertMask) 1f else 0f
+                                val restoreValue = if (editState.backgroundRemoval.invertMask) 0f else 1f
+                                val targetVal = if (maskBrushMode == MaskBrushMode.ERASE) eraseValue else restoreValue
+                                subjectMask = current.paintStroke(x0, y0, x1, y1, maskBrushSize, targetVal)
+                            }
                         )
                     }
                 }
@@ -499,11 +523,43 @@ fun ImageEditorScreen(
                                         isSegmenting = isSegmenting,
                                         activeEngineLabel = subjectMask?.engineLabel,
                                         errorMessage = segmentError,
-                                        onRunRemoval = { mode -> runBackgroundRemoval(mode) },
+                                        onRunRemoval = { mode ->
+                                            maskBrushMode = MaskBrushMode.NONE
+                                            maskUndoStack = emptyList()
+                                            runBackgroundRemoval(mode)
+                                        },
                                         onUpdateConfigLive = { cfg -> liveEdit(editState.copy(backgroundRemoval = cfg)) },
                                         onUpdateConfigCommit = { cfg -> commitLiveEdit(editState.copy(backgroundRemoval = cfg)) },
                                         onRestoreBackground = {
+                                            maskBrushMode = MaskBrushMode.NONE
+                                            maskUndoStack = emptyList()
                                             commitEdit(editState.copy(backgroundRemoval = editState.backgroundRemoval.copy(enabled = false)))
+                                        },
+                                        maskBrushMode = maskBrushMode,
+                                        maskBrushSize = maskBrushSize,
+                                        canUndoMaskBrush = maskUndoStack.isNotEmpty(),
+                                        onSelectMaskBrush = { mode ->
+                                            maskBrushMode = mode
+                                            if (mode != MaskBrushMode.NONE && !editState.backgroundRemoval.enabled) {
+                                                val bmp = loadedImage?.previewBitmap
+                                                if (bmp != null && subjectMask == null) {
+                                                    val maxD = 768
+                                                    val scale = minOf(1f, maxD.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+                                                    subjectMask = SubjectAlphaMask.createFullForeground(
+                                                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                                                        (bmp.height * scale).toInt().coerceAtLeast(1)
+                                                    )
+                                                }
+                                                commitEdit(editState.copy(backgroundRemoval = editState.backgroundRemoval.copy(enabled = true)))
+                                            }
+                                        },
+                                        onMaskBrushSizeChange = { maskBrushSize = it },
+                                        onUndoMaskBrush = {
+                                            val prev = maskUndoStack.lastOrNull()
+                                            if (prev != null) {
+                                                maskUndoStack = maskUndoStack.dropLast(1)
+                                                subjectMask = prev
+                                            }
                                         }
                                     )
                                 }

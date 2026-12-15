@@ -40,7 +40,12 @@ import com.example.core.filesystem.MediaStoreProvider
 import com.example.core.filesystem.RecentFilesEngine
 import com.example.core.filesystem.RecentFilesFilter
 import com.example.core.filesystem.RecursiveFileSearchEngine
+import com.example.core.filesystem.RootFileSystemProvider
 import com.example.core.filesystem.SafDocumentProvider
+import com.example.core.shizuku.ShizukuFileSystemProvider
+import com.example.core.shizuku.ShizukuManager
+import com.example.core.shizuku.ShizukuState
+import com.example.core.shizuku.ShizukuStatus
 import com.example.core.filesystem.TransferQueueEngine
 import com.example.core.filesystem.UndoActionRecord
 import com.example.core.model.ApkArchiveInfo
@@ -159,9 +164,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     val localProvider = LocalFileSystemProvider(context)
     val safProvider = SafDocumentProvider(context)
+    val rootProvider = RootFileSystemProvider(context)
+    val shizukuManager = ShizukuManager(context)
+    val shizukuProvider = ShizukuFileSystemProvider(context, shizukuManager)
+    val shizukuState: StateFlow<ShizukuState> = shizukuManager.state
     val mediaStoreProvider = MediaStoreProvider(context, localProvider)
-    val transferEngine = TransferQueueEngine(context, dao, localProvider, safProvider, viewModelScope, credentialVault)
-    val storageAnalyzer = StorageAnalyzerEngine(localProvider)
+    val transferEngine = TransferQueueEngine(context, dao, localProvider, safProvider, viewModelScope, credentialVault, shizukuProvider, rootProvider)
+    val storageAnalyzer = StorageAnalyzerEngine(localProvider, safProvider, shizukuProvider, rootProvider)
     val appManager = AppManagerEngine(context, localProvider)
     val appUpdateEngine = AppUpdateEngine(context)
     val mediaPlaybackController = MediaPlaybackController(context, viewModelScope)
@@ -309,12 +318,36 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    val storageVolumes: StateFlow<List<StorageVolumeInfo>> = combine(safGrants, _volumeRefreshTrigger) { grants, _ ->
+    val storageVolumes: StateFlow<List<StorageVolumeInfo>> = combine(safGrants, shizukuState, _volumeRefreshTrigger) { grants, shizuku, _ ->
         withContext(Dispatchers.IO) {
-            localProvider.getStorageVolumes(
+            val base = localProvider.getStorageVolumes(
                 safProvider = safProvider,
                 persistedGrantUris = grants.map { it.treeUriString to it.displayName }
             )
+            val hasRootShell = rootProvider.isRootAvailable()
+            val hasShizukuRoot = shizuku.isReady && shizuku.uid == 0
+            if (hasRootShell || hasShizukuRoot) {
+                val rootStat = runCatching { android.os.StatFs("/") }.getOrNull()
+                val total = rootStat?.totalBytes ?: 0L
+                val free = rootStat?.availableBytes ?: 0L
+                val rootRef = if (hasShizukuRoot) {
+                    shizukuProvider.toShizukuReference("/", isDirectory = true).copy(displayName = "Root (/)")
+                } else {
+                    rootProvider.toRootReference("/", isDirectory = true)
+                }
+                base + StorageVolumeInfo(
+                    id = "root_fs",
+                    title = "Root Storage (/)",
+                    subtitle = if (hasShizukuRoot) "System & /data via Shizuku Root" else "System & /data via su",
+                    rootReference = rootRef,
+                    totalBytes = total,
+                    usedBytes = (total - free).coerceAtLeast(0L),
+                    availableBytes = free,
+                    isRemovable = false
+                )
+            } else {
+                base
+            }
         }
     }.stateIn(
         viewModelScope,
@@ -934,13 +967,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 // Pre-warm common categories in the background with cooperative yields so UI scrolling stays silky smooth
                 listOf(
                     FileCategory.IMAGES,
+                    FileCategory.RECENT_FILES,
                     FileCategory.VIDEOS,
                     FileCategory.AUDIO,
                     FileCategory.DOCUMENTS,
                     FileCategory.ARCHIVES,
                     FileCategory.APPLICATIONS,
-                    FileCategory.LARGE_FILES,
-                    FileCategory.RECENT_FILES
+                    FileCategory.LARGE_FILES
                 ).forEach { cat ->
                     kotlinx.coroutines.yield()
                     runCatching {
@@ -1048,7 +1081,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 return
             }
         }
-        if (directory.providerType == ProviderType.LOCAL) {
+        val allowSystemRootBrowse = directory.providerType == ProviderType.ROOT ||
+            (directory.providerType == ProviderType.SHIZUKU && shizukuState.value.uid == 0)
+        if (!allowSystemRootBrowse && (directory.providerType == ProviderType.LOCAL || directory.providerType == ProviderType.SHIZUKU)) {
             val norm = directory.uriOrPath.replace('\\', '/').trimEnd('/')
             if (isRestrictedSystemPath(norm)) {
                 _currentDestination.value = OpenFileDestination.INTERNAL_STORAGE
@@ -1081,20 +1116,35 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         browseDirectoryJob = viewModelScope.launch {
             try {
                 // Run breadcrumbs + listing + sort + childCount all on IO/Default — one single pass
-                val (crumbs, sortedItems) = withContext(Dispatchers.IO) {
+                val (effectiveDir, crumbs, sortedItems) = withContext(Dispatchers.IO) {
                     val crumbs = buildBreadcrumbs(directory)
                     val primaryRootPath = localProvider.getPrimaryRootDirectory().absolutePath
-                    val isRestrictedLocal = directory.providerType == ProviderType.LOCAL &&
+                    val isRestrictedLocal = (directory.providerType == ProviderType.LOCAL || directory.providerType == ProviderType.SHIZUKU) &&
                         localProvider.isRestrictedAndroidDirectory(File(directory.uriOrPath))
-                    val grantedSafRef = if (isRestrictedLocal) {
+                    val shizukuReady = isRestrictedLocal && shizukuManager.refreshStatus().isReady
+                    val grantedSafRef = if (isRestrictedLocal && !shizukuReady) {
                         safProvider.findGrantedSafReferenceForLocalPath(directory.uriOrPath, primaryRootPath)
                     } else null
+                    val useRootProvider = directory.providerType == ProviderType.ROOT ||
+                        (isRestrictedLocal && !shizukuReady && grantedSafRef == null && rootProvider.isRootAvailable())
+                    val resolvedDir = when {
+                        shizukuReady && directory.providerType == ProviderType.LOCAL ->
+                            shizukuProvider.toShizukuReference(directory.uriOrPath, isDirectory = true)
+                        grantedSafRef != null -> grantedSafRef
+                        useRootProvider && directory.providerType != ProviderType.ROOT ->
+                            rootProvider.toRootReference(directory.uriOrPath, isDirectory = true)
+                        else -> directory
+                    }
 
                     val listResult = when {
                         directory.providerType == ProviderType.SAF ->
                             safProvider.listChildren(directory, currentSettings.showHiddenFiles)
+                        directory.providerType == ProviderType.SHIZUKU || shizukuReady ->
+                            shizukuProvider.listChildren(resolvedDir, currentSettings.showHiddenFiles)
                         grantedSafRef != null ->
                             safProvider.listChildren(grantedSafRef, currentSettings.showHiddenFiles)
+                        useRootProvider ->
+                            rootProvider.listChildren(resolvedDir, currentSettings.showHiddenFiles)
                         else -> {
                             val rawRes = localProvider.listChildren(directory, currentSettings.showHiddenFiles)
                             if (isRestrictedLocal && localProvider.isTopRestrictedContainer(File(directory.uriOrPath))) {
@@ -1138,13 +1188,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             sortedList
                         }
                     }
-                    Pair(crumbs, sorted to listResult.exceptionOrNull())
+                    Triple(resolvedDir, crumbs, sorted to listResult.exceptionOrNull())
                 }
                 val (itemsForInitialRender, listError) = sortedItems
 
                 if (listError != null || itemsForInitialRender == null) {
                     _browserState.value = _browserState.value.copy(
-                        currentDirectory = directory,
+                        currentDirectory = effectiveDir,
                         breadcrumbs = crumbs,
                         isLoading = false,
                         errorMessage = listError?.message ?: "Unable to read directory"
@@ -1153,7 +1203,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 _browserState.value = _browserState.value.copy(
-                    currentDirectory = directory,
+                    currentDirectory = effectiveDir,
                     breadcrumbs = crumbs,
                     items = itemsForInitialRender,
                     isLoading = false,
@@ -1351,7 +1401,23 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
         if (parentPath == null) return false
 
-        if (current.providerType == ProviderType.LOCAL) {
+        if (current.providerType == ProviderType.ROOT ||
+            (current.providerType == ProviderType.SHIZUKU && shizukuState.value.uid == 0 && !current.uriOrPath.startsWith("/storage/emulated/0"))
+        ) {
+            val norm = RootFileSystemProvider.normalizeRootPath(current.uriOrPath)
+            if (norm == "/") return false
+            val parentDirPath = if (norm.lastIndexOf('/') <= 0) "/" else norm.substringBeforeLast('/')
+            val parentRef = if (current.providerType == ProviderType.ROOT) {
+                rootProvider.toRootReference(parentDirPath, isDirectory = true)
+            } else {
+                shizukuProvider.toShizukuReference(parentDirPath, isDirectory = true).let {
+                    if (parentDirPath == "/") it.copy(displayName = "Root (/)") else it
+                }
+            }
+            openDirectory(parentRef)
+            return true
+        }
+        if (current.providerType == ProviderType.LOCAL || current.providerType == ProviderType.SHIZUKU) {
             val currentNorm = current.uriOrPath.replace('\\', '/').trimEnd('/')
             val currentWithoutDrive = if (currentNorm.length >= 2 && currentNorm[1] == ':') currentNorm.substring(2) else currentNorm
             val volumeRoot = findVolumeRoot(current.uriOrPath)
@@ -1395,7 +1461,31 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     private fun buildBreadcrumbs(current: FileReference): List<FileReference> {
-        if (current.providerType != ProviderType.LOCAL) {
+        if (current.providerType == ProviderType.ROOT ||
+            (current.providerType == ProviderType.SHIZUKU && shizukuState.value.uid == 0 && !current.uriOrPath.startsWith("/storage/emulated/0"))
+        ) {
+            val norm = RootFileSystemProvider.normalizeRootPath(current.uriOrPath)
+            val makeRef: (String) -> FileReference = { path ->
+                if (current.providerType == ProviderType.ROOT) {
+                    rootProvider.toRootReference(path, isDirectory = true)
+                } else {
+                    shizukuProvider.toShizukuReference(path, isDirectory = true).let {
+                        if (path == "/") it.copy(displayName = "Root (/)") else it
+                    }
+                }
+            }
+            val result = mutableListOf(makeRef("/"))
+            if (norm != "/") {
+                var acc = ""
+                for (segment in norm.trimStart('/').split('/')) {
+                    if (segment.isBlank()) continue
+                    acc += "/$segment"
+                    result.add(makeRef(acc))
+                }
+            }
+            return result
+        }
+        if (current.providerType != ProviderType.LOCAL && current.providerType != ProviderType.SHIZUKU) {
             val existing = _browserState.value.breadcrumbs
             val idx = existing.indexOfFirst { it.uriOrPath == current.uriOrPath }
             return if (idx >= 0) existing.take(idx + 1) else existing + current
@@ -1524,7 +1614,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
         val nowMs = System.currentTimeMillis()
         val cachedAt = categoryCacheAt[category] ?: 0L
-        val cached = categoryCache[category]?.takeIf { nowMs - cachedAt < 30_000L }
+        val cached = categoryCache[category]?.takeIf { nowMs - cachedAt < 120_000L }
             ?.let { list ->
                 if (currentSettings.showHiddenFiles) list else list.filter { !it.isHidden && !isPathInsideHiddenFolder(it.uriOrPath) }
             }
@@ -2024,6 +2114,21 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openBuiltInPreview(item: FileReference) {
+        if ((item.providerType == ProviderType.SHIZUKU || item.providerType == ProviderType.ROOT) && item.metadata["localBackingPath"].isNullOrBlank()) {
+            viewModelScope.launch {
+                val staged = if (item.providerType == ProviderType.ROOT) {
+                    rootProvider.stageToCacheFile(item)
+                } else {
+                    shizukuProvider.stageToCacheFile(item)
+                }
+                if (staged != null) {
+                    openBuiltInPreview(item.copy(metadata = item.metadata + ("localBackingPath" to staged.absolutePath)))
+                } else {
+                    showStatus("Unable to read '${item.displayName}'")
+                }
+            }
+            return
+        }
         val isAudio = isAudioItem(item)
         val isVideo = isVideoItem(item)
         if (isImageItem(item)) {
@@ -2413,6 +2518,16 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             localBacking != null && localBacking.exists() && localBacking.isFile -> {
                                 AppManagerEngine.resolveShareableUri(context, localBacking)
                             }
+                            item.providerType == ProviderType.SHIZUKU -> {
+                                val staged = shizukuProvider.stageToCacheFile(item, cacheSubDir = "shared_open")
+                                    ?: throw IllegalStateException("Unable to stage '${item.displayName}' via Shizuku.")
+                                AppManagerEngine.resolveShareableUri(context, staged)
+                            }
+                            item.providerType == ProviderType.ROOT -> {
+                                val staged = rootProvider.stageToCacheFile(item, cacheSubDir = "shared_open")
+                                    ?: throw IllegalStateException("Unable to stage '${item.displayName}' via root.")
+                                AppManagerEngine.resolveShareableUri(context, staged)
+                            }
                             item.uriOrPath.startsWith("content://", ignoreCase = true) -> {
                                 val parsed = Uri.parse(item.uriOrPath)
                                 // Stage non-shareable/restricted content URIs into app cache if readable
@@ -2762,7 +2877,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
 
-                val provider = if (currentDir.providerType == ProviderType.SAF) safProvider else localProvider
+                val provider = when {
+                    currentDir.providerType == ProviderType.SAF -> safProvider
+                    currentDir.providerType == ProviderType.ROOT -> rootProvider
+                    currentDir.providerType == ProviderType.SHIZUKU ||
+                        (localProvider.isRestrictedAndroidDirectory(File(currentDir.uriOrPath)) && shizukuManager.isReady()) -> shizukuProvider
+                    else -> localProvider
+                }
                 provider.createDirectory(currentDir, cleanName)
                     .onSuccess {
                         showStatus("Created folder '${it.displayName}'")
@@ -2784,7 +2905,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         val currentDir = _browserState.value.currentDirectory ?: return
         viewModelScope.launch {
             runCatching {
-                val provider = if (currentDir.providerType == ProviderType.SAF) safProvider else localProvider
+                val provider = when {
+                    currentDir.providerType == ProviderType.SAF -> safProvider
+                    currentDir.providerType == ProviderType.ROOT -> rootProvider
+                    currentDir.providerType == ProviderType.SHIZUKU ||
+                        (localProvider.isRestrictedAndroidDirectory(File(currentDir.uriOrPath)) && shizukuManager.isReady()) -> shizukuProvider
+                    else -> localProvider
+                }
                 provider.createTextFile(currentDir, cleanName, content)
                     .onSuccess {
                         showStatus("Created file '${it.displayName}'")
@@ -2817,7 +2944,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     return@launch
                 }
 
-                val provider = if (target.providerType == ProviderType.SAF) safProvider else localProvider
+                val provider = when {
+                    target.providerType == ProviderType.SAF -> safProvider
+                    target.providerType == ProviderType.ROOT -> rootProvider
+                    target.providerType == ProviderType.SHIZUKU ||
+                        (localProvider.isRestrictedAndroidDirectory(File(target.uriOrPath)) && shizukuManager.isReady()) -> shizukuProvider
+                    else -> localProvider
+                }
                 provider.rename(target, cleanName)
                     .onSuccess { renamedRef ->
                         categoryCache.clear()
@@ -3411,6 +3544,45 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
+    fun refreshShizukuStatus() {
+        val state = shizukuManager.refreshStatus()
+        if (state.isReady) {
+            val currentDir = _browserState.value.currentDirectory
+            if (currentDir != null && localProvider.isRestrictedAndroidDirectory(File(currentDir.uriOrPath))) {
+                openDirectory(currentDir)
+            }
+        }
+    }
+
+    fun requestShizukuPermissionOrOpen() {
+        val state = shizukuManager.refreshStatus()
+        when (state.status) {
+            ShizukuStatus.READY -> {
+                showStatus("Shizuku is active (${state.privilegeLabel})")
+                refreshCurrentDirectory()
+            }
+            ShizukuStatus.PERMISSION_REQUIRED -> {
+                if (!shizukuManager.requestPermission()) {
+                    showStatus("Unable to request Shizuku permission. Please open Shizuku app.")
+                }
+            }
+            ShizukuStatus.NOT_RUNNING -> {
+                showStatus("Start Shizuku via Wireless Debugging, then return to OpenFile")
+                shizukuManager.openShizukuAppOrDownload()
+            }
+            ShizukuStatus.NOT_INSTALLED -> {
+                showStatus("Opening Shizuku download page...")
+                shizukuManager.openShizukuAppOrDownload()
+            }
+        }
+    }
+
+    fun openInSystemFilesApp() {
+        if (!shizukuManager.openSystemDocumentsUi()) {
+            showStatus("System Files (DocumentsUI) is not available on this device.")
+        }
+    }
+
     fun onSafTreeGranted(treeUri: Uri) {
         viewModelScope.launch {
             val (label, ref) = withContext(Dispatchers.IO) {
@@ -3449,6 +3621,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             val backingFromMeta = archiveRef.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let { File(it) }
             val file = when {
                 backingFromMeta != null && backingFromMeta.exists() -> backingFromMeta
+                archiveRef.providerType == ProviderType.SHIZUKU -> {
+                    shizukuProvider.stageToCacheFile(archiveRef, cacheSubDir = "shizuku_archive")
+                        ?: File(archiveRef.uriOrPath)
+                }
+                archiveRef.providerType == ProviderType.ROOT -> {
+                    rootProvider.stageToCacheFile(archiveRef, cacheSubDir = "root_archive")
+                        ?: File(archiveRef.uriOrPath)
+                }
                 archiveRef.providerType == ProviderType.SAF && !File(archiveRef.uriOrPath).exists() -> {
                     withContext(Dispatchers.IO) {
                         runCatching {
@@ -4525,6 +4705,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         runCatching { analysisJob?.cancel() }
         runCatching { updateDownloadJob?.cancel() }
         runCatching { mediaPlaybackController.release() }
+        runCatching { shizukuManager.dispose() }
         categoryCache.clear()
         categoryCacheAt.clear()
         _extractedArchiveImageCache.clear()

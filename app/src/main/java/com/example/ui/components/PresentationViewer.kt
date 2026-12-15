@@ -12,9 +12,13 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -440,37 +444,70 @@ fun PresentationViewer(
                     var zoomScale by remember { mutableFloatStateOf(1f) }
                     var panOffset by remember { mutableStateOf(Offset.Zero) }
 
-                    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-                        zoomScale = (zoomScale * zoomChange).coerceIn(1f, 3f)
-                        if (zoomScale > 1f) {
-                            panOffset += panChange
-                        } else {
-                            panOffset = Offset.Zero
-                        }
-                    }
-
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(8.dp)
+                            .pointerInput(pageIndex) {
+                                detectTapGestures(
+                                    onDoubleTap = { tapOffset ->
+                                        if (zoomScale > 1.2f) {
+                                            zoomScale = 1f
+                                            panOffset = Offset.Zero
+                                        } else {
+                                            val newScale = 2f
+                                            val cx = tapOffset.x - size.width / 2f
+                                            val cy = tapOffset.y - size.height / 2f
+                                            val maxX = (size.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                            val maxY = (size.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                            zoomScale = newScale
+                                            panOffset = Offset(
+                                                (cx * (1f - newScale)).coerceIn(-maxX, maxX),
+                                                (cy * (1f - newScale)).coerceIn(-maxY, maxY)
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                            .pointerInput(pageIndex) {
+                                awaitEachGesture {
+                                    awaitFirstDown(requireUnconsumed = false)
+                                    do {
+                                        val event = awaitPointerEvent()
+                                        val pressedCount = event.changes.count { it.pressed }
+                                        if (zoomScale > 1.05f || pressedCount >= 2) {
+                                            val oldScale = zoomScale
+                                            val zoomChange = event.calculateZoom()
+                                            val panChange = event.calculatePan()
+                                            val centroid = event.calculateCentroid(useCurrent = true)
+                                            val newScale = (oldScale * zoomChange).coerceIn(1f, 3f)
+                                            if (newScale > 1.05f) {
+                                                val scaleRatio = newScale / oldScale
+                                                val cx = if (centroid != Offset.Unspecified) centroid.x - size.width / 2f else 0f
+                                                val cy = if (centroid != Offset.Unspecified) centroid.y - size.height / 2f else 0f
+                                                val maxX = (size.width * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                                val maxY = (size.height * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                                                zoomScale = newScale
+                                                panOffset = Offset(
+                                                    (panOffset.x * scaleRatio + cx * (1f - scaleRatio) + panChange.x).coerceIn(-maxX, maxX),
+                                                    (panOffset.y * scaleRatio + cy * (1f - scaleRatio) + panChange.y).coerceIn(-maxY, maxY)
+                                                )
+                                                event.changes.forEach { ch ->
+                                                    if (ch.positionChanged()) ch.consume()
+                                                }
+                                            } else if (oldScale > 1.05f) {
+                                                zoomScale = 1f
+                                                panOffset = Offset.Zero
+                                            }
+                                        }
+                                    } while (event.changes.any { it.pressed })
+                                }
+                            }
                             .graphicsLayer {
                                 scaleX = zoomScale
                                 scaleY = zoomScale
                                 translationX = panOffset.x
                                 translationY = panOffset.y
-                            }
-                            .transformable(state = transformState)
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onDoubleTap = {
-                                        if (zoomScale > 1.2f) {
-                                            zoomScale = 1f
-                                            panOffset = Offset.Zero
-                                        } else {
-                                            zoomScale = 2f
-                                        }
-                                    }
-                                )
                             },
                         contentAlignment = Alignment.Center
                     ) {

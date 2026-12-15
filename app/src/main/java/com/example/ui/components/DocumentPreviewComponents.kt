@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -276,9 +277,16 @@ fun resolveOrCacheLocalFile(file: FileReference, context: Context): File? {
 @Composable
 fun DocxDocumentPreview(
     file: FileReference,
-    dictionaryEngine: DictionaryEngine? = null
+    dictionaryEngine: DictionaryEngine? = null,
+    isBarsVisible: Boolean = true,
+    onToggleImmersive: (() -> Unit)? = null
 ) {
-    DocxViewer(file = file, dictionaryEngine = dictionaryEngine)
+    DocxViewer(
+        file = file,
+        dictionaryEngine = dictionaryEngine,
+        isBarsVisible = isBarsVisible,
+        onToggleImmersive = onToggleImmersive
+    )
 }
 
 // =============================================================================================
@@ -726,7 +734,10 @@ fun SpreadsheetPreview(file: FileReference) {
 // =============================================================================================
 
 @Composable
-fun CbzComicPreview(file: FileReference) {
+fun CbzComicPreview(
+    file: FileReference,
+    onToggleImmersive: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val cbzState by produceState<CbzDocument?>(initialValue = null, key1 = file.uriOrPath) {
         value = withContext(Dispatchers.IO) {
@@ -786,7 +797,8 @@ fun CbzComicPreview(file: FileReference) {
                         if (pagerState.currentPage == pageIdx) {
                             isCurrentPageZoomed = isZoomed
                         }
-                    }
+                    },
+                    onSingleTap = onToggleImmersive
                 )
             } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -868,7 +880,8 @@ fun CbzComicPreview(file: FileReference) {
 @Composable
 private fun ZoomableComicImage(
     imageFile: File,
-    onZoomChanged: (Boolean) -> Unit
+    onZoomChanged: (Boolean) -> Unit,
+    onSingleTap: (() -> Unit)? = null
 ) {
     var scale by remember(imageFile) { mutableFloatStateOf(1f) }
     var offsetX by remember(imageFile) { mutableFloatStateOf(0f) }
@@ -877,16 +890,24 @@ private fun ZoomableComicImage(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(imageFile) {
+            .pointerInput(imageFile, onSingleTap) {
                 detectTapGestures(
-                    onDoubleTap = {
+                    onTap = { onSingleTap?.invoke() },
+                    onDoubleTap = { tapOffset ->
                         if (scale > 1.05f) {
                             scale = 1f
                             offsetX = 0f
                             offsetY = 0f
                             onZoomChanged(false)
                         } else {
-                            scale = 2.5f
+                            val newScale = 2.5f
+                            val cx = tapOffset.x - size.width / 2f
+                            val cy = tapOffset.y - size.height / 2f
+                            val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                            val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
+                            scale = newScale
+                            offsetX = (cx * (1f - newScale)).coerceIn(-maxOffsetX, maxOffsetX)
+                            offsetY = (cy * (1f - newScale)).coerceIn(-maxOffsetY, maxOffsetY)
                             onZoomChanged(true)
                         }
                     }
@@ -900,15 +921,22 @@ private fun ZoomableComicImage(
                         val pointerCount = event.changes.count { it.pressed }
 
                         if (scale > 1.05f) {
+                            val oldScale = scale
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
-                            val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
                             scale = newScale
                             if (newScale > 1.05f) {
+                                val scaleRatio = newScale / oldScale
+                                val cx = if (centroid != Offset.Unspecified) centroid.x - size.width / 2f else 0f
+                                val cy = if (centroid != Offset.Unspecified) centroid.y - size.height / 2f else 0f
                                 val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
                                 val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                                offsetX = (offsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                offsetY = (offsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                offsetX = (offsetX * scaleRatio + cx * (1f - scaleRatio) + panChange.x)
+                                    .coerceIn(-maxOffsetX, maxOffsetX)
+                                offsetY = (offsetY * scaleRatio + cy * (1f - scaleRatio) + panChange.y)
+                                    .coerceIn(-maxOffsetY, maxOffsetY)
                                 onZoomChanged(true)
                             } else {
                                 scale = 1f
@@ -921,15 +949,22 @@ private fun ZoomableComicImage(
                             }
                         } else {
                             if (pointerCount >= 2) {
+                                val oldScale = scale
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
-                                val newScale = (scale * zoomChange).coerceIn(1f, 5f)
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val newScale = (oldScale * zoomChange).coerceIn(1f, 5f)
                                 if (newScale > 1.05f) {
                                     scale = newScale
+                                    val scaleRatio = newScale / oldScale
+                                    val cx = if (centroid != Offset.Unspecified) centroid.x - size.width / 2f else 0f
+                                    val cy = if (centroid != Offset.Unspecified) centroid.y - size.height / 2f else 0f
                                     val maxOffsetX = (size.width.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
                                     val maxOffsetY = (size.height.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
-                                    offsetX = (offsetX + panChange.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                    offsetY = (offsetY + panChange.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                    offsetX = (offsetX * scaleRatio + cx * (1f - scaleRatio) + panChange.x)
+                                        .coerceIn(-maxOffsetX, maxOffsetX)
+                                    offsetY = (offsetY * scaleRatio + cy * (1f - scaleRatio) + panChange.y)
+                                        .coerceIn(-maxOffsetY, maxOffsetY)
                                     onZoomChanged(true)
                                     event.changes.forEach { change ->
                                         if (change.positionChanged()) change.consume()
@@ -2501,16 +2536,21 @@ internal fun applyPdfPanZoom(
     panX: Float,
     panY: Float,
     viewportWidth: Int,
-    viewportHeight: Int
+    viewportHeight: Int,
+    centroidX: Float = viewportWidth / 2f,
+    centroidY: Float = viewportHeight / 2f
 ): PdfPageTransform {
     val newScale = (current.scale * zoomChange).coerceIn(1f, 4.5f)
     if (newScale <= 1.05f) return PdfPageTransform()
+    val scaleRatio = newScale / current.scale
+    val cx = centroidX - viewportWidth / 2f
+    val cy = centroidY - viewportHeight / 2f
     val maxOffsetX = (viewportWidth.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
     val maxOffsetY = (viewportHeight.toFloat() * (newScale - 1f) / 2f).coerceAtLeast(0f)
     return PdfPageTransform(
         scale = newScale,
-        offsetX = (current.offsetX + panX).coerceIn(-maxOffsetX, maxOffsetX),
-        offsetY = (current.offsetY + panY).coerceIn(-maxOffsetY, maxOffsetY)
+        offsetX = (current.offsetX * scaleRatio + cx * (1f - scaleRatio) + panX).coerceIn(-maxOffsetX, maxOffsetX),
+        offsetY = (current.offsetY * scaleRatio + cy * (1f - scaleRatio) + panY).coerceIn(-maxOffsetY, maxOffsetY)
     )
 }
 
@@ -2568,9 +2608,18 @@ internal fun PdfScrollableViewport(
                             val pressedCount = event.changes.count { it.pressed }
                             if (pressedCount >= 2) {
                                 val zoomChange = event.calculateZoom()
+                                val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
                                 if (zoomChange != 1f) {
-                                    val next = (latestDocScale * zoomChange).coerceIn(1f, 4.0f)
-                                    latestOnDocScaleChange(if (next <= 1.05f) 1f else next)
+                                    val oldScale = latestDocScale
+                                    val rawNext = (oldScale * zoomChange).coerceIn(1f, 4.0f)
+                                    val next = if (rawNext <= 1.05f) 1f else rawNext
+                                    latestOnDocScaleChange(next)
+                                    if (next > 1.02f && centroid != Offset.Unspecified) {
+                                        val ratio = next / oldScale
+                                        val deltaX = (horizontalScrollState.value + centroid.x) * (ratio - 1f) - panChange.x
+                                        horizontalScrollState.dispatchRawDelta(deltaX)
+                                    }
                                     event.changes.forEach { ch ->
                                         if (ch.positionChanged()) ch.consume()
                                     }
@@ -2924,6 +2973,9 @@ private fun PdfPageItem(
                             if (shouldTransform) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                val cx = if (centroid != Offset.Unspecified) centroid.x else size.width / 2f
+                                val cy = if (centroid != Offset.Unspecified) centroid.y else size.height / 2f
                                 val wasZoomed = currentTransform.scale > 1.05f
                                 val nextTentative = applyPdfPanZoom(
                                     current = currentTransform,
@@ -2931,7 +2983,9 @@ private fun PdfPageItem(
                                     panX = panChange.x,
                                     panY = panChange.y,
                                     viewportWidth = size.width,
-                                    viewportHeight = size.height
+                                    viewportHeight = size.height,
+                                    centroidX = cx,
+                                    centroidY = cy
                                 )
                                 if (wasZoomed || nextTentative.scale > 1.05f) {
                                     latestOnTransformUpdate { current ->
@@ -2941,7 +2995,9 @@ private fun PdfPageItem(
                                             panX = panChange.x,
                                             panY = panChange.y,
                                             viewportWidth = size.width,
-                                            viewportHeight = size.height
+                                            viewportHeight = size.height,
+                                            centroidX = cx,
+                                            centroidY = cy
                                         )
                                     }
                                     event.changes.forEach { change ->

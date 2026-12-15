@@ -92,3 +92,11 @@
 -keep class net.lingala.zip4j.** { *; }
 -dontwarn net.lingala.zip4j.**
 
+# ---- Shizuku UserService & AIDL ----
+-keep class com.example.core.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**
+
+# ---- Google Cast SDK ----
+-keep class com.example.core.cast.CastOptionsProvider { *; }
+-keep class * implements com.google.android.gms.cast.framework.OptionsProvider { *; }

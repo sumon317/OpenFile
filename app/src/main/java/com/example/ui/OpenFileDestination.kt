@@ -17,6 +17,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storage
@@ -33,6 +34,7 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.LiveTv
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Storage
@@ -144,6 +146,14 @@ enum class OpenFileDestination(
         selectedIcon = Icons.Filled.Storage,
         unselectedIcon = Icons.Outlined.Storage,
         testTag = "nav_large_files"
+    ),
+    IPTV(
+        route = "iptv",
+        title = "IPTV & FreeTV",
+        section = DrawerSection.CATEGORIES,
+        selectedIcon = Icons.Filled.LiveTv,
+        unselectedIcon = Icons.Outlined.LiveTv,
+        testTag = "nav_iptv"
     ),
     NETWORK(
         route = "network",
