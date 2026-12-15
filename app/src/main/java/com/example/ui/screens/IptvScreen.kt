@@ -61,7 +61,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.saveable.mapSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -93,6 +96,25 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.media.AudioManager
+import android.view.TextureView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.material.icons.filled.Brightness6
+import androidx.compose.material.icons.filled.ScreenRotation
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlin.math.roundToInt
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -121,7 +143,13 @@ fun IptvScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var selectedGroup by remember { mutableStateOf<String?>(null) }
-    var activeChannel by remember { mutableStateOf<IptvChannel?>(null) }
+    // Kept in a process-level holder as well: rotating switches the app between its
+    // compact and wide layouts, which disposes this subtree and would lose plain remember state.
+    var activeChannel by remember { mutableStateOf(IptvPlayerHolder.activeChannel) }
+    fun updateActiveChannel(channel: IptvChannel?) {
+        activeChannel = channel
+        IptvPlayerHolder.activeChannel = channel
+    }
     var showAddDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedPlaylist.m3uUrl, reloadNonce) {
@@ -162,9 +190,12 @@ fun IptvScreen(
     activeChannel?.let { playing ->
         IptvLivePlayerOverlay(
             channel = playing,
-            onClose = { activeChannel = null },
+            onClose = {
+                IptvPlayerHolder.release()
+                updateActiveChannel(null)
+            },
             playlist = filteredChannels,
-            onChangeChannel = { activeChannel = it },
+            onChangeChannel = { updateActiveChannel(it) },
             onOpenExternal = { url ->
                 runCatching {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -187,13 +218,13 @@ fun IptvScreen(
                 IptvEngine.addCustomStream(context, name, url)
                 customStreams = IptvEngine.loadCustomStreams(context)
                 showAddDialog = false
-                activeChannel = IptvChannel(
+                updateActiveChannel(IptvChannel(
                     id = "direct_${url.hashCode()}",
                     name = name.ifBlank { "Direct Stream" },
                     streamUrl = url,
                     groupTitle = "My Streams",
                     isCustom = true
-                )
+                ))
             },
             onAddM3uPlaylist = { title, url ->
                 IptvEngine.addCustomPlaylist(context, title, url)
@@ -383,7 +414,7 @@ fun IptvScreen(
                             tonalElevation = 1.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { activeChannel = ch }
+                                .clickable { updateActiveChannel(ch) }
                         ) {
                             Row(
                                 modifier = Modifier
@@ -471,6 +502,21 @@ private fun IptvLivePlayerOverlay(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activity = remember(context) {
+        generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+    }
+    val audioManager = remember(context) {
+        context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    }
+    val maxVolume = remember(audioManager) {
+        audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+    }
+    val configuration = LocalConfiguration.current
+    val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+    var showControls by remember { mutableStateOf(true) }
+    var gestureHint by remember { mutableStateOf<Pair<String, Float>?>(null) }
     var playbackError by remember(channel.streamUrl) { mutableStateOf<String?>(null) }
     var isBuffering by remember(channel.streamUrl) { mutableStateOf(true) }
     var retryAttempt by remember(channel.streamUrl) { mutableIntStateOf(0) }
@@ -481,6 +527,7 @@ private fun IptvLivePlayerOverlay(
     BackHandler(onBack = onClose)
 
     val player = remember(channel.streamUrl) {
+        IptvPlayerHolder.obtain(channel.streamUrl) {
         // IPTV servers commonly require a browser-like UA, follow redirects across
         // protocols and are often plain HTTP - configure the data source accordingly.
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -506,6 +553,7 @@ private fun IptvLivePlayerOverlay(
                 playWhenReady = true
                 prepare()
             }
+        }
     }
 
     DisposableEffect(player) {
@@ -542,7 +590,8 @@ private fun IptvLivePlayerOverlay(
 
         onDispose {
             player.removeListener(listener)
-            player.release()
+            // The player is owned by IptvPlayerHolder so it survives rotation;
+            // it is released when the player overlay is closed or the channel changes.
         }
     }
 
@@ -554,15 +603,30 @@ private fun IptvLivePlayerOverlay(
         }
     }
 
+    // The system tears down a dialog window on rotation; re-keying by orientation makes
+    // Compose dispose and recreate it, while the player keeps playing in IptvPlayerHolder.
+    key(isLandscape) {
     Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+        onDismissRequest = {},
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        )
     ) {
         val dialogView = LocalView.current
-        DisposableEffect(dialogView) {
-            val window = (dialogView.parent as? DialogWindowProvider)?.window
+        val dialogWindow = remember(dialogView) { (dialogView.parent as? DialogWindowProvider)?.window }
+        DisposableEffect(dialogWindow) {
+            val window = dialogWindow
             window?.let {
                 it.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                runCatching {
+                    it.attributes = it.attributes.apply {
+                        layoutInDisplayCutoutMode =
+                            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 val ctrl = WindowCompat.getInsetsController(it, it.decorView)
                 ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 ctrl.hide(WindowInsetsCompat.Type.systemBars())
@@ -580,19 +644,97 @@ private fun IptvLivePlayerOverlay(
                 .background(Color.Black)
         ) {
             AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        this.player = player
-                        useController = false
-                        layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
+                factory = { ctx -> TextureView(ctx) },
+                update = { textureView -> player.setVideoTextureView(textureView) },
                 modifier = Modifier.fillMaxSize()
             )
 
+            // Gesture layer: tap toggles controls; vertical swipe adjusts brightness (left)
+            // or volume (right) - the standard streamer gesture layout.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var moved = 0f
+                            var lastY = down.position.y
+                            var lastX = down.position.x
+                            do {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) break
+                                val dy = change.position.y - lastY
+                                val dx = change.position.x - lastX
+                                lastY = change.position.y
+                                lastX = change.position.x
+                                moved += kotlin.math.abs(dy) + kotlin.math.abs(dx)
+                                if (moved > viewConfiguration.touchSlop) {
+                                    val fraction = dy / size.height
+                                    if (lastX < size.width / 2f) {
+                                        val window = dialogWindow ?: activity?.window
+                                        if (window != null) {
+                                            val attrs = window.attributes
+                                            val current = if (attrs.screenBrightness >= 0f) attrs.screenBrightness else 0.5f
+                                            val next = (current - fraction).coerceIn(0.05f, 1f)
+                                            window.attributes = attrs.apply { screenBrightness = next }
+                                            gestureHint = "Brightness" to next
+                                        }
+                                    } else {
+                                        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        val next = (current - fraction * maxVolume)
+                                            .roundToInt().coerceIn(0, maxVolume)
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
+                                        gestureHint = "Volume" to next.toFloat() / maxVolume
+                                    }
+                                    change.consume()
+                                }
+                            } while (event.changes.any { it.pressed })
+                            gestureHint = null
+                            if (moved <= viewConfiguration.touchSlop) {
+                                showControls = !showControls
+                            }
+                        }
+                    }
+            )
+
+            // Brightness / volume indicator
+            gestureHint?.let { (label, value) ->
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (label == "Volume") Icons.Filled.VolumeUp else Icons.Filled.Brightness6,
+                            contentDescription = null,
+                            tint = Color.White
+                        )
+                        LinearProgressIndicator(
+                            progress = { value.coerceIn(0f, 1f) },
+                            modifier = Modifier.width(140.dp)
+                        )
+                        Text(
+                            text = "${(value.coerceIn(0f, 1f) * 100).roundToInt()}%",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+            }
+
+        AnimatedVisibility(
+            visible = showControls,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
         // Top live header bar
         Row(
             modifier = Modifier
@@ -652,8 +794,14 @@ private fun IptvLivePlayerOverlay(
                     Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
                 }
             }
-            IconButton(onClick = { onOpenExternal(channel.streamUrl) }) {
-                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open external", tint = Color.White)
+            IconButton(onClick = {
+                activity?.requestedOrientation = if (isLandscape) {
+                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                } else {
+                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                }
+            }) {
+                Icon(Icons.Filled.ScreenRotation, contentDescription = "Rotate", tint = Color.White)
             }
         }
 
@@ -706,6 +854,8 @@ private fun IptvLivePlayerOverlay(
                 )
             }
         }
+            }
+        }
 
         if (isBuffering && playbackError == null) {
             Column(
@@ -756,6 +906,7 @@ private fun IptvLivePlayerOverlay(
             }
         }
         }
+    }
     }
 }
 
@@ -827,4 +978,33 @@ private fun AddIptvSourceDialog(
 private fun formatStreamTime(ms: Long): String {
     val total = (ms / 1000L).coerceAtLeast(0L)
     return "%d:%02d".format(total / 60, total % 60)
+}
+
+/**
+ * Keeps the live IPTV player alive across configuration changes (rotation) so the
+ * stream keeps playing instead of restarting. Released when the overlay is closed
+ * or another channel is opened.
+ */
+private object IptvPlayerHolder {
+    private var player: ExoPlayer? = null
+    private var streamUrl: String? = null
+
+    /** The channel currently shown in the player overlay; survives layout switches. */
+    var activeChannel: IptvChannel? = null
+
+    fun obtain(url: String, factory: () -> ExoPlayer): ExoPlayer {
+        val existing = player
+        if (existing != null && streamUrl == url) return existing
+        release()
+        return factory().also {
+            player = it
+            streamUrl = url
+        }
+    }
+
+    fun release() {
+        runCatching { player?.release() }
+        player = null
+        streamUrl = null
+    }
 }
