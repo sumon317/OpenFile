@@ -115,8 +115,7 @@ object IptvEngine {
                 pendingCountry = attrs["tvg-country"]?.takeIf { it.isNotBlank() }
             } else if (!line.startsWith("#")) {
                 if ((line.startsWith("http://", ignoreCase = true) ||
-                        line.startsWith("https://", ignoreCase = true) ||
-                        line.startsWith("rtsp://", ignoreCase = true)) &&
+                        line.startsWith("https://", ignoreCase = true)) &&
                     seenUrls.add(line)
                 ) {
                     val name = pendingName ?: line.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" }

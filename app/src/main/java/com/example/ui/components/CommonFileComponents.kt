@@ -2,6 +2,10 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import android.graphics.Bitmap
@@ -1544,8 +1548,8 @@ fun FilePreviewScreen(
             // Full-Window Top App Bar: hidden in fullscreen immersive mode for photos & docs
             AnimatedVisibility(
                 visible = !isMedia && !isViewerImmersive,
-                enter = slideInVertically(initialOffsetY = { -it }),
-                exit = slideOutVertically(targetOffsetY = { -it })
+                enter = slideInVertically(initialOffsetY = { -it }) + expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                exit = slideOutVertically(targetOffsetY = { -it }) + shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     TopAppBar(

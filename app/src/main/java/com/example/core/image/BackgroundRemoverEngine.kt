@@ -81,10 +81,13 @@ class SubjectAlphaMask(
         toNormX: Float,
         toNormY: Float,
         radiusNorm: Float,
-        targetValue: Float
+        targetValue: Float,
+        mutateInPlace: Boolean = false
     ): SubjectAlphaMask {
         if (width <= 0 || height <= 0 || confidences.size < width * height) return this
-        val next = confidences.copyOf()
+        // In-place painting avoids allocating/copying the whole mask on every pointer
+        // move during a brush stroke; the caller signals redraws itself.
+        val next = if (mutateInPlace) confidences else confidences.copyOf()
         val x0 = fromNormX.coerceIn(0f, 1f) * (width - 1)
         val y0 = fromNormY.coerceIn(0f, 1f) * (height - 1)
         val x1 = toNormX.coerceIn(0f, 1f) * (width - 1)
@@ -124,7 +127,7 @@ class SubjectAlphaMask(
                 }
             }
         }
-        return SubjectAlphaMask(width, height, next, engineLabel)
+        return if (mutateInPlace) this else SubjectAlphaMask(width, height, next, engineLabel)
     }
 
     companion object {

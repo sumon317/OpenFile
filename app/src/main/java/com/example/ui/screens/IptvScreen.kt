@@ -35,7 +35,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
@@ -48,6 +51,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +60,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -65,6 +71,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,8 +87,15 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.NextRenderersFactory
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import com.example.core.iptv.IptvChannel
 import com.example.core.iptv.IptvEngine
@@ -146,6 +163,8 @@ fun IptvScreen(
         IptvLivePlayerOverlay(
             channel = playing,
             onClose = { activeChannel = null },
+            playlist = filteredChannels,
+            onChangeChannel = { activeChannel = it },
             onOpenExternal = { url ->
                 runCatching {
                     val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
@@ -446,76 +465,133 @@ fun IptvScreen(
 private fun IptvLivePlayerOverlay(
     channel: IptvChannel,
     onClose: () -> Unit,
-    onOpenExternal: (String) -> Unit
+    onOpenExternal: (String) -> Unit,
+    playlist: List<IptvChannel> = emptyList(),
+    onChangeChannel: (IptvChannel) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var playbackError by remember(channel.streamUrl) { mutableStateOf<String?>(null) }
     var isBuffering by remember(channel.streamUrl) { mutableStateOf(true) }
+    var retryAttempt by remember(channel.streamUrl) { mutableIntStateOf(0) }
+    var isPlaying by remember(channel.streamUrl) { mutableStateOf(true) }
+    var positionMs by remember(channel.streamUrl) { mutableLongStateOf(0L) }
+    var durationMs by remember(channel.streamUrl) { mutableLongStateOf(0L) }
 
     BackHandler(onBack = onClose)
 
     val player = remember(channel.streamUrl) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(channel.streamUrl))
-            playWhenReady = true
-            prepare()
+        // IPTV servers commonly require a browser-like UA, follow redirects across
+        // protocols and are often plain HTTP - configure the data source accordingly.
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+            )
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
+        val mediaSourceFactory = DefaultMediaSourceFactory(
+            DefaultDataSource.Factory(context, httpFactory)
+        )
+        // Same FFmpeg-backed decoder stack as the rest of the app so codec support is consistent.
+        val renderersFactory = NextRenderersFactory(context).apply {
+            setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            setEnableDecoderFallback(true)
         }
+        ExoPlayer.Builder(context, renderersFactory)
+            .setMediaSourceFactory(mediaSourceFactory)
+            .build().apply {
+                setMediaItem(MediaItem.fromUri(channel.streamUrl))
+                playWhenReady = true
+                prepare()
+            }
     }
 
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    retryAttempt = 0
+                    playbackError = null
+                }
+            }
+
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
             }
 
             override fun onPlayerError(error: PlaybackException) {
                 isBuffering = false
-                playbackError = error.localizedMessage ?: "Stream unavailable or geo-restricted."
+                if (retryAttempt < 3) {
+                    // Live streams drop often - reconnect automatically before surfacing an error.
+                    retryAttempt += 1
+                    scope.launch {
+                        delay(1_500L * retryAttempt)
+                        isBuffering = true
+                        player.prepare()
+                        player.playWhenReady = true
+                    }
+                } else {
+                    playbackError = error.localizedMessage ?: "Stream unavailable or geo-restricted."
+                }
             }
         }
         player.addListener(listener)
 
-        val window = generateSequence(context) { (it as? ContextWrapper)?.baseContext }
-            .filterIsInstance<Activity>()
-            .firstOrNull()
-            ?.window
-        if (window != null) {
-            runCatching {
-                val ctrl = WindowCompat.getInsetsController(window, window.decorView)
-                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                ctrl.hide(WindowInsetsCompat.Type.systemBars())
-            }
-        }
         onDispose {
             player.removeListener(listener)
             player.release()
-            if (window != null) {
-                runCatching {
-                    WindowCompat.getInsetsController(window, window.decorView)
-                        .show(WindowInsetsCompat.Type.systemBars())
-                }
-            }
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
+    LaunchedEffect(player) {
+        while (true) {
+            positionMs = player.currentPosition.coerceAtLeast(0L)
+            durationMs = player.duration.takeIf { it > 0L } ?: 0L
+            delay(500)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    useController = true
-                    layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView) {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
+            window?.let {
+                it.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val ctrl = WindowCompat.getInsetsController(it, it.decorView)
+                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ctrl.hide(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose {
+                window?.let {
+                    it.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    WindowCompat.getInsetsController(it, it.decorView).show(WindowInsetsCompat.Type.systemBars())
                 }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        this.player = player
+                        useController = false
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
 
         // Top live header bar
         Row(
@@ -559,16 +635,93 @@ private fun IptvLivePlayerOverlay(
                     maxLines = 1
                 )
             }
+            if (playlist.size > 1) {
+                val currentIndex = playlist.indexOfFirst { it.streamUrl == channel.streamUrl }
+                IconButton(
+                    onClick = { if (currentIndex > 0) onChangeChannel(playlist[currentIndex - 1]) },
+                    enabled = currentIndex > 0
+                ) {
+                    Icon(Icons.Filled.SkipPrevious, contentDescription = "Previous channel", tint = Color.White)
+                }
+                IconButton(
+                    onClick = {
+                        if (currentIndex in 0 until playlist.size - 1) onChangeChannel(playlist[currentIndex + 1])
+                    },
+                    enabled = currentIndex in 0 until playlist.size - 1
+                ) {
+                    Icon(Icons.Filled.SkipNext, contentDescription = "Next channel", tint = Color.White)
+                }
+            }
             IconButton(onClick = { onOpenExternal(channel.streamUrl) }) {
                 Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open external", tint = Color.White)
             }
         }
 
-        if (isBuffering && playbackError == null) {
-            CircularProgressIndicator(
-                color = Color.White,
-                modifier = Modifier.align(Alignment.Center)
+        // Center play / pause
+        IconButton(
+            onClick = { if (player.isPlaying) player.pause() else player.play() },
+            modifier = Modifier
+                .align(Alignment.Center)
+                .size(64.dp)
+        ) {
+            Icon(
+                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(52.dp)
             )
+        }
+
+        // Bottom seek / time bar
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = formatStreamTime(positionMs),
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                Text(
+                    text = if (durationMs > 0L) formatStreamTime(durationMs) else "LIVE",
+                    color = if (durationMs > 0L) Color.White else Color(0xFFEF4444),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (durationMs > 0L) {
+                Slider(
+                    value = (positionMs.toFloat() / durationMs).coerceIn(0f, 1f),
+                    onValueChange = { fraction ->
+                        val target = (fraction * durationMs).toLong()
+                        player.seekTo(target)
+                        positionMs = target
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        if (isBuffering && playbackError == null) {
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(color = Color.White)
+                if (retryAttempt > 0) {
+                    Text(
+                        text = "Reconnecting… ($retryAttempt/3)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White
+                    )
+                }
+            }
         }
 
         playbackError?.let { err ->
@@ -601,6 +754,7 @@ private fun IptvLivePlayerOverlay(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -668,4 +822,9 @@ private fun AddIptvSourceDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+private fun formatStreamTime(ms: Long): String {
+    val total = (ms / 1000L).coerceAtLeast(0L)
+    return "%d:%02d".format(total / 60, total % 60)
 }

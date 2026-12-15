@@ -54,10 +54,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -131,6 +133,9 @@ fun ImageEditorScreen(
     var isSegmenting by remember { mutableStateOf(false) }
     var segmentError by remember { mutableStateOf<String?>(null) }
     var maskBrushMode by remember(sourceFileRef, explicitLocalFile) { mutableStateOf(MaskBrushMode.NONE) }
+    // Bumped on every in-place mask paint so the cutout preview can coalesce recomposites
+    // instead of being rebuilt for every pointer-move event.
+    var maskRevision by remember(sourceFileRef, explicitLocalFile) { mutableIntStateOf(0) }
     var maskBrushSize by remember { mutableFloatStateOf(0.06f) }
     var maskUndoStack by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<List<SubjectAlphaMask>>(emptyList()) }
 
@@ -192,7 +197,9 @@ fun ImageEditorScreen(
         }
     }
 
-    // Recomposite the live preview cutout whenever mask or background removal sliders change
+    // Recomposite the live preview cutout whenever mask or background removal sliders change.
+    // In-place brush painting bumps maskRevision; snapshotFlow conflates bursts so a fast
+    // swipe never queues up dozens of full-bitmap composites.
     LaunchedEffect(loadedImage, subjectMask, editState.backgroundRemoval) {
         val src = loadedImage?.previewBitmap
         val mask = subjectMask
@@ -201,17 +208,15 @@ fun ImageEditorScreen(
             cutoutPreviewBitmap = null
             return@LaunchedEffect
         }
-        // Small debounce prevents queuing heavy bokeh/mask passes during fast slider scrubbing
-        if (cutoutPreviewBitmap != null) {
-            delay(24L)
-        }
-        val composited = withContext(Dispatchers.Default) {
-            runCatching {
-                BackgroundRemoverEngine.applyBackgroundRemoval(src, mask, cfg)
-            }.getOrNull()
-        }
-        if (composited != null) {
-            cutoutPreviewBitmap = composited
+        snapshotFlow { maskRevision }.collect {
+            val composited = withContext(Dispatchers.Default) {
+                runCatching {
+                    BackgroundRemoverEngine.applyBackgroundRemoval(src, mask, cfg)
+                }.getOrNull()
+            }
+            if (composited != null) {
+                cutoutPreviewBitmap = composited
+            }
         }
     }
 
@@ -450,7 +455,12 @@ fun ImageEditorScreen(
                                 val eraseValue = if (editState.backgroundRemoval.invertMask) 1f else 0f
                                 val restoreValue = if (editState.backgroundRemoval.invertMask) 0f else 1f
                                 val targetVal = if (maskBrushMode == MaskBrushMode.ERASE) eraseValue else restoreValue
-                                subjectMask = current.paintStroke(x0, y0, x1, y1, maskBrushSize, targetVal)
+                                // Mutate in place (no full-array copy per pointer event) and
+                                // signal the preview through the revision counter.
+                                current.paintStroke(
+                                    x0, y0, x1, y1, maskBrushSize, targetVal, mutateInPlace = true
+                                )
+                                maskRevision++
                             }
                         )
                     }
