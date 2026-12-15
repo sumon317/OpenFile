@@ -34,9 +34,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -70,7 +72,9 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.ZoomIn
@@ -92,13 +96,21 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.example.core.filesystem.MediaVisibilityEngine
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -760,6 +772,23 @@ fun SettingsScreen(
                         onCheckedChange = onShowHiddenChange,
                         switchTag = "settings_toggle_hidden"
                     )
+
+                    SettingsCardDivider()
+
+                    var showNoMediaManager by remember { mutableStateOf(false) }
+                    SettingsActionTile(
+                        icon = Icons.Filled.VisibilityOff,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Media Visibility (.nomedia)",
+                        subtitle = "Manage folders hidden from gallery, music and video scanners",
+                        onClick = { showNoMediaManager = true }
+                    )
+                    if (showNoMediaManager) {
+                        MediaVisibilityManagerDialog(
+                            rootPath = android.os.Environment.getExternalStorageDirectory().absolutePath,
+                            onDismiss = { showNoMediaManager = false }
+                        )
+                    }
 
                     SettingsCardDivider()
 
@@ -1591,6 +1620,130 @@ private fun SettingsSwitchTile(
             modifier = if (switchTag != null) Modifier.testTag(switchTag) else Modifier
         )
     }
+}
+
+@Composable
+private fun SettingsActionTile(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        SettingsIconBadge(icon = icon, tint = iconTint)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 16.sp
+            )
+        }
+        Icon(
+            imageVector = Icons.Filled.ChevronRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+/**
+ * Lists folders containing a `.nomedia` marker and lets the user remove it, so the
+ * folder's media becomes visible to Android's media scanners again.
+ */
+@Composable
+private fun MediaVisibilityManagerDialog(
+    rootPath: String,
+    onDismiss: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var scanning by remember { mutableStateOf(true) }
+    var hiddenFolders by remember { mutableStateOf<List<String>>(emptyList()) }
+    var refreshKey by remember { mutableStateOf(0) }
+
+    LaunchedEffect(refreshKey) {
+        scanning = true
+        hiddenFolders = withContext(Dispatchers.IO) {
+            MediaVisibilityEngine.findHiddenFolders(File(rootPath))
+                .map { it.absolutePath }
+                .sorted()
+        }
+        scanning = false
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+        title = { Text("Media Visibility (.nomedia)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Folders containing a .nomedia marker are skipped by gallery, music and video apps on this device.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                when {
+                    scanning -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("Scanning storage…", style = MaterialTheme.typography.bodySmall)
+                    }
+                    hiddenFolders.isEmpty() -> Text(
+                        "No hidden folders found.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    else -> LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(hiddenFolders, key = { it }) { path ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = File(path).name.ifBlank { path },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Text(
+                                        text = path,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                TextButton(onClick = {
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            MediaVisibilityEngine.showInMediaScanners(File(path))
+                                        }
+                                        refreshKey++
+                                    }
+                                }) { Text("Show") }
+                            }
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    )
 }
 
 @Composable
