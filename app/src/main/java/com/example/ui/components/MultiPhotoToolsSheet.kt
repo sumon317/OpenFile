@@ -29,7 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.AutoFixHigh
-import androidx.compose.material.icons.filled.BrandingWatermark
+import androidx.compose.material.icons.automirrored.filled.BrandingWatermark
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Transform
@@ -302,7 +302,7 @@ fun MultiPhotoToolsBottomSheet(
                         onClick = { activeDialog = ActiveMultiPhotoDialog.FILTER }
                     )
                     PhotoStudioActionCard(
-                        icon = Icons.Filled.BrandingWatermark,
+                        icon = Icons.AutoMirrored.Filled.BrandingWatermark,
                         title = "Batch Watermark",
                         subtitle = "Stamp text or brand",
                         accentColor = Color(0xFF43A047),

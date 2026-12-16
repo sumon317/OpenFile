@@ -54,7 +54,7 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
@@ -2258,7 +2258,7 @@ fun BookmarksScreen(
                             FavoriteMediaFolder.VIDEOS -> Icons.Filled.VideoFile
                             FavoriteMediaFolder.DOCUMENTS -> Icons.Filled.Description
                             FavoriteMediaFolder.ARCHIVES -> Icons.Filled.FolderZip
-                            FavoriteMediaFolder.OTHER -> Icons.Filled.InsertDriveFile
+                            FavoriteMediaFolder.OTHER -> Icons.AutoMirrored.Filled.InsertDriveFile
                         }
                         val folderTint = when (folder) {
                             FavoriteMediaFolder.AUDIO -> Color(0xFF9C27B0)

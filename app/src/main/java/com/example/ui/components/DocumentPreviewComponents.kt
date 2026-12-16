@@ -2619,6 +2619,16 @@ internal fun PdfScrollableViewport(
                                         val ratio = next / oldScale
                                         val deltaX = (horizontalScrollState.value + centroid.x) * (ratio - 1f) - panChange.x
                                         horizontalScrollState.dispatchRawDelta(deltaX)
+                                        // Anchor vertically too: pages keep their aspect ratio, so the
+                                        // scroll offset scales with the same ratio as the width.
+                                        val visible = listState.layoutInfo.visibleItemsInfo
+                                        if (visible.isNotEmpty()) {
+                                            val avgItemHeight = visible.sumOf { it.size } / visible.size
+                                            val approxScrollY =
+                                                visible.first().index * avgItemHeight + listState.firstVisibleItemScrollOffset
+                                            val deltaY = (approxScrollY + centroid.y) * (ratio - 1f) - panChange.y
+                                            listState.dispatchRawDelta(deltaY)
+                                        }
                                     }
                                     event.changes.forEach { ch ->
                                         if (ch.positionChanged()) ch.consume()

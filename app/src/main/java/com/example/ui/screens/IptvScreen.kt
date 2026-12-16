@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
-import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -30,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -61,8 +59,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.saveable.mapSaver
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -100,17 +96,14 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.media.AudioManager
-import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material.icons.filled.Brightness6
 import androidx.compose.material.icons.filled.ScreenRotation
-import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.input.pointer.pointerInput
@@ -121,7 +114,6 @@ import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import com.example.core.iptv.IptvChannel
 import com.example.core.iptv.IptvEngine
-import com.example.core.iptv.IptvPlaylistSource
 
 /**
  * IPTV & FreeTV Live Stream Browser + Built-in Direct HLS/MPEG-TS Player.
@@ -564,6 +556,9 @@ private fun IptvLivePlayerOverlay(
                     retryAttempt = 0
                     playbackError = null
                 }
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    retryAttempt = 0
+                }
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
@@ -644,8 +639,14 @@ private fun IptvLivePlayerOverlay(
                 .background(Color.Black)
         ) {
             AndroidView(
-                factory = { ctx -> TextureView(ctx) },
-                update = { textureView -> player.setVideoTextureView(textureView) },
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        useController = false
+                        resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    }
+                },
+                update = { view -> view.player = player },
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -660,6 +661,9 @@ private fun IptvLivePlayerOverlay(
                             var moved = 0f
                             var lastY = down.position.y
                             var lastX = down.position.x
+                            // Volume is an integer stream index; accumulate the fractional
+                            // position so small swipes still move it smoothly.
+                            var pendingVolume: Float? = null
                             do {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
@@ -681,11 +685,13 @@ private fun IptvLivePlayerOverlay(
                                             gestureHint = "Brightness" to next
                                         }
                                     } else {
-                                        val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                        val current = pendingVolume
+                                            ?: audioManager.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat()
                                         val next = (current - fraction * maxVolume)
-                                            .roundToInt().coerceIn(0, maxVolume)
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next, 0)
-                                        gestureHint = "Volume" to next.toFloat() / maxVolume
+                                            .coerceIn(0f, maxVolume.toFloat())
+                                        pendingVolume = next
+                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, next.roundToInt(), 0)
+                                        gestureHint = "Volume" to next / maxVolume
                                     }
                                     change.consume()
                                 }
@@ -711,7 +717,7 @@ private fun IptvLivePlayerOverlay(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = if (label == "Volume") Icons.Filled.VolumeUp else Icons.Filled.Brightness6,
+                            imageVector = if (label == "Volume") Icons.AutoMirrored.Filled.VolumeUp else Icons.Filled.Brightness6,
                             contentDescription = null,
                             tint = Color.White
                         )
@@ -863,8 +869,9 @@ private fun IptvLivePlayerOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                CircularProgressIndicator(color = Color.White)
-                if (retryAttempt > 0) {
+                if (retryAttempt == 0) {
+                    CircularProgressIndicator(color = Color.White)
+                } else {
                     Text(
                         text = "Reconnecting… ($retryAttempt/3)",
                         style = MaterialTheme.typography.labelMedium,
