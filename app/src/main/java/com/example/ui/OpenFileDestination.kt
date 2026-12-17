@@ -147,14 +147,6 @@ enum class OpenFileDestination(
         unselectedIcon = Icons.Outlined.Storage,
         testTag = "nav_large_files"
     ),
-    IPTV(
-        route = "iptv",
-        title = "IPTV & FreeTV",
-        section = DrawerSection.CATEGORIES,
-        selectedIcon = Icons.Filled.LiveTv,
-        unselectedIcon = Icons.Outlined.LiveTv,
-        testTag = "nav_iptv"
-    ),
     NETWORK(
         route = "network",
         title = "Network & FTP",

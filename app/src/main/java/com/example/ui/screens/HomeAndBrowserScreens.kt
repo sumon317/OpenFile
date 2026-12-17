@@ -344,14 +344,6 @@ fun HomeScreen(
                 onClick = onOpenAccessFromPc
             ),
             HomeTileSpec(
-                label = "IPTV & FreeTV",
-                subtitle = "Live Streams",
-                icon = Icons.Filled.LiveTv,
-                badgeColor = Color(0xFFE53935),
-                testTag = "shortcut_${OpenFileDestination.IPTV.route}",
-                onClick = { onNavigateDestination(OpenFileDestination.IPTV) }
-            ),
-            HomeTileSpec(
                 label = "Storage Analysis",
                 subtitle = "Space & Dups",
                 icon = Icons.Filled.Analytics,

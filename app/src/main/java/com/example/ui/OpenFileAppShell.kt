@@ -91,7 +91,6 @@ import com.example.ui.components.UnlockProtectedFileDialog
 import com.example.ui.components.toCollagePhotoSources
 import com.example.ui.screens.ApplicationsScreen
 import com.example.ui.screens.BookmarksScreen
-import com.example.ui.screens.IptvScreen
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NetworkScreen
@@ -1269,12 +1268,6 @@ private fun DestinationRouter(
                         viewModel.showStatus("Emptied Trash")
                     }
                 }
-            )
-        }
-
-        OpenFileDestination.IPTV -> {
-            IptvScreen(
-                onShowStatus = { msg -> viewModel.showStatus(msg) }
             )
         }
 
