@@ -28,6 +28,8 @@ import com.example.core.datastore.FileOpenAction
 import com.example.core.datastore.MusicPlayerCustomSettings
 import com.example.core.datastore.SettingsDataStore
 import com.example.core.filesystem.ChecksumAndDuplicateEngine
+import com.example.core.filesystem.BatchRenameEngine
+import com.example.core.filesystem.BatchRenameRequest
 import com.example.core.filesystem.ClipboardMode
 import com.example.core.filesystem.ClipboardState
 import com.example.core.filesystem.ConflictPromptRequest
@@ -3825,6 +3827,106 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         createArchiveFromItems(getSelectedFileReferences(), archiveNameWithoutExt, format, password)
     }
 
+    /**
+     * Renames the selected files with a numbered pattern, optional padding and
+     * extension control.
+     */
+    fun batchRenameSelected(
+        baseName: String,
+        startNumber: Int,
+        padding: Int,
+        keepExtension: Boolean,
+        newExtension: String?
+    ) {
+        val items = getSelectedFileReferences().filter { !it.isDirectory }
+        if (items.isEmpty()) {
+            showStatus("Select one or more files to rename")
+            return
+        }
+        viewModelScope.launch {
+            val request = BatchRenameRequest(
+                baseName = baseName,
+                startNumber = startNumber,
+                padding = padding,
+                keepExtension = keepExtension,
+                newExtension = newExtension.orEmpty()
+            )
+            val plan = BatchRenameEngine.buildPlan(items.map { File(it.uriOrPath) }, request)
+            val result = BatchRenameEngine.execute(plan)
+            clearSelection()
+            refreshCurrentDirectory()
+            showStatus(
+                if (result.failures.isEmpty()) {
+                    "Renamed ${result.renamed} file(s)"
+                } else {
+                    "Renamed ${result.renamed} file(s); failed: ${result.failures.joinToString(", ").take(120)}"
+                }
+            )
+        }
+    }
+
+    /**
+     * Extracts every selected archive. Default destination is a `<archive>_extracted`
+     * folder next to each archive; [targetDirectory] overrides it for all of them.
+     */
+    fun extractArchiveSelection(
+        archives: List<FileReference>,
+        targetDirectory: String? = null
+    ) {
+        if (archives.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            var totalExtracted = 0
+            val failures = mutableListOf<String>()
+            var lastDest: File? = null
+            for (archiveRef in archives) {
+                val archiveFile = File(archiveRef.uriOrPath)
+                if (!archiveFile.exists()) {
+                    failures += "${archiveFile.name}: not found"
+                    continue
+                }
+                val baseName = archiveFile.name.substringBeforeLast('.')
+                val destDir = if (!targetDirectory.isNullOrBlank()) {
+                    File(targetDirectory)
+                } else {
+                    File(
+                        archiveFile.parentFile ?: localProvider.getPrimaryRootDirectory(),
+                        "${baseName}_extracted"
+                    )
+                }
+                val password = archivePasswords[archiveFile.absolutePath]
+                ArchiveEngine.extractArchive(
+                    archiveFile = archiveFile,
+                    destinationDir = destDir,
+                    password = password
+                ).fold(
+                    onSuccess = { count ->
+                        totalExtracted += count
+                        lastDest = destDir
+                    },
+                    onFailure = { err ->
+                        failures += "${archiveFile.name}: ${err.message}"
+                    }
+                )
+            }
+            withContext(Dispatchers.Main) {
+                if (failures.isEmpty()) {
+                    showStatus("Extracted $totalExtracted file(s)")
+                } else {
+                    showStatus(
+                        "Extracted $totalExtracted file(s); failed " +
+                            failures.joinToString(", ").take(140)
+                    )
+                }
+                lastDest?.let { dest ->
+                    if (dest.exists()) {
+                        clearSelection()
+                        openDirectory(localProvider.toFileReference(dest))
+                    }
+                }
+            }
+        }
+    }
+
     fun createArchiveFromItems(
         selected: List<FileReference>,
         archiveNameWithoutExt: String,
@@ -4438,6 +4540,22 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 openCategoryOrSpecialFolder(activeCategory)
             } else {
                 refreshCurrentDirectory()
+            }
+        }
+    }
+
+    fun setAutoClearCacheOnExit(enabled: Boolean) {
+        _settings.value = _settings.value.copy(autoClearCacheOnExit = enabled)
+        com.example.core.storage.EphemeralCachePolicy.autoClearOnExit = enabled
+        viewModelScope.launch { settingsStore.setAutoClearCacheOnExit(enabled) }
+    }
+
+    /** Clears ephemeral preview caches now and reports the freed space. */
+    fun clearAppCache() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = com.example.core.storage.AppCacheManager.clearAll(context.cacheDir)
+            withContext(Dispatchers.Main) {
+                showStatus("Freed ${freed / (1024 * 1024)} MB of cache")
             }
         }
     }

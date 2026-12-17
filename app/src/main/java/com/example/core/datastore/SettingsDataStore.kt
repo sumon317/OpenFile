@@ -31,6 +31,7 @@ data class AppSettingsState(
     val defaultViewMode: ViewMode = ViewMode.LIST,
     val showThumbnails: Boolean = true,
     val showHiddenFiles: Boolean = false,
+    val autoClearCacheOnExit: Boolean = true,
     val showFileExtensions: Boolean = true,
     val confirmBeforeDelete: Boolean = true,
     val moveToTrashByDefault: Boolean = true,
@@ -207,6 +208,7 @@ class SettingsDataStore(private val context: Context) {
         val VIEW_MODE = stringPreferencesKey("view_mode")
         val SHOW_THUMBNAILS = booleanPreferencesKey("show_thumbnails")
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden")
+        val AUTO_CLEAR_CACHE = booleanPreferencesKey("auto_clear_cache_on_exit")
         val SHOW_EXTENSIONS = booleanPreferencesKey("show_extensions")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val USE_TRASH = booleanPreferencesKey("use_trash")
@@ -308,6 +310,7 @@ class SettingsDataStore(private val context: Context) {
             }.getOrDefault(ViewMode.LIST),
             showThumbnails = prefs[Keys.SHOW_THUMBNAILS] ?: true,
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN] ?: false,
+            autoClearCacheOnExit = prefs[Keys.AUTO_CLEAR_CACHE] ?: true,
             showFileExtensions = prefs[Keys.SHOW_EXTENSIONS] ?: true,
             confirmBeforeDelete = prefs[Keys.CONFIRM_DELETE] ?: true,
             moveToTrashByDefault = prefs[Keys.USE_TRASH] ?: true,
@@ -380,6 +383,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setShowHiddenFiles(enabled: Boolean) {
         context.openFileDataStore.edit { it[Keys.SHOW_HIDDEN] = enabled }
+    }
+
+    suspend fun setAutoClearCacheOnExit(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.AUTO_CLEAR_CACHE] = enabled }
     }
 
     suspend fun setShowFileExtensions(enabled: Boolean) {

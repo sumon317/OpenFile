@@ -37,6 +37,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,6 +125,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -1006,6 +1012,8 @@ fun FileBrowserScreen(
     onClearSelection: () -> Unit,
     onCompressSelected: (String, ArchiveCreationFormat) -> Unit,
     onCompressSelectedWithPassword: ((String, ArchiveCreationFormat, String?) -> Unit)? = null,
+    onExtractArchives: ((List<FileReference>, String?) -> Unit)? = null,
+    onBatchRenameSelected: ((String, Int, Int, Boolean, String?) -> Unit)? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
     onToggleNoMedia: ((FileReference) -> Unit)? = null,
     onExtractArchive: (FileReference, Set<String>?) -> Unit,
@@ -1056,6 +1064,10 @@ fun FileBrowserScreen(
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var showNewFileDialog by remember { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
+    var showExtractDialog by remember { mutableStateOf(false) }
+    var showBatchRenameDialog by remember { mutableStateOf(false) }
+    // Gallery-style pinch resizing for the grid view
+    var gridCellSize by rememberSaveable { mutableFloatStateOf(140f) }
     var showSortMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileReference?>(null) }
     var deleteConfirmTargets by remember { mutableStateOf<List<FileReference>?>(null) }
@@ -2249,11 +2261,32 @@ fun FileBrowserScreen(
                         settings.defaultViewMode == ViewMode.GRID -> {
                             LazyVerticalGrid(
                                 state = gridState,
-                                columns = GridCells.Adaptive(minSize = 140.dp),
+                                columns = GridCells.Adaptive(minSize = gridCellSize.dp),
                                 contentPadding = PaddingValues(12.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxSize().testTag("browser_grid_view")
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .pointerInput(Unit) {
+                                        // Pinch to grow/shrink the tiles like a gallery app.
+                                        // Only two-finger gestures are consumed so scrolling stays intact.
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            do {
+                                                val event = awaitPointerEvent()
+                                                if (event.changes.count { it.pressed } >= 2) {
+                                                    val zoom = event.calculateZoom()
+                                                    if (zoom != 1f) {
+                                                        gridCellSize = (gridCellSize / zoom).coerceIn(88f, 260f)
+                                                        event.changes.forEach { ch ->
+                                                            if (ch.positionChanged()) ch.consume()
+                                                        }
+                                                    }
+                                                }
+                                            } while (event.changes.any { it.pressed })
+                                        }
+                                    }
+                                    .testTag("browser_grid_view")
                             ) {
                                 items(
                                     items = filteredItems,
@@ -2434,6 +2467,13 @@ fun FileBrowserScreen(
                             testTag = "multiselect_rename",
                             onClick = { renameTarget = selectedItemsList.first() }
                         )
+                    } else if (selectedItemsList.size > 1 && onBatchRenameSelected != null) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.Edit,
+                            label = "Batch Rename",
+                            testTag = "multiselect_batch_rename",
+                            onClick = { showBatchRenameDialog = true }
+                        )
                     }
                     BottomActionBarItem(
                         icon = Icons.Filled.Delete,
@@ -2461,6 +2501,22 @@ fun FileBrowserScreen(
                         testTag = "multiselect_compress",
                         onClick = { showCompressDialog = true }
                     )
+                    val allSelectedAreArchives = selectedItemsList.isNotEmpty() &&
+                        selectedItemsList.all {
+                            !it.isDirectory &&
+                                it.extension.lowercase() in setOf(
+                                    "zip", "7z", "tar", "gz", "tgz", "xz", "txz", "bz2", "tbz2", "jar", "apk"
+                                )
+                        }
+                    if (allSelectedAreArchives && onExtractArchives != null) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.Unarchive,
+                            label = "Extract",
+                            testTag = "multiselect_extract",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            onClick = { showExtractDialog = true }
+                        )
+                    }
                 }
             }
         }
@@ -2665,6 +2721,35 @@ fun FileBrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { renameTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    // Batch Rename Dialog
+    if (showBatchRenameDialog) {
+        val renameTargets = browserState.items.filter {
+            it.uriOrPath in browserState.selectedUris && !it.isDirectory
+        }
+        BatchRenameDialog(
+            files = renameTargets,
+            onDismiss = { showBatchRenameDialog = false },
+            onApply = { base, start, pad, keepExt, newExt ->
+                showBatchRenameDialog = false
+                onBatchRenameSelected?.invoke(base, start, pad, keepExt, newExt)
+            }
+        )
+    }
+
+    // Extract Archives Dialog
+    if (showExtractDialog) {
+        val selectedArchives = browserState.items.filter { it.uriOrPath in browserState.selectedUris }
+        ExtractArchivesDialog(
+            archives = selectedArchives,
+            defaultFolder = browserState.currentDirectory?.uriOrPath,
+            onDismiss = { showExtractDialog = false },
+            onExtract = { target ->
+                showExtractDialog = false
+                onExtractArchives?.invoke(selectedArchives, target)
             }
         )
     }
@@ -3559,3 +3644,158 @@ fun NativeZipViewer(
 }
 
 
+
+@Composable
+private fun ExtractArchivesDialog(
+    archives: List<FileReference>,
+    defaultFolder: String?,
+    onDismiss: () -> Unit,
+    onExtract: (String?) -> Unit
+) {
+    var useCustomFolder by remember { mutableStateOf(false) }
+    var customFolder by remember { mutableStateOf(defaultFolder.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Extract ${archives.size} archive(s)") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "Each archive is extracted into its own <name>_extracted folder unless you choose a destination.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !useCustomFolder,
+                        onClick = { useCustomFolder = false },
+                        label = { Text("Next to archive") }
+                    )
+                    FilterChip(
+                        selected = useCustomFolder,
+                        onClick = { useCustomFolder = true },
+                        label = { Text("Custom folder") }
+                    )
+                }
+                if (useCustomFolder) {
+                    OutlinedTextField(
+                        value = customFolder,
+                        onValueChange = { customFolder = it },
+                        label = { Text("Destination folder") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !useCustomFolder || customFolder.isNotBlank(),
+                onClick = { onExtract(if (useCustomFolder) customFolder.trim() else null) }
+            ) { Text("Extract") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+@Composable
+private fun BatchRenameDialog(
+    files: List<FileReference>,
+    onDismiss: () -> Unit,
+    onApply: (String, Int, Int, Boolean, String?) -> Unit
+) {
+    var baseName by remember { mutableStateOf(files.firstOrNull()?.displayName?.substringBeforeLast('.') ?: "file") }
+    var startNumber by remember { mutableStateOf("1") }
+    var padding by remember { mutableStateOf("2") }
+    var keepExtension by remember { mutableStateOf(true) }
+    var newExtension by remember { mutableStateOf("") }
+
+    val preview = remember(files, baseName, startNumber, padding, keepExtension, newExtension) {
+        val start = startNumber.toIntOrNull() ?: 1
+        val pad = (padding.toIntOrNull() ?: 2).coerceIn(1, 6)
+        files.take(4).mapIndexed { index, file ->
+            val ext = if (keepExtension) file.extension else newExtension.trim().removePrefix(".")
+            val numbered = "${baseName.trim().ifBlank { "file" }}${(start + index).toString().padStart(pad, '0')}"
+            "${file.displayName} → $numbered" + if (ext.isBlank()) "" else ".$ext"
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Batch Rename ${files.size} Files") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = baseName,
+                    onValueChange = { baseName = it },
+                    label = { Text("Base name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = startNumber,
+                        onValueChange = { startNumber = it.filter(Char::isDigit) },
+                        label = { Text("Start") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = padding,
+                        onValueChange = { padding = it.filter(Char::isDigit) },
+                        label = { Text("Padding") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = keepExtension, onCheckedChange = { keepExtension = it })
+                    Text("Keep original extension", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (!keepExtension) {
+                    OutlinedTextField(
+                        value = newExtension,
+                        onValueChange = { newExtension = it },
+                        label = { Text("New extension (e.g. jpg)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                HorizontalDivider()
+                Text("Preview", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                preview.forEach { line ->
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (files.size > preview.size) {
+                    Text(
+                        "…and ${files.size - preview.size} more",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    onApply(
+                        baseName,
+                        startNumber.toIntOrNull() ?: 1,
+                        (padding.toIntOrNull() ?: 2).coerceIn(1, 6),
+                        keepExtension,
+                        if (keepExtension) null else newExtension.trim().removePrefix(".")
+                    )
+                }
+            ) { Text("Rename") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

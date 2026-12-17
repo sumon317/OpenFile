@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -980,7 +981,7 @@ fun FileItemGridCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(124.dp)
+                    .aspectRatio(1.05f)
                     .background(
                         if (isSelected) {
                             MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
@@ -1057,7 +1058,7 @@ fun FileItemGridCard(
                             file = file,
                             showThumbnails = showThumbnails,
                             isSelected = isSelected,
-                            badgeSize = 56.dp,
+                            badgeSize = 72.dp,
                             context = context
                         )
                     }

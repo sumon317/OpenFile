@@ -51,7 +51,9 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Folder
@@ -179,6 +181,8 @@ fun SettingsScreen(
     onViewModeChange: (ViewMode) -> Unit,
     onShowThumbnailsChange: (Boolean) -> Unit,
     onShowHiddenChange: (Boolean) -> Unit,
+    onAutoClearCacheChange: (Boolean) -> Unit = {},
+    onClearCache: () -> Unit = {},
     onConfirmDeleteChange: (Boolean) -> Unit,
     onMoveToTrashChange: (Boolean) -> Unit,
     onVerifyChecksumChange: (Boolean) -> Unit,
@@ -791,6 +795,27 @@ fun SettingsScreen(
                             onDismiss = { showNoMediaManager = false }
                         )
                     }
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.CleaningServices,
+                        iconTint = MaterialTheme.colorScheme.tertiary,
+                        title = "Auto-clear Cache on Exit",
+                        subtitle = "Remove temporary preview files when the app leaves recents or is closed",
+                        checked = settings.autoClearCacheOnExit,
+                        onCheckedChange = onAutoClearCacheChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsActionTile(
+                        icon = Icons.Filled.DeleteSweep,
+                        iconTint = MaterialTheme.colorScheme.error,
+                        title = "Clear Cache Now",
+                        subtitle = "Free temporary preview files extracted from archives and external files",
+                        onClick = onClearCache
+                    )
 
                     SettingsCardDivider()
 

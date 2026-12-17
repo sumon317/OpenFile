@@ -1112,6 +1112,10 @@ private fun DestinationRouter(
                 onClearSelection = { viewModel.clearSelection() },
                 onCompressSelected = { name, fmt -> viewModel.createArchiveFromSelection(name, fmt) },
                 onCompressSelectedWithPassword = { name, fmt, pwd -> viewModel.createArchiveFromSelection(name, fmt, pwd) },
+                onExtractArchives = { archives, target -> viewModel.extractArchiveSelection(archives, target) },
+                onBatchRenameSelected = { base, start, pad, keepExt, newExt ->
+                    viewModel.batchRenameSelected(base, start, pad, keepExt, newExt)
+                },
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
                 onToggleNoMedia = { viewModel.toggleFolderMediaVisibility(it) },
                 onExtractArchive = { archiveRef, entries -> viewModel.extractArchiveToFolder(archiveRef, entries) },
@@ -1386,6 +1390,8 @@ private fun DestinationRouter(
                 onViewModeChange = { viewModel.setViewMode(it) },
                 onShowThumbnailsChange = { viewModel.setShowThumbnails(it) },
                 onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
+                onAutoClearCacheChange = { viewModel.setAutoClearCacheOnExit(it) },
+                onClearCache = { viewModel.clearAppCache() },
                 onConfirmDeleteChange = { viewModel.setConfirmBeforeDelete(it) },
                 onMoveToTrashChange = { viewModel.setMoveToTrashByDefault(it) },
                 onVerifyChecksumChange = { viewModel.setVerifyChecksumAfterTransfer(it) },

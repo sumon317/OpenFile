@@ -13,6 +13,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -64,6 +65,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            LaunchedEffect(settings.autoClearCacheOnExit) {
+                com.example.core.storage.EphemeralCachePolicy.autoClearOnExit = settings.autoClearCacheOnExit
+            }
             OpenFileTheme(
                 themeMode = settings.themeMode,
                 dynamicColor = settings.useDynamicColor,
@@ -73,6 +77,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleIncomingIntent(intent)
+        // Bound the ephemeral preview caches on every cold start as well.
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { com.example.core.storage.AppCacheManager.prune(cacheDir) }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -263,6 +271,7 @@ class MainActivity : ComponentActivity() {
             if (imageLoaderConfigured) return
             val appCtx = applicationContext
             val loader = ImageLoader.Builder(appCtx)
+                .components { add(com.example.core.image.HeifDecoder.Factory()) }
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
                         .maxSizePercent(0.25)
@@ -288,6 +297,22 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshStorageVolumes()
         viewModel.refreshShizukuStatus()
         viewModel.onResumeCheckPendingUpdateInstall()
+    }
+
+    override fun onDestroy() {
+        if (isFinishing && !isChangingConfigurations) {
+            com.example.core.storage.EphemeralCachePolicy.applyOnExit(cacheDir)
+        }
+        super.onDestroy()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // TRIM_MEMORY_COMPLETE (or above) is delivered when the app is in the background
+        // and about to be reclaimed - the closest signal to "removed from recents / RAM".
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
+            com.example.core.storage.EphemeralCachePolicy.applyOnExit(cacheDir)
+        }
     }
 
     companion object {

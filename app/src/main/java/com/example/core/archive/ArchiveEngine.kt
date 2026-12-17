@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
+import com.example.core.storage.AppCacheManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -383,6 +384,8 @@ object ArchiveEngine {
                 .take(100)
                 .ifBlank { "entry" }
             val previewDir = File(cacheDir, "zip_entry_preview").apply { mkdirs() }
+            // Keep the ephemeral preview cache bounded before writing a new entry.
+            AppCacheManager.prune(cacheDir)
             val ext = if (sanitizedName.contains('.')) ".${sanitizedName.substringAfterLast('.')}" else ""
             val baseName = sanitizedName.substringBeforeLast('.').ifBlank { "entry" }
             val targetFile = File(previewDir, "${baseName}_${UUID.randomUUID().toString().take(8)}$ext")

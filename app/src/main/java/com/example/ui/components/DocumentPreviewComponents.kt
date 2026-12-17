@@ -233,6 +233,7 @@ fun resolveOrCacheLocalFile(file: FileReference, context: Context): File? {
         if (cacheFile.exists() && cacheFile.length() > 0L) {
             return cacheFile
         }
+        com.example.core.storage.AppCacheManager.prune(context.cacheDir)
         val maxPreviewCacheBytes = 256L * 1024L * 1024L
         var totalCopied = 0L
         val stream = runCatching { context.contentResolver.openInputStream(uri) }.getOrNull()
