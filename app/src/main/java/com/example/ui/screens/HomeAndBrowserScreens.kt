@@ -2277,7 +2277,8 @@ fun FileBrowserScreen(
                                                 if (event.changes.count { it.pressed } >= 2) {
                                                     val zoom = event.calculateZoom()
                                                     if (zoom != 1f) {
-                                                        gridCellSize = (gridCellSize / zoom).coerceIn(88f, 260f)
+                                                        // Fingers apart (zoom > 1) must enlarge the tiles.
+                                                        gridCellSize = (gridCellSize * zoom).coerceIn(88f, 260f)
                                                         event.changes.forEach { ch ->
                                                             if (ch.positionChanged()) ch.consume()
                                                         }
