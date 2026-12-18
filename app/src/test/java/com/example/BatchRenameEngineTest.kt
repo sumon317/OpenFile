@@ -61,6 +61,43 @@ class BatchRenameEngineTest {
     }
 
     @Test
+    fun copyModeKeepsOriginalsAndCreatesRenamedCopies() = runBlocking {
+        val dir = tempDir()
+        try {
+            val a = File(dir, "a.txt").apply { writeText("A") }
+            val b = File(dir, "b.txt").apply { writeText("B") }
+            val request = BatchRenameRequest(baseName = "copy", replaceOriginal = false)
+            val plan = BatchRenameEngine.buildPlan(listOf(a, b), request)
+            // Targets must never collide with the originals, which stay on disk.
+            assertTrue(plan.none { it.target.exists() })
+            val result = BatchRenameEngine.execute(plan, replaceOriginal = false)
+            assertEquals(2, result.renamed)
+            assertTrue(result.failures.isEmpty())
+            assertEquals("A", a.readText())
+            assertEquals("B", b.readText())
+            assertEquals("A", File(dir, "copy01.txt").readText())
+            assertEquals("B", File(dir, "copy02.txt").readText())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun copyModeSuffixesWhenTargetEqualsItsOwnSource() {
+        val dir = tempDir()
+        try {
+            val source = File(dir, "copy01.txt").apply { writeText("self") }
+            val plan = BatchRenameEngine.buildPlan(
+                listOf(source),
+                BatchRenameRequest(baseName = "copy", replaceOriginal = false)
+            )
+            assertTrue(plan[0].target.name != source.name)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun executeRenamesSwappedNamesWithoutClobbering() = runBlocking {
         val dir = tempDir()
         try {

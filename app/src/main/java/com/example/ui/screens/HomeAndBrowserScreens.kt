@@ -1013,7 +1013,7 @@ fun FileBrowserScreen(
     onCompressSelected: (String, ArchiveCreationFormat) -> Unit,
     onCompressSelectedWithPassword: ((String, ArchiveCreationFormat, String?) -> Unit)? = null,
     onExtractArchives: ((List<FileReference>, String?) -> Unit)? = null,
-    onBatchRenameSelected: ((String, Int, Int, Boolean, String?) -> Unit)? = null,
+    onBatchRenameSelected: ((String, Int, Int, Boolean, String?, Boolean) -> Unit)? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
     onToggleNoMedia: ((FileReference) -> Unit)? = null,
     onExtractArchive: (FileReference, Set<String>?) -> Unit,
@@ -2734,9 +2734,9 @@ fun FileBrowserScreen(
         BatchRenameDialog(
             files = renameTargets,
             onDismiss = { showBatchRenameDialog = false },
-            onApply = { base, start, pad, keepExt, newExt ->
+            onApply = { base, start, pad, keepExt, newExt, replaceOriginal ->
                 showBatchRenameDialog = false
-                onBatchRenameSelected?.invoke(base, start, pad, keepExt, newExt)
+                onBatchRenameSelected?.invoke(base, start, pad, keepExt, newExt, replaceOriginal)
             }
         )
     }
@@ -3703,13 +3703,14 @@ private fun ExtractArchivesDialog(
 private fun BatchRenameDialog(
     files: List<FileReference>,
     onDismiss: () -> Unit,
-    onApply: (String, Int, Int, Boolean, String?) -> Unit
+    onApply: (String, Int, Int, Boolean, String?, Boolean) -> Unit
 ) {
     var baseName by remember { mutableStateOf(files.firstOrNull()?.displayName?.substringBeforeLast('.') ?: "file") }
     var startNumber by remember { mutableStateOf("1") }
     var padding by remember { mutableStateOf("2") }
     var keepExtension by remember { mutableStateOf(true) }
     var newExtension by remember { mutableStateOf("") }
+    var replaceOriginal by remember { mutableStateOf(true) }
 
     val preview = remember(files, baseName, startNumber, padding, keepExtension, newExtension) {
         val start = startNumber.toIntOrNull() ?: 1
@@ -3762,6 +3763,17 @@ private fun BatchRenameDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = replaceOriginal, onCheckedChange = { replaceOriginal = it })
+                    Text("Replace original files", style = MaterialTheme.typography.bodyMedium)
+                }
+                if (!replaceOriginal) {
+                    Text(
+                        "Originals are kept; renamed copies are created next to them.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 HorizontalDivider()
                 Text("Preview", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 preview.forEach { line ->
@@ -3790,7 +3802,8 @@ private fun BatchRenameDialog(
                         startNumber.toIntOrNull() ?: 1,
                         (padding.toIntOrNull() ?: 2).coerceIn(1, 6),
                         keepExtension,
-                        if (keepExtension) null else newExtension.trim().removePrefix(".")
+                        if (keepExtension) null else newExtension.trim().removePrefix("."),
+                        replaceOriginal
                     )
                 }
             ) { Text("Rename") }

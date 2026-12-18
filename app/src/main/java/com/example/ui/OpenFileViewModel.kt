@@ -3829,14 +3829,16 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     /**
      * Renames the selected files with a numbered pattern, optional padding and
-     * extension control.
+     * extension control. When [replaceOriginal] is false the originals are kept and
+     * renamed copies are created instead.
      */
     fun batchRenameSelected(
         baseName: String,
         startNumber: Int,
         padding: Int,
         keepExtension: Boolean,
-        newExtension: String?
+        newExtension: String?,
+        replaceOriginal: Boolean = true
     ) {
         val items = getSelectedFileReferences().filter { !it.isDirectory }
         if (items.isEmpty()) {
@@ -3849,17 +3851,19 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 startNumber = startNumber,
                 padding = padding,
                 keepExtension = keepExtension,
-                newExtension = newExtension.orEmpty()
+                newExtension = newExtension.orEmpty(),
+                replaceOriginal = replaceOriginal
             )
             val plan = BatchRenameEngine.buildPlan(items.map { File(it.uriOrPath) }, request)
-            val result = BatchRenameEngine.execute(plan)
+            val result = BatchRenameEngine.execute(plan, replaceOriginal)
             clearSelection()
             refreshCurrentDirectory()
+            val action = if (replaceOriginal) "Renamed" else "Copied"
             showStatus(
                 if (result.failures.isEmpty()) {
-                    "Renamed ${result.renamed} file(s)"
+                    "$action ${result.renamed} file(s)"
                 } else {
-                    "Renamed ${result.renamed} file(s); failed: ${result.failures.joinToString(", ").take(120)}"
+                    "$action ${result.renamed} file(s); failed: ${result.failures.joinToString(", ").take(120)}"
                 }
             )
         }

@@ -13,7 +13,12 @@ data class BatchRenameRequest(
     val padding: Int = 2,
     val keepExtension: Boolean = true,
     /** Used only when [keepExtension] is false; without the dot. */
-    val newExtension: String = ""
+    val newExtension: String = "",
+    /**
+     * true: the originals are renamed in place. false: the originals are kept and
+     * renamed copies are created next to them.
+     */
+    val replaceOriginal: Boolean = true
 )
 
 /** One planned rename (all paths absolute). */
@@ -61,11 +66,19 @@ object BatchRenameEngine {
             var suffix = 1
             while (true) {
                 val candidatePath = runCatching { candidate.canonicalPath }.getOrNull()
-                val clashesWithBatch = candidatePath in usedTargets
-                // A target may equal its own source (no-op) but must not clobber other files
-                val clashesWithExisting = candidate.exists() && candidatePath !in sourcePaths
-                if (!clashesWithBatch && !clashesWithExisting && candidatePath != source.canonicalPath) break
-                if (candidatePath == source.canonicalPath) break
+                val clashesWithBatch = candidatePath != null && candidatePath in usedTargets
+                val isSelfTarget = candidatePath != null && candidatePath == source.canonicalPath
+                val clashesWithExisting = if (request.replaceOriginal) {
+                    // Renaming: a target may equal its own source (no-op) but must not
+                    // clobber other files outside the batch.
+                    candidate.exists() && !isSelfTarget && candidatePath !in sourcePaths
+                } else {
+                    // Copying: the originals stay in place, so any existing path is a clash.
+                    candidate.exists()
+                }
+                val allowed = !clashesWithBatch && !clashesWithExisting &&
+                    (request.replaceOriginal || !isSelfTarget)
+                if (allowed) break
                 candidate = File(parent, "${numbered}_$suffix" + if (extension.isBlank()) "" else ".$extension")
                 suffix++
             }
@@ -76,14 +89,40 @@ object BatchRenameEngine {
     }
 
     /**
-     * Executes [plan]. Renames through temporary names when targets overlap sources so
-     * chains (a→b, b→c) cannot clobber each other.
+     * Executes [plan]. With [replaceOriginal] the originals are renamed (through temporary
+     * names when targets overlap sources so chains (a→b, b→c) cannot clobber each other);
+     * otherwise renamed copies are created and the originals are left untouched.
      */
-    suspend fun execute(plan: List<BatchRenameItem>): BatchRenameResult = withContext(Dispatchers.IO) {
+    suspend fun execute(
+        plan: List<BatchRenameItem>,
+        replaceOriginal: Boolean = true
+    ): BatchRenameResult = withContext(Dispatchers.IO) {
         val effective = plan.filter {
             runCatching { it.source.canonicalPath != it.target.canonicalPath }.getOrDefault(true)
         }
         if (effective.isEmpty()) return@withContext BatchRenameResult(0, emptyList())
+
+        if (!replaceOriginal) {
+            val failures = mutableListOf<String>()
+            var copied = 0
+            for (item in effective) {
+                coroutineContext.ensureActive()
+                val ok = runCatching {
+                    if (item.target.exists()) {
+                        false
+                    } else {
+                        item.source.copyTo(item.target)
+                        true
+                    }
+                }.getOrDefault(false)
+                if (ok) {
+                    copied++
+                } else {
+                    failures += "${item.source.name}: copy failed"
+                }
+            }
+            return@withContext BatchRenameResult(copied, failures)
+        }
 
         val sourcePaths = effective.mapNotNull { runCatching { it.source.canonicalPath }.getOrNull() }.toSet()
         val needsStaging = effective.any {

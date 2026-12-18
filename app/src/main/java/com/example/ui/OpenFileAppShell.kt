@@ -1113,8 +1113,8 @@ private fun DestinationRouter(
                 onCompressSelected = { name, fmt -> viewModel.createArchiveFromSelection(name, fmt) },
                 onCompressSelectedWithPassword = { name, fmt, pwd -> viewModel.createArchiveFromSelection(name, fmt, pwd) },
                 onExtractArchives = { archives, target -> viewModel.extractArchiveSelection(archives, target) },
-                onBatchRenameSelected = { base, start, pad, keepExt, newExt ->
-                    viewModel.batchRenameSelected(base, start, pad, keepExt, newExt)
+                onBatchRenameSelected = { base, start, pad, keepExt, newExt, replaceOriginal ->
+                    viewModel.batchRenameSelected(base, start, pad, keepExt, newExt, replaceOriginal)
                 },
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
                 onToggleNoMedia = { viewModel.toggleFolderMediaVisibility(it) },
