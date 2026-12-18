@@ -25,6 +25,13 @@ import java.io.FileOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
+/** Progress of a multi-app APK export, surfaced by the Applications screen. */
+data class AppApkExportProgress(
+    val completed: Int,
+    val total: Int,
+    val currentApp: String
+)
+
 /**
  * Manages installed application discovery, APK metadata inspection, APK sharing,
  * and native Android PackageInstaller invocation.

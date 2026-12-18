@@ -1206,6 +1206,7 @@ private fun DestinationRouter(
             val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
             val includeSystemApps by viewModel.includeSystemApps.collectAsStateWithLifecycle()
             val isLoadingApps by viewModel.isLoadingApps.collectAsStateWithLifecycle()
+            val appApkExportProgress by viewModel.appApkExportProgress.collectAsStateWithLifecycle()
             ApplicationsScreen(
                 apps = installedApps,
                 includeSystemApps = includeSystemApps,
@@ -1222,7 +1223,9 @@ private fun DestinationRouter(
                     viewModel.appManager.shareApkOrFile(apkFile)
                         .onFailure { viewModel.showStatus("Cannot share APK: ${it.message}") }
                 },
-                onBackupApk = { app, folder -> viewModel.backupAppApk(app, folder) }
+                onExportApks = { appsToExport, folder -> viewModel.exportAppApks(appsToExport, folder) },
+                exportProgress = appApkExportProgress,
+                onCancelExport = { viewModel.cancelAppApkExport() }
             )
         }
 

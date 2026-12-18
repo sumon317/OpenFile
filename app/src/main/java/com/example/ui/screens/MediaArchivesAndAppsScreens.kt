@@ -10,6 +10,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -111,6 +113,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.core.archive.ArchiveCreationFormat
+import com.example.core.apps.AppApkExportProgress
 import com.example.core.database.BookmarkEntity
 import com.example.core.database.TrashItemEntity
 import com.example.core.datastore.AppSettingsState
@@ -1629,6 +1632,7 @@ private fun DuplicateFilesTab(
 /**
  * Installed Application & APK Manager Screen.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ApplicationsScreen(
     apps: List<InstalledAppInfo>,
@@ -1638,10 +1642,12 @@ fun ApplicationsScreen(
     onLaunchApp: (String) -> Unit,
     onOpenAppInfo: (String) -> Unit,
     onShareApk: (File) -> Unit,
-    onBackupApk: ((InstalledAppInfo, String) -> Unit)? = null
+    onExportApks: ((List<InstalledAppInfo>, String) -> Unit)? = null,
+    exportProgress: AppApkExportProgress? = null,
+    onCancelExport: (() -> Unit)? = null
 ) {
     var searchQuery by remember { mutableStateOf("") }
-    var backupTarget by remember { mutableStateOf<InstalledAppInfo?>(null) }
+    var exportTargets by remember { mutableStateOf<List<InstalledAppInfo>?>(null) }
     var backupFolder by rememberSaveable {
         mutableStateOf(
             File(android.os.Environment.getExternalStorageDirectory(), "Download/AppBackups").absolutePath
@@ -1661,34 +1667,41 @@ fun ApplicationsScreen(
     }
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
 
-    backupTarget?.let { target ->
+    exportTargets?.let { targets ->
         AlertDialog(
-            onDismissRequest = { backupTarget = null },
-            title = { Text("Back up APK") },
+            onDismissRequest = { exportTargets = null },
+            title = { Text(if (targets.size == 1) "Export APK" else "Export ${targets.size} APKs") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Save the installed APK of '${target.appName}' to this folder:" +
-                            if (target.canShareApk) "" else " (split installs are saved as one .apks archive)",
+                        (if (targets.size == 1) {
+                            "Save the installed APK of '${targets.first().appName}'"
+                        } else {
+                            "Save the installed APKs of ${targets.size} apps"
+                        }) + " to this folder:" +
+                            if (targets.any { !it.canShareApk }) " (split installs are saved as one .apks archive)" else "",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     OutlinedTextField(
                         value = backupFolder,
                         onValueChange = { backupFolder = it },
-                        label = { Text("Backup folder") },
+                        label = { Text("Export folder") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onBackupApk?.invoke(target, backupFolder.trim())
-                    backupTarget = null
-                }) { Text("Backup") }
+                TextButton(
+                    enabled = backupFolder.isNotBlank(),
+                    onClick = {
+                        onExportApks?.invoke(targets, backupFolder.trim())
+                        exportTargets = null
+                    }
+                ) { Text("Export") }
             },
             dismissButton = {
-                TextButton(onClick = { backupTarget = null }) { Text("Cancel") }
+                TextButton(onClick = { exportTargets = null }) { Text("Cancel") }
             }
         )
     }
@@ -1718,6 +1731,57 @@ fun ApplicationsScreen(
                 onClick = { onToggleSystemApps(!includeSystemApps) },
                 label = { Text("System Apps") }
             )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "${filtered.size} app(s)",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
+            )
+            if (exportProgress != null) {
+                TextButton(onClick = { onCancelExport?.invoke() }) { Text("Cancel") }
+            }
+            OutlinedButton(
+                onClick = { exportTargets = filtered },
+                enabled = filtered.isNotEmpty() && exportProgress == null && onExportApks != null
+            ) {
+                Icon(Icons.Filled.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Export All")
+            }
+        }
+
+        if (exportProgress != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Exporting ${exportProgress.currentApp} " +
+                        "(${(exportProgress.completed + 1).coerceAtMost(exportProgress.total)}/${exportProgress.total})",
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                LinearProgressIndicator(
+                    progress = {
+                        if (exportProgress.total <= 0) 0f
+                        else exportProgress.completed.toFloat() / exportProgress.total
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         HorizontalDivider()
 
@@ -1793,14 +1857,14 @@ fun ApplicationsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 TextButton(onClick = { onOpenAppInfo(app.packageName) }) {
                                     Icon(Icons.Filled.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("App Info")
+                                    Text("Info")
                                 }
                                 if (app.canShareApk) {
                                     TextButton(onClick = { onShareApk(File(app.apkPath)) }) {
@@ -1809,13 +1873,15 @@ fun ApplicationsScreen(
                                         Text("Share APK")
                                     }
                                 }
-                                if (onBackupApk != null) {
-                                    IconButton(onClick = { backupTarget = app }) {
+                                if (onExportApks != null) {
+                                    TextButton(onClick = { exportTargets = listOf(app) }) {
                                         Icon(
                                             imageVector = Icons.Filled.Archive,
-                                            contentDescription = "Back up APK",
+                                            contentDescription = null,
                                             modifier = Modifier.size(16.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Export APK")
                                     }
                                 }
                                 TextButton(onClick = { onLaunchApp(app.packageName) }) {

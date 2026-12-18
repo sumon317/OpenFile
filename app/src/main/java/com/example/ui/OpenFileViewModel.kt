@@ -9,6 +9,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.apps.ApkInstallSessionReceiver
+import com.example.core.apps.AppApkExportProgress
 import com.example.core.apps.AppManagerEngine
 import com.example.core.archive.ArchiveCreationFormat
 import com.example.core.archive.ArchiveEngine
@@ -4037,23 +4038,53 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private val _appApkExportProgress = MutableStateFlow<AppApkExportProgress?>(null)
+    val appApkExportProgress: StateFlow<AppApkExportProgress?> = _appApkExportProgress.asStateFlow()
+    private var appApkExportJob: Job? = null
+
     /**
-     * Backs up the installed APK(s) of [app] into [targetFolderPath].
+     * Exports the installed APK(s) of [apps] into [targetFolderPath], reporting per-app progress.
      * Split installs are saved as a single `.apks` archive.
      */
-    fun backupAppApk(app: InstalledAppInfo, targetFolderPath: String) {
-        viewModelScope.launch {
-            val result = appManager.backupInstalledApp(app.packageName, File(targetFolderPath))
-            result
-                .onSuccess { files ->
-                    val saved = files.firstOrNull()
-                    showStatus(
-                        if (saved != null) "Backed up '${app.appName}' to ${saved.absolutePath}"
-                        else "Backed up '${app.appName}'"
-                    )
-                }
-                .onFailure { showStatus("Backup failed: ${it.message ?: "unknown error"}") }
+    fun exportAppApks(apps: List<InstalledAppInfo>, targetFolderPath: String) {
+        val targets = apps.distinctBy { it.packageName }
+        if (targets.isEmpty()) {
+            showStatus("No apps to export")
+            return
         }
+        val folder = File(targetFolderPath.trim())
+        appApkExportJob?.cancel()
+        appApkExportJob = viewModelScope.launch {
+            var exported = 0
+            val failures = mutableListOf<String>()
+            try {
+                targets.forEachIndexed { index, app ->
+                    _appApkExportProgress.value = AppApkExportProgress(index, targets.size, app.appName)
+                    appManager.backupInstalledApp(app.packageName, folder)
+                        .onSuccess { exported++ }
+                        .onFailure { failures += app.appName }
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } finally {
+                _appApkExportProgress.value = null
+                appApkExportJob = null
+            }
+            val destination = folder.absolutePath
+            showStatus(
+                when {
+                    failures.isEmpty() -> "Exported $exported APK(s) to $destination"
+                    exported == 0 -> "Export failed for ${failures.size} app(s)"
+                    else -> "Exported $exported APK(s); failed ${failures.size}: ${failures.take(3).joinToString(", ")}"
+                }
+            )
+        }
+    }
+
+    fun cancelAppApkExport() {
+        appApkExportJob?.cancel()
+        appApkExportJob = null
+        _appApkExportProgress.value = null
     }
 
     // ---------------------------------------------------------------------------------------------
