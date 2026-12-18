@@ -2,6 +2,7 @@ package com.example.core.dictionary
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteStatement
 import android.util.JsonReader
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import java.io.BufferedInputStream
+import java.io.BufferedReader
 import java.io.File
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -49,10 +51,64 @@ data class DictionaryDefinitionResult(
     val isOffline: Boolean = true
 )
 
+/** One lemma sense parsed out of a WordNet data file line. */
+internal data class WordNetEntry(
+    val word: String,
+    val partOfSpeech: String,
+    val definition: String,
+    val example: String?
+)
+
+private val WORDNET_WHITESPACE = Regex("\\s+")
+private val WORDNET_EXAMPLE = Regex(";\\s*\"([^\"]*)\"")
+
+/**
+ * Parses one line of a WordNet data file (data.noun / data.verb / data.adj / data.adv)
+ * into one entry per lemma in the synset. Header/license lines yield an empty list.
+ */
+internal fun parseWordNetLine(line: String): List<WordNetEntry> {
+    if (line.isEmpty() || line.startsWith("  ")) return emptyList()
+    val glossIndex = line.indexOf('|')
+    if (glossIndex < 0) return emptyList()
+    val tokens = line.substring(0, glossIndex).trim().split(WORDNET_WHITESPACE)
+    if (tokens.size < 5) return emptyList()
+    val partOfSpeech = when (tokens[2]) {
+        "n" -> "noun"
+        "v" -> "verb"
+        "a", "s" -> "adjective"
+        "r" -> "adverb"
+        else -> return emptyList()
+    }
+    val wordCount = tokens[3].toIntOrNull(16) ?: return emptyList()
+    val words = ArrayList<String>(wordCount)
+    for (i in 0 until wordCount) {
+        val lemma = tokens.getOrNull(4 + i * 2)
+            ?.replace('_', ' ')
+            ?.trim()
+            ?.lowercase(Locale.US)
+            ?: break
+        if (lemma.isNotEmpty()) words.add(lemma)
+    }
+    if (words.isEmpty()) return emptyList()
+
+    val gloss = line.substring(glossIndex + 1).trim()
+    val exampleMatch = WORDNET_EXAMPLE.find(gloss)
+    val definition = gloss
+        .substring(0, exampleMatch?.range?.first ?: gloss.length)
+        .trim()
+        .trimEnd(';')
+        .trim()
+    if (definition.isEmpty()) return emptyList()
+    val example = exampleMatch?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+    return words.map { WordNetEntry(it, partOfSpeech, definition, example) }
+}
+
 /**
  * Real offline + online English dictionary engine.
- * - Offline: downloads public-domain Webster's Unabridged English Dictionary JSON over HTTPS
- *   and indexes ~100,000+ entries into a fast local SQLite database (`english_dict.db`).
+ * - Offline: downloads the Princeton WordNet 3.1 database files over HTTPS and indexes
+ *   ~150,000 lemmas with part of speech, definitions and usage examples into a local
+ *   SQLite database (`english_dict.db`). Falls back to Webster's Unabridged JSON mirrors
+ *   when WordNet cannot be fetched.
  * - Online: queries `api.dictionaryapi.dev` for phonetics, part of speech, definitions, and examples.
  * - Web: builds a direct browser definition URL for any word or phrase.
  */
@@ -66,6 +122,8 @@ class DictionaryEngine(
 ) {
 
     companion object {
+        private const val WORDNET_BASE_URL = "https://raw.githubusercontent.com/moos/wordnet-db/master/dict/"
+        private val WORDNET_DATA_FILES = listOf("data.adj", "data.adv", "data.noun", "data.verb")
         private val DICTIONARY_SOURCE_URLS = listOf(
             "https://raw.githubusercontent.com/matthewreagan/WebstersEnglishDictionary/master/dictionary_compact.json",
             "https://raw.githubusercontent.com/adambom/dictionary/master/dictionary.json"
@@ -73,8 +131,56 @@ class DictionaryEngine(
         private const val ONLINE_DICTIONARY_API_BASE = "https://api.dictionaryapi.dev/api/v2/entries/en/"
         private const val MAX_DICTIONARY_DOWNLOAD_BYTES = 64L * 1024L * 1024L
 
+        private const val ENTRY_INSERT =
+            "INSERT OR IGNORE INTO entries (word, pos, definition, example) VALUES (?, ?, ?, ?)"
+        private const val CREATE_ENTRIES_TABLE = """
+            CREATE TABLE IF NOT EXISTS entries (
+                word TEXT NOT NULL,
+                pos TEXT,
+                definition TEXT NOT NULL,
+                example TEXT
+            )
+        """
+        private const val CREATE_ENTRIES_INDEX =
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_word_def ON entries(word, pos, definition)"
+        private const val MAX_DEFINITIONS_PER_SENSE = 8
+        private const val MAX_ROWS_PER_LOOKUP = 60
+
+        /** Common irregular inflections mapped to their dictionary headword. */
+        private val IRREGULAR_FORMS = mapOf(
+            "went" to "go", "gone" to "go", "children" to "child", "men" to "man",
+            "women" to "woman", "teeth" to "tooth", "feet" to "foot", "mice" to "mouse",
+            "geese" to "goose", "people" to "person", "better" to "good", "best" to "good",
+            "worse" to "bad", "worst" to "bad", "was" to "be", "were" to "be", "been" to "be",
+            "is" to "be", "are" to "be", "am" to "be", "has" to "have", "had" to "have",
+            "did" to "do", "done" to "do", "does" to "do", "ate" to "eat", "eaten" to "eat",
+            "gave" to "give", "given" to "give", "took" to "take", "taken" to "take",
+            "came" to "come", "saw" to "see", "seen" to "see", "made" to "make",
+            "said" to "say", "told" to "tell", "thought" to "think", "bought" to "buy",
+            "brought" to "bring", "caught" to "catch", "taught" to "teach", "ran" to "run",
+            "sat" to "sit", "stood" to "stand", "understood" to "understand",
+            "wrote" to "write", "written" to "write", "spoke" to "speak", "spoken" to "speak",
+            "broke" to "break", "broken" to "break", "fell" to "fall", "fallen" to "fall",
+            "felt" to "feel", "left" to "leave", "lost" to "lose", "met" to "meet",
+            "paid" to "pay", "sold" to "sell", "sent" to "send", "spent" to "spend",
+            "won" to "win", "knew" to "know", "known" to "know", "grew" to "grow",
+            "grown" to "grow", "drew" to "draw", "drawn" to "draw", "flew" to "fly",
+            "flown" to "fly", "drove" to "drive", "driven" to "drive", "rose" to "rise",
+            "risen" to "rise", "led" to "lead", "held" to "hold", "kept" to "keep",
+            "slept" to "sleep", "wore" to "wear", "worn" to "wear", "chose" to "choose",
+            "chosen" to "choose", "became" to "become", "began" to "begin", "begun" to "begin",
+            "drank" to "drink", "drunk" to "drink", "swam" to "swim", "swum" to "swim",
+            "threw" to "throw", "thrown" to "throw", "woke" to "wake", "woken" to "wake",
+            "hid" to "hide", "hidden" to "hide", "bit" to "bite", "bitten" to "bite",
+            "beat" to "beat", "beaten" to "beat", "bore" to "bear", "borne" to "bear",
+            "found" to "find", "hung" to "hang", "stuck" to "stick", "struck" to "strike",
+            "sought" to "seek", "fought" to "fight", "shot" to "shoot", "got" to "get",
+            "gotten" to "get", "forgot" to "forget", "forgotten" to "forget"
+        )
+
         fun normalizeWord(raw: String): String {
             return raw.trim()
+                .replace('\u2019', '\'')
                 .trim { ch -> !ch.isLetterOrDigit() && ch != '\'' && ch != '-' }
                 .lowercase(Locale.US)
         }
@@ -92,9 +198,15 @@ class DictionaryEngine(
             out.add(w)
             if (w.endsWith("'s") && w.length > 3) out.add(w.dropLast(2))
             if (w.endsWith("ies") && w.length > 4) out.add(w.dropLast(3) + "y")
+            if (w.endsWith("ves") && w.length > 4) {
+                out.add(w.dropLast(3) + "f")
+                out.add(w.dropLast(3) + "fe")
+            }
             if (w.endsWith("es") && w.length > 3) out.add(w.dropLast(2))
             if (w.endsWith("s") && w.length > 2 && !w.endsWith("ss")) out.add(w.dropLast(1))
             if (w.endsWith("ied") && w.length > 4) out.add(w.dropLast(3) + "y")
+            if (w.endsWith("ier") && w.length > 4) out.add(w.dropLast(3) + "y")
+            if (w.endsWith("iest") && w.length > 5) out.add(w.dropLast(4) + "y")
             if (w.endsWith("ed") && w.length > 3) {
                 val base = w.dropLast(2)
                 out.add(base)
@@ -120,8 +232,16 @@ class DictionaryEngine(
                 out.add(w.dropLast(3))
                 out.add(w.dropLast(2))
             }
+            if (w.endsWith("men") && w.length > 4) out.add(w.dropLast(3) + "man")
+            // Resolve irregular inflections of the word itself or of a derived stem.
+            out.toList().forEach { form -> IRREGULAR_FORMS[form]?.let { out.add(it) } }
             return out.toList()
         }
+    }
+
+    private class SenseBucket {
+        val definitions = mutableListOf<String>()
+        val examples = mutableListOf<String>()
     }
 
     private val dictDir: File
@@ -150,27 +270,49 @@ class DictionaryEngine(
         if (!file.exists() || file.length() <= 0L) {
             return DictionaryStatus(isDownloaded = false)
         }
-        val count = runCatching {
+        var count = 0
+        var hasPosColumn = false
+        runCatching {
             SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                hasPosColumn = runCatching {
+                    db.rawQuery("PRAGMA table_info(entries)", null).use { cursor ->
+                        val nameIndex = cursor.getColumnIndex("name")
+                        var found = false
+                        while (cursor.moveToNext()) {
+                            if (nameIndex >= 0 && cursor.getString(nameIndex) == "pos") {
+                                found = true
+                                break
+                            }
+                        }
+                        found
+                    }
+                }.getOrDefault(false)
                 db.rawQuery("SELECT COUNT(*) FROM entries", null).use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getInt(0) else 0
+                    if (cursor.moveToFirst()) count = cursor.getInt(0)
                 }
             }
-        }.getOrDefault(0)
-        return if (count > 0) {
-            DictionaryStatus(
-                isDownloaded = true,
+        }
+        if (count <= 0) return DictionaryStatus(isDownloaded = false)
+        if (!hasPosColumn) {
+            // Legacy Webster's database from an older app version - the modern
+            // WordNet database has to be downloaded once to replace it.
+            return DictionaryStatus(
+                isDownloaded = false,
                 wordCount = count,
                 sizeBytes = file.length(),
-                statusMessage = "Offline English Dictionary ready"
+                statusMessage = "Dictionary update available - download the improved offline dictionary"
             )
-        } else {
-            DictionaryStatus(isDownloaded = false)
         }
+        return DictionaryStatus(
+            isDownloaded = true,
+            wordCount = count,
+            sizeBytes = file.length(),
+            statusMessage = "Offline English Dictionary ready"
+        )
     }
 
     /**
-     * Downloads the public-domain Webster's English Dictionary and indexes it locally into SQLite.
+     * Downloads WordNet (with Webster's JSON mirrors as fallback) and indexes it locally.
      */
     suspend fun downloadOfflineDictionary(): Result<DictionaryStatus> = withContext(Dispatchers.IO) {
         downloadMutex.withLock {
@@ -183,6 +325,15 @@ class DictionaryEngine(
                 )
 
                 var lastError: Throwable? = null
+                try {
+                    return@runCatching downloadAndIndexWordNet()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    lastError = t
+                }
+
+                // Fallback: Webster's Unabridged JSON mirrors.
                 for (url in DICTIONARY_SOURCE_URLS) {
                     coroutineContext.ensureActive()
                     try {
@@ -204,7 +355,6 @@ class DictionaryEngine(
                                 val frac = if (contentLength > 0L) {
                                     0.08f + (bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f) * 0.88f
                                 } else {
-                                    // Typical compact JSON is ~10 MB
                                     0.08f + (bytesRead.toFloat() / 10_500_000f).coerceIn(0f, 0.88f)
                                 }
                                 _status.value = _status.value.copy(
@@ -244,42 +394,139 @@ class DictionaryEngine(
         }
     }
 
+    private suspend fun downloadAndIndexWordNet(): DictionaryStatus {
+        val tempDb = prepareTempDatabaseFile()
+        try {
+            var inserted = 0
+            SQLiteDatabase.openOrCreateDatabase(tempDb, null).use { db ->
+                configureBulkImport(db)
+                createEntriesSchema(db)
+                val stmt = db.compileStatement(ENTRY_INSERT)
+                db.beginTransaction()
+                try {
+                    WORDNET_DATA_FILES.forEachIndexed { index, fileName ->
+                        coroutineContext.ensureActive()
+                        _status.value = _status.value.copy(
+                            progressFraction = 0.05f + 0.9f * (index.toFloat() / WORDNET_DATA_FILES.size),
+                            statusMessage = "Downloading WordNet dictionary (${index + 1}/${WORDNET_DATA_FILES.size})..."
+                        )
+                        val request = Request.Builder()
+                            .url(WORDNET_BASE_URL + fileName)
+                            .header("User-Agent", "OpenFile-Android")
+                            .build()
+                        httpClient.newCall(request).execute().use { response ->
+                            if (!response.isSuccessful) {
+                                throw IllegalStateException("HTTP ${response.code} downloading $fileName")
+                            }
+                            val body = response.body ?: throw IllegalStateException("Empty response for $fileName")
+                            val contentLength = body.contentLength()
+                            val counting = CountingInputStream(body.byteStream()) { bytesRead ->
+                                val fileFraction = if (contentLength > 0L) {
+                                    (bytesRead.toFloat() / contentLength.toFloat()).coerceIn(0f, 1f)
+                                } else {
+                                    0f
+                                }
+                                val overall = (index + fileFraction) / WORDNET_DATA_FILES.size
+                                _status.value = _status.value.copy(
+                                    progressFraction = (0.05f + overall * 0.9f).coerceIn(0.05f, 0.95f)
+                                )
+                            }
+                            inserted += indexWordNetStream(db, stmt, counting)
+                        }
+                    }
+                    require(inserted > 0) { "Dictionary contained 0 valid entries" }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                    stmt.close()
+                }
+            }
+            swapInDatabase(tempDb)
+            val finalStatus = readCurrentStatus().copy(
+                isDownloading = false,
+                progressFraction = 1f,
+                statusMessage = "Offline English Dictionary installed",
+                errorMessage = null
+            )
+            _status.value = finalStatus
+            return finalStatus
+        } catch (t: Throwable) {
+            runCatching { tempDb.delete() }
+            throw t
+        }
+    }
+
+    private suspend fun indexWordNetStream(
+        db: SQLiteDatabase,
+        stmt: SQLiteStatement,
+        input: InputStream
+    ): Int {
+        var inserted = 0
+        var lineCount = 0
+        BufferedReader(InputStreamReader(input, Charsets.UTF_8), 64 * 1024).use { reader ->
+            while (true) {
+                if (lineCount++ % 512 == 0) coroutineContext.ensureActive()
+                val line = reader.readLine() ?: break
+                for (entry in parseWordNetLine(line)) {
+                    stmt.bindString(1, entry.word)
+                    stmt.bindString(2, entry.partOfSpeech)
+                    stmt.bindString(3, entry.definition)
+                    if (entry.example != null) stmt.bindString(4, entry.example) else stmt.bindNull(4)
+                    if (stmt.executeInsert() != -1L) inserted++
+                }
+            }
+        }
+        return inserted
+    }
+
+    /**
+     * Indexes WordNet data file streams (used by unit tests to verify offline indexing
+     * without network access) and atomically swaps the result into place.
+     */
+    suspend fun indexFromWordNetStreams(streams: List<InputStream>): Int = withContext(Dispatchers.IO) {
+        val tempDb = prepareTempDatabaseFile()
+        try {
+            var inserted = 0
+            SQLiteDatabase.openOrCreateDatabase(tempDb, null).use { db ->
+                configureBulkImport(db)
+                createEntriesSchema(db)
+                val stmt = db.compileStatement(ENTRY_INSERT)
+                db.beginTransaction()
+                try {
+                    streams.forEach { stream -> inserted += indexWordNetStream(db, stmt, stream) }
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                    stmt.close()
+                }
+            }
+            if (inserted <= 0) {
+                tempDb.delete()
+                return@withContext 0
+            }
+            swapInDatabase(tempDb)
+            refreshStatus()
+            inserted
+        } catch (t: Throwable) {
+            runCatching { tempDb.delete() }
+            throw t
+        }
+    }
+
     /**
      * Streams a JSON object (`{ "word": "definition", ... }`) into a fresh SQLite database
      * and atomically swaps it into place. Exposed as internal/public so unit tests can verify
      * offline indexing without requiring network access.
      */
     suspend fun indexFromJsonStream(inputStream: InputStream): Int = withContext(Dispatchers.IO) {
-        val tempDb = File(dictDir, "english_dict.tmp.db")
-        if (tempDb.exists()) tempDb.delete()
-        File(dictDir, "english_dict.tmp.db-journal").delete()
-        File(dictDir, "english_dict.tmp.db-wal").delete()
-        File(dictDir, "english_dict.tmp.db-shm").delete()
-
-        var inserted = 0
+        val tempDb = prepareTempDatabaseFile()
         try {
-            val db = SQLiteDatabase.openOrCreateDatabase(tempDb, null)
-            db.use { sqlite ->
-                // PRAGMA statements that return a result row (e.g. journal_mode) must use rawQuery
-                // on Android's SQLiteDatabase; execSQL throws SQLiteException on result-returning PRAGMAs.
-                runCatching {
-                    sqlite.rawQuery("PRAGMA synchronous = OFF", null).use { it.moveToFirst() }
-                }
-                runCatching {
-                    sqlite.rawQuery("PRAGMA journal_mode = MEMORY", null).use { it.moveToFirst() }
-                }
-                sqlite.execSQL(
-                    """
-                    CREATE TABLE IF NOT EXISTS entries (
-                        word TEXT PRIMARY KEY NOT NULL,
-                        definition TEXT NOT NULL
-                    )
-                    """.trimIndent()
-                )
-                val stmt = sqlite.compileStatement(
-                    "INSERT OR REPLACE INTO entries (word, definition) VALUES (?, ?)"
-                )
-                sqlite.beginTransaction()
+            var inserted = 0
+            SQLiteDatabase.openOrCreateDatabase(tempDb, null).use { db ->
+                configureBulkImport(db)
+                createEntriesSchema(db)
+                val stmt = db.compileStatement(ENTRY_INSERT)
+                db.beginTransaction()
                 try {
                     JsonReader(InputStreamReader(BufferedInputStream(inputStream, 64 * 1024), Charsets.UTF_8)).use { reader ->
                         reader.isLenient = true
@@ -297,49 +544,72 @@ class DictionaryEngine(
                             val definition = rawDef.trim()
                             if (key.isNotEmpty() && definition.isNotEmpty()) {
                                 stmt.bindString(1, key)
-                                stmt.bindString(2, definition)
-                                stmt.executeInsert()
-                                inserted++
+                                stmt.bindString(2, "Definition")
+                                stmt.bindString(3, definition)
+                                stmt.bindNull(4)
+                                if (stmt.executeInsert() != -1L) inserted++
                             }
                         }
                         reader.endObject()
                     }
-                    sqlite.setTransactionSuccessful()
+                    db.setTransactionSuccessful()
                 } finally {
-                    sqlite.endTransaction()
+                    db.endTransaction()
                     stmt.close()
                 }
             }
-
             if (inserted <= 0) {
                 tempDb.delete()
                 return@withContext 0
             }
-
-            val dest = dbFile
-            val backup = File(dictDir, "english_dict.db.bak")
-            if (backup.exists()) backup.delete()
-            val backedUp = dest.exists() && dest.renameTo(backup)
-            File(dictDir, "english_dict.db-journal").delete()
-            File(dictDir, "english_dict.db-wal").delete()
-            File(dictDir, "english_dict.db-shm").delete()
-            try {
-                if (!tempDb.renameTo(dest)) {
-                    tempDb.copyTo(dest, overwrite = true)
-                    tempDb.delete()
-                }
-                if (backedUp) runCatching { backup.delete() }
-            } catch (swapErr: Throwable) {
-                if (backedUp && backup.exists() && !dest.exists()) {
-                    runCatching { backup.renameTo(dest) }
-                }
-                throw swapErr
-            }
+            swapInDatabase(tempDb)
             refreshStatus()
             inserted
         } catch (t: Throwable) {
             runCatching { tempDb.delete() }
             throw t
+        }
+    }
+
+    private fun prepareTempDatabaseFile(): File {
+        val tempDb = File(dictDir, "english_dict.tmp.db")
+        if (tempDb.exists()) tempDb.delete()
+        File(dictDir, "english_dict.tmp.db-journal").delete()
+        File(dictDir, "english_dict.tmp.db-wal").delete()
+        File(dictDir, "english_dict.tmp.db-shm").delete()
+        return tempDb
+    }
+
+    private fun configureBulkImport(db: SQLiteDatabase) {
+        // PRAGMA statements that return a result row must use rawQuery on Android's SQLiteDatabase.
+        runCatching { db.rawQuery("PRAGMA synchronous = OFF", null).use { it.moveToFirst() } }
+        runCatching { db.rawQuery("PRAGMA journal_mode = MEMORY", null).use { it.moveToFirst() } }
+    }
+
+    private fun createEntriesSchema(db: SQLiteDatabase) {
+        db.execSQL(CREATE_ENTRIES_TABLE)
+        db.execSQL(CREATE_ENTRIES_INDEX)
+    }
+
+    private fun swapInDatabase(tempDb: File) {
+        val dest = dbFile
+        val backup = File(dictDir, "english_dict.db.bak")
+        if (backup.exists()) backup.delete()
+        val backedUp = dest.exists() && dest.renameTo(backup)
+        File(dictDir, "english_dict.db-journal").delete()
+        File(dictDir, "english_dict.db-wal").delete()
+        File(dictDir, "english_dict.db-shm").delete()
+        try {
+            if (!tempDb.renameTo(dest)) {
+                tempDb.copyTo(dest, overwrite = true)
+                tempDb.delete()
+            }
+            if (backedUp) runCatching { backup.delete() }
+        } catch (swapErr: Throwable) {
+            if (backedUp && backup.exists() && !dest.exists()) {
+                runCatching { backup.renameTo(dest) }
+            }
+            throw swapErr
         }
     }
 
@@ -361,7 +631,8 @@ class DictionaryEngine(
     }
 
     /**
-     * Looks up [rawWord] in the local offline SQLite dictionary (with basic English stemming fallback).
+     * Looks up [rawWord] in the local offline SQLite dictionary (exact match first, then
+     * morphological stemming and irregular inflections).
      */
     suspend fun lookupOffline(rawWord: String): DictionaryDefinitionResult? = withContext(Dispatchers.IO) {
         val file = dbFile
@@ -372,32 +643,96 @@ class DictionaryEngine(
         runCatching {
             SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
                 for (candidate in candidates) {
-                    db.rawQuery(
-                        "SELECT word, definition FROM entries WHERE word = ? LIMIT 1",
-                        arrayOf(candidate)
-                    ).use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val matched = cursor.getString(0)
-                            val rawDef = cursor.getString(1)
-                            val splitDefs = formatOfflineDefinition(rawDef)
-                            return@use DictionaryDefinitionResult(
-                                queriedWord = rawWord.trim(),
-                                matchedWord = matched,
-                                senses = listOf(
-                                    DictionarySense(
-                                        partOfSpeech = "Definition",
-                                        definitions = splitDefs
-                                    )
-                                ),
-                                sourceLabel = "Offline Webster's Dictionary",
-                                isOffline = true
-                            )
-                        }
+                    val result = queryDefinitions(db, candidate)
+                    if (result != null) {
+                        return@use result.copy(queriedWord = rawWord.trim())
                     }
                 }
                 null
             }
         }.getOrNull()
+    }
+
+    private fun queryDefinitions(db: SQLiteDatabase, word: String): DictionaryDefinitionResult? {
+        db.rawQuery(
+            "SELECT * FROM entries WHERE word = ? LIMIT $MAX_ROWS_PER_LOOKUP",
+            arrayOf(word)
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val wordIndex = cursor.getColumnIndex("word")
+            val definitionIndex = cursor.getColumnIndex("definition")
+            if (definitionIndex < 0) return null
+            val posIndex = cursor.getColumnIndex("pos")
+            val exampleIndex = cursor.getColumnIndex("example")
+            val matched = if (wordIndex >= 0) cursor.getString(wordIndex) ?: word else word
+            val senses = LinkedHashMap<String, SenseBucket>()
+            var hasStructuredPartOfSpeech = false
+            do {
+                val definition = cursor.getString(definitionIndex)?.trim().orEmpty()
+                if (definition.isEmpty()) continue
+                val partOfSpeech = if (posIndex >= 0) {
+                    cursor.getString(posIndex)?.trim()?.takeIf { it.isNotEmpty() } ?: "Definition"
+                } else {
+                    "Definition"
+                }
+                if (partOfSpeech != "Definition") hasStructuredPartOfSpeech = true
+                val example = if (exampleIndex >= 0) {
+                    cursor.getString(exampleIndex)?.trim()?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                val bucket = senses.getOrPut(partOfSpeech) { SenseBucket() }
+                if (bucket.definitions.size < MAX_DEFINITIONS_PER_SENSE && definition !in bucket.definitions) {
+                    bucket.definitions.add(definition)
+                }
+                if (example != null && bucket.examples.size < 2 && example !in bucket.examples) {
+                    bucket.examples.add(example)
+                }
+            } while (cursor.moveToNext())
+            if (senses.isEmpty()) return null
+            return DictionaryDefinitionResult(
+                queriedWord = word,
+                matchedWord = matched,
+                senses = senses.map { (pos, bucket) ->
+                    DictionarySense(partOfSpeech = pos, definitions = bucket.definitions, examples = bucket.examples)
+                },
+                sourceLabel = if (hasStructuredPartOfSpeech) "Offline WordNet Dictionary" else "Offline Webster's Dictionary",
+                isOffline = true
+            )
+        }
+    }
+
+    /**
+     * Returns up to six nearby headwords for a word that was not found, used to show
+     * "Did you mean" chips in the lookup sheet.
+     */
+    suspend fun suggestOffline(rawWord: String): List<String> = withContext(Dispatchers.IO) {
+        val word = normalizeWord(rawWord)
+        if (word.length < 2) return@withContext emptyList()
+        val file = dbFile
+        if (!file.exists() || file.length() <= 0L) return@withContext emptyList()
+        runCatching {
+            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                fun prefixMatches(prefix: String): List<String> {
+                    if (prefix.isEmpty()) return emptyList()
+                    val out = mutableListOf<String>()
+                    db.rawQuery(
+                        "SELECT DISTINCT word FROM entries WHERE word >= ? AND word < ? " +
+                            "ORDER BY length(word), word LIMIT 6",
+                        arrayOf(prefix, "$prefix\uFFFF")
+                    ).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val suggestion = cursor.getString(0)
+                            if (suggestion != word) out.add(suggestion)
+                        }
+                    }
+                    return out
+                }
+                prefixMatches(word)
+                    .ifEmpty { prefixMatches(word.take(3)) }
+                    .ifEmpty { prefixMatches(word.take(2)) }
+            }
+        }.getOrDefault(emptyList())
     }
 
     /**
@@ -475,15 +810,6 @@ class DictionaryEngine(
             sourceLabel = "Online Dictionary",
             isOffline = false
         )
-    }
-
-    private fun formatOfflineDefinition(raw: String): List<String> {
-        val normalized = raw.replace(Regex("\\s+"), " ").trim()
-        // Split numbered Webster senses (e.g., "1. ... 2. ...") cleanly when present
-        val parts = normalized.split(Regex("(?=\\b[1-9]\\.\\s)"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return if (parts.isEmpty()) listOf(normalized) else parts.take(6)
     }
 
     private class CountingInputStream(

@@ -257,6 +257,7 @@ fun WordActionPopupSheet(
     var offlineResult by remember(activeWord) { mutableStateOf<DictionaryDefinitionResult?>(null) }
     var isLoadingOffline by remember(activeWord) { mutableStateOf(false) }
     var offlineNotFound by remember(activeWord) { mutableStateOf(false) }
+    var offlineSuggestions by remember(activeWord) { mutableStateOf<List<String>>(emptyList()) }
 
     var onlineResult by remember(activeWord) { mutableStateOf<DictionaryDefinitionResult?>(null) }
     var isLoadingOnline by remember(activeWord) { mutableStateOf(false) }
@@ -274,11 +275,13 @@ fun WordActionPopupSheet(
                 val offline = dictionaryEngine.lookupOffline(activeWord)
                 offlineResult = offline
                 offlineNotFound = offline == null
+                offlineSuggestions = if (offline == null) dictionaryEngine.suggestOffline(activeWord) else emptyList()
                 isLoadingOffline = false
             }
         } else {
             offlineResult = null
             offlineNotFound = false
+            offlineSuggestions = emptyList()
             isLoadingOffline = false
         }
 
@@ -482,6 +485,24 @@ fun WordActionPopupSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (offlineSuggestions.isNotEmpty()) {
+                        Text(
+                            text = "Did you mean",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            offlineSuggestions.forEach { suggestion ->
+                                AssistChip(
+                                    onClick = { activeWord = suggestion },
+                                    label = { Text(suggestion) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -592,7 +613,7 @@ private fun DictionaryDefinitionCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                sense.examples.firstOrNull()?.let { ex ->
+                sense.examples.take(2).forEach { ex ->
                     Text(
                         text = "\"$ex\"",
                         style = MaterialTheme.typography.bodySmall,
@@ -627,7 +648,7 @@ fun OfflineDictionaryDownloadCard(
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
             Text(
-                text = "Download Webster's English Dictionary (~10 MB) for instant offline word meanings inside PDFs and documents.",
+                text = "Download the offline English dictionary (WordNet 3.1, ~22 MB) for instant word meanings inside PDFs and documents.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
             )
@@ -642,6 +663,13 @@ fun OfflineDictionaryDownloadCard(
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             } else {
+                status.statusMessage?.let { message ->
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
                 status.errorMessage?.let { err ->
                     Text(
                         text = err,

@@ -888,7 +888,7 @@ fun SettingsScreen(
                                 )
                                 Text(
                                     text = if (dictionaryStatus.isDownloaded) {
-                                        "Installed • ${dictionaryStatus.wordCount} words (${formatByteSize(dictionaryStatus.sizeBytes)})"
+                                        "Installed • ${dictionaryStatus.wordCount} entries (${formatByteSize(dictionaryStatus.sizeBytes)})"
                                     } else {
                                         "Download once for instant offline word meanings in PDFs & documents"
                                     },

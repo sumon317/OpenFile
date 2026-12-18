@@ -246,6 +246,42 @@ class PasswordOcrDictionaryIntentAuditTest {
     }
 
     @Test
+    fun dictionaryEngine_wordNetIndexingGroupsSensesAndSuggests() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val engine = DictionaryEngine(context)
+        engine.deleteOfflineDictionary()
+
+        val nounData = """
+            00002684 03 n 02 object 0 physical_object 0 039 @ 00001930 n 0000 | a tangible and visible entity; "it was full of rackets"
+            00001740 03 n 01 entity 0 003 ~ 00001930 n 0000 | that which is perceived or known
+        """.trimIndent()
+        val verbData = "00002325 29 v 01 respire 1 005 ${'$'} 00001740 v 0000 | breathe easily again"
+
+        val count = engine.indexFromWordNetStreams(
+            listOf(
+                ByteArrayInputStream(nounData.toByteArray()),
+                ByteArrayInputStream(verbData.toByteArray())
+            )
+        )
+        assertTrue(count >= 4)
+        engine.refreshStatus()
+        assertTrue(engine.status.value.isDownloaded)
+
+        // Plural stems back to the WordNet lemma, with part of speech and example.
+        val plural = engine.lookupOffline("objects")
+        assertNotNull(plural)
+        assertEquals("object", plural!!.matchedWord)
+        assertEquals("noun", plural.senses.first().partOfSpeech)
+        assertTrue(plural.senses.first().examples.isNotEmpty())
+
+        // A typo still gets nearby headwords as suggestions.
+        val suggestions = engine.suggestOffline("objekts")
+        assertTrue(suggestions.any { it.startsWith("obj") })
+
+        assertTrue(engine.deleteOfflineDictionary())
+    }
+
+    @Test
     fun documentOcrAndTextEngine_extractPdfTextSearchAndHitTest() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tempDir = Files.createTempDirectory("pdf_text_audit").toFile()
