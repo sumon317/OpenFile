@@ -1,10 +1,18 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -36,6 +44,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +57,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -208,6 +219,33 @@ internal fun PdfInlineSelectionOverlay(
 
     var toolbarSizePx by remember { mutableStateOf(IntSize.Zero) }
 
+    // Drive initial spring entrance animation on first appearance + hide/show around handle drags
+    val toolbarVisibleState = remember { MutableTransitionState(false) }
+    LaunchedEffect(isDraggingHandle) {
+        toolbarVisibleState.targetState = !isDraggingHandle
+    }
+
+    // Pop-in spring for teardrop handles on first appearance + subtle lift while dragging
+    val handleEntranceScale = remember { Animatable(0.4f) }
+    LaunchedEffect(Unit) {
+        handleEntranceScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioMediumBouncy,
+                stiffness = Spring.StiffnessMedium
+            )
+        )
+    }
+    val dragLiftScale by animateFloatAsState(
+        targetValue = if (isDraggingHandle) 1.16f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "handle_drag_scale"
+    )
+    val effectiveHandleScale = handleEntranceScale.value * dragLiftScale
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val cardWidthPx = with(density) { maxWidth.toPx() }
         val cardHeightPx = with(density) { maxHeight.toPx() }
@@ -331,7 +369,12 @@ internal fun PdfInlineSelectionOverlay(
                     )
                 }
                 .size(handleSizeDp)
-                .shadow(elevation = 4.dp, shape = startHandleShape)
+                .graphicsLayer {
+                    scaleX = effectiveHandleScale
+                    scaleY = effectiveHandleScale
+                    transformOrigin = TransformOrigin(1f, 0f)
+                }
+                .shadow(elevation = if (isDraggingHandle) 7.dp else 4.dp, shape = startHandleShape)
                 .clip(startHandleShape)
                 .background(handleColor)
                 .semantics { contentDescription = "Selection start handle" }
@@ -370,7 +413,12 @@ internal fun PdfInlineSelectionOverlay(
                     )
                 }
                 .size(handleSizeDp)
-                .shadow(elevation = 4.dp, shape = endHandleShape)
+                .graphicsLayer {
+                    scaleX = effectiveHandleScale
+                    scaleY = effectiveHandleScale
+                    transformOrigin = TransformOrigin(0f, 0f)
+                }
+                .shadow(elevation = if (isDraggingHandle) 7.dp else 4.dp, shape = endHandleShape)
                 .clip(endHandleShape)
                 .background(handleColor)
                 .semantics { contentDescription = "Selection end handle" }
@@ -422,16 +470,41 @@ internal fun PdfInlineSelectionOverlay(
         val preferredBelowY = selBottomRightPx.y + gapBelowHandlesPx
         val maxAllowedY = (cardHeightPx - estToolbarH - marginPx).coerceAtLeast(marginPx)
 
+        val isPlacedAbove = preferredAboveY >= marginPx
         val toolbarY = when {
-            preferredAboveY >= marginPx -> preferredAboveY
+            isPlacedAbove -> preferredAboveY
             preferredBelowY <= maxAllowedY -> preferredBelowY
             else -> marginPx
         }.coerceIn(marginPx, maxAllowedY)
 
         AnimatedVisibility(
-            visible = !isDraggingHandle,
-            enter = fadeIn() + scaleIn(initialScale = 0.94f),
-            exit = fadeOut() + scaleOut(targetScale = 0.94f),
+            visibleState = toolbarVisibleState,
+            enter = fadeIn(animationSpec = tween(durationMillis = 180)) +
+                scaleIn(
+                    initialScale = 0.84f,
+                    transformOrigin = TransformOrigin(0.5f, if (isPlacedAbove) 1f else 0f),
+                    animationSpec = spring(
+                        dampingRatio = 0.72f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ) +
+                slideInVertically(
+                    initialOffsetY = { height -> if (isPlacedAbove) height / 3 else -height / 3 },
+                    animationSpec = spring(
+                        dampingRatio = 0.78f,
+                        stiffness = Spring.StiffnessMedium
+                    )
+                ),
+            exit = fadeOut(animationSpec = tween(durationMillis = 120)) +
+                scaleOut(
+                    targetScale = 0.88f,
+                    transformOrigin = TransformOrigin(0.5f, if (isPlacedAbove) 1f else 0f),
+                    animationSpec = tween(durationMillis = 120)
+                ) +
+                slideOutVertically(
+                    targetOffsetY = { height -> if (isPlacedAbove) height / 4 else -height / 4 },
+                    animationSpec = tween(durationMillis = 120)
+                ),
             modifier = Modifier
                 .offset { IntOffset(toolbarX.roundToInt(), toolbarY.roundToInt()) }
                 .zIndex(20f)
