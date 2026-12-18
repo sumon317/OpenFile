@@ -30,6 +30,7 @@ import com.example.ui.OpenFileAppShell
 import com.example.ui.OpenFileViewModel
 import com.example.ui.theme.OpenFileTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -77,9 +78,29 @@ class MainActivity : ComponentActivity() {
             }
         }
         handleIncomingIntent(intent)
-        // Bound the ephemeral preview caches on every cold start as well.
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching { com.example.core.storage.AppCacheManager.prune(cacheDir) }
+        // Purge (auto-clear on) or bound the caches on every cold start, honoring the
+        // persisted setting so leftovers from a process that was killed also go away.
+        lifecycleScope.launch {
+            val autoClear = runCatching {
+                viewModel.settingsStore.settingsFlow.first().autoClearCacheOnExit
+            }.getOrDefault(true)
+            com.example.core.storage.EphemeralCachePolicy.autoClearOnExit = autoClear
+            withContext(Dispatchers.IO) {
+                if (autoClear) {
+                    // Coil owns its disk cache directory - clear it through its API
+                    // instead of deleting files underneath a live cache.
+                    runCatching { Coil.imageLoader(applicationContext).diskCache?.clear() }
+                    runCatching { Coil.imageLoader(applicationContext).memoryCache?.clear() }
+                    runCatching {
+                        com.example.core.storage.AppCacheManager.clearAll(
+                            cacheDir,
+                            excludeNames = setOf(COIL_DISK_CACHE_DIR)
+                        )
+                    }
+                } else {
+                    runCatching { com.example.core.storage.AppCacheManager.prune(cacheDir) }
+                }
+            }
         }
     }
 
@@ -279,7 +300,7 @@ class MainActivity : ComponentActivity() {
                 }
                 .diskCache {
                     DiskCache.Builder()
-                        .directory(appCtx.cacheDir.resolve("openfile_thumb_cache"))
+                        .directory(appCtx.cacheDir.resolve(COIL_DISK_CACHE_DIR))
                         .maxSizeBytes(64L * 1024L * 1024L)
                         .build()
                 }
@@ -319,6 +340,7 @@ class MainActivity : ComponentActivity() {
         private const val MAX_INCOMING_CONTENT_BYTES = 512L * 1024L * 1024L // 512 MB cap for external intent caching
         private const val MAX_EXTERNAL_CACHE_FILES = 20
         private const val EXTERNAL_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
+        private const val COIL_DISK_CACHE_DIR = "openfile_thumb_cache"
 
         @Volatile
         private var imageLoaderConfigured = false

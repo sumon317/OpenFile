@@ -802,7 +802,7 @@ fun SettingsScreen(
                         icon = Icons.Filled.CleaningServices,
                         iconTint = MaterialTheme.colorScheme.tertiary,
                         title = "Auto-clear Cache on Exit",
-                        subtitle = "Remove temporary preview files when the app leaves recents or is closed",
+                        subtitle = "Clear temporary files when the app exits; leftovers are removed on next launch",
                         checked = settings.autoClearCacheOnExit,
                         onCheckedChange = onAutoClearCacheChange
                     )
@@ -813,7 +813,7 @@ fun SettingsScreen(
                         icon = Icons.Filled.DeleteSweep,
                         iconTint = MaterialTheme.colorScheme.error,
                         title = "Clear Cache Now",
-                        subtitle = "Free temporary preview files extracted from archives and external files",
+                        subtitle = "Delete all temporary files: previews, thumbnails, staged APKs and renders",
                         onClick = onClearCache
                     )
 

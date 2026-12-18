@@ -4588,9 +4588,18 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     /** Clears ephemeral preview caches now and reports the freed space. */
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
-            val freed = com.example.core.storage.AppCacheManager.clearAll(context.cacheDir)
+            val freed = runCatching {
+                val coilCache = coil.Coil.imageLoader(getApplication()).diskCache
+                val thumbnailBytes = coilCache?.size ?: 0L
+                coilCache?.clear()
+                coil.Coil.imageLoader(getApplication()).memoryCache?.clear()
+                thumbnailBytes + com.example.core.storage.AppCacheManager.clearAll(
+                    context.cacheDir,
+                    excludeNames = setOf("openfile_thumb_cache")
+                )
+            }.getOrDefault(0L)
             withContext(Dispatchers.Main) {
-                showStatus("Freed ${freed / (1024 * 1024)} MB of cache")
+                showStatus("Freed ${com.example.core.model.formatByteSize(freed)} of cache")
             }
         }
     }
