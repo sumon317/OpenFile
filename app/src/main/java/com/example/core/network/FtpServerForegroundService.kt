@@ -18,6 +18,7 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.filesystem.LocalFileSystemProvider
+import com.example.widget.FtpWidgetProvider
 import java.io.File
 
 /**
@@ -117,6 +118,7 @@ class FtpServerForegroundService : Service() {
                 } else {
                     registerWifiMonitor()
                 }
+                FtpWidgetProvider.updateAll(applicationContext)
             }
         }
         return START_NOT_STICKY
@@ -153,6 +155,7 @@ class FtpServerForegroundService : Service() {
     private fun stopServerAndService() {
         unregisterWifiMonitor()
         FtpServerEngine.stopServer()
+        runCatching { FtpWidgetProvider.updateAll(applicationContext) }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } else {

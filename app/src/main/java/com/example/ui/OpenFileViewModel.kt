@@ -3310,6 +3310,22 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /** Opens a favorite tapped in the home-screen widget. */
+    fun openBookmarkFromWidget(bookmarkId: Long) {
+        viewModelScope.launch {
+            val bookmark = withContext(Dispatchers.IO) {
+                runCatching {
+                    dao.observeBookmarks().first().firstOrNull { it.id == bookmarkId }
+                }.getOrNull()
+            }
+            if (bookmark != null) {
+                openBookmark(bookmark)
+            } else {
+                showStatus("Favorite no longer exists")
+            }
+        }
+    }
+
     private fun resolveRecentSafReference(recent: RecentFileEntity): FileReference? {
         val uri = runCatching { Uri.parse(recent.uriOrPath) }.getOrNull() ?: return null
         if (android.provider.DocumentsContract.isTreeUri(uri)) {

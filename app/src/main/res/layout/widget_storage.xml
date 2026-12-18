@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_storage_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/widget_storage_label"
+        android:textColor="@color/widget_text_primary"
+        android:textSize="15sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/widget_storage_primary_label"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="Internal storage"
+        android:textColor="@color/widget_text_secondary"
+        android:textSize="11sp" />
+
+    <ProgressBar
+        android:id="@+id/widget_storage_primary_bar"
+        style="?android:attr/progressBarStyleHorizontal"
+        android:layout_width="match_parent"
+        android:layout_height="6dp"
+        android:layout_marginTop="4dp"
+        android:max="100"
+        android:progress="0"
+        android:progressBackgroundTint="@color/widget_track"
+        android:progressTint="@color/widget_accent" />
+
+    <TextView
+        android:id="@+id/widget_storage_primary_detail"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:textColor="@color/widget_text_primary"
+        android:textSize="12sp" />
+
+    <LinearLayout
+        android:id="@+id/widget_storage_secondary_group"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/widget_storage_secondary_label"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="External storage"
+            android:textColor="@color/widget_text_secondary"
+            android:textSize="11sp" />
+
+        <ProgressBar
+            android:id="@+id/widget_storage_secondary_bar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="6dp"
+            android:layout_marginTop="4dp"
+            android:max="100"
+            android:progress="0"
+            android:progressBackgroundTint="@color/widget_track"
+            android:progressTint="@color/widget_accent" />
+
+        <TextView
+            android:id="@+id/widget_storage_secondary_detail"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:textColor="@color/widget_text_primary"
+            android:textSize="12sp" />
+    </LinearLayout>
+</LinearLayout>

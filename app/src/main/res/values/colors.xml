@@ -9,4 +9,9 @@
     <color name="white">#FFFFFFFF</color>
     <color name="window_background_light">#FFF9F9FF</color>
     <color name="window_background_dark">#FF111318</color>
+    <color name="widget_background">#F01B1E26</color>
+    <color name="widget_text_primary">#FFFFFFFF</color>
+    <color name="widget_text_secondary">#FFB3BAC7</color>
+    <color name="widget_accent">#FF5B8DEF</color>
+    <color name="widget_track">#33FFFFFF</color>
 </resources>

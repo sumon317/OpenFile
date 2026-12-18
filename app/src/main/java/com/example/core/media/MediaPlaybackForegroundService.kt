@@ -30,6 +30,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
+import com.example.widget.MusicWidgetProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -203,6 +204,12 @@ class MediaPlaybackForegroundService : Service() {
                     cachedArtwork = null
                     updateNotification()
                 }
+                MusicWidgetProvider.updateAll(applicationContext)
+            }
+        }
+        mainScope.launch {
+            MediaPlaybackStateHolder.isPlaying.collect {
+                MusicWidgetProvider.updateAll(applicationContext)
             }
         }
     }

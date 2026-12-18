@@ -30,4 +30,16 @@
     <string name="action_compress">Compress</string>
     <string name="action_extract">Extract</string>
     <string name="action_properties">Properties &amp; Hashes</string>
+    <string name="widget_storage_label">Storage</string>
+    <string name="widget_storage_description">Free and used space on this device</string>
+    <string name="widget_ftp_label">Wi-Fi FTP Server</string>
+    <string name="widget_ftp_description">Quick start and stop of the local FTP server</string>
+    <string name="widget_favorites_label">Favorites</string>
+    <string name="widget_favorites_description">Your favorite folders and files, one tap away</string>
+    <string name="widget_pinned_file_label">Pinned file</string>
+    <string name="widget_pinned_file_description">A document or image you pick, always on your home screen</string>
+    <string name="widget_music_label">Music player</string>
+    <string name="widget_music_description">Now playing with playback controls</string>
+    <string name="widget_quick_actions_label">Quick actions</string>
+    <string name="widget_quick_actions_description">Shortcuts to files, favorites, FTP and music</string>
 </resources>

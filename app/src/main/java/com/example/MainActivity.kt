@@ -112,6 +112,15 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        // Home-screen widget taps: destination shortcut, favorite shortcut, FTP start.
+        intent.getStringExtra(com.example.widget.WidgetIntents.EXTRA_OPEN_DESTINATION)?.let { name ->
+            com.example.ui.OpenFileDestination.entries.firstOrNull { it.name == name }?.let {
+                viewModel.navigateToDestination(it)
+            }
+        }
+        intent.getLongExtra(com.example.widget.WidgetIntents.EXTRA_OPEN_BOOKMARK_ID, -1L)
+            .takeIf { it >= 0L }
+            ?.let { viewModel.openBookmarkFromWidget(it) }
         val clipFirstUri: Uri? = runCatching {
             intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
         }.getOrNull()
@@ -318,6 +327,9 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshStorageVolumes()
         viewModel.refreshShizukuStatus()
         viewModel.onResumeCheckPendingUpdateInstall()
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching { com.example.widget.OpenFileWidgets.refreshAll(applicationContext) }
+        }
     }
 
     override fun onDestroy() {
