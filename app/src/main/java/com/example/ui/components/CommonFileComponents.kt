@@ -2624,19 +2624,23 @@ fun TransferQueueBottomSheet(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     val percentText = if (job.totalBytes > 0L) " (${(fraction * 100).toInt()}%)" else ""
+                                    val sizeText = "${formatByteSize(job.transferredBytes)}" +
+                                        (if (job.totalBytes > 0L) " / ${formatByteSize(job.totalBytes)}" else "")
                                     Text(
-                                        text = "${formatByteSize(job.transferredBytes)} / ${formatByteSize(job.totalBytes)}$percentText • ${job.processedFiles}/${job.totalFiles} files",
+                                        text = "$sizeText$percentText • ${job.processedFiles}/${job.totalFiles} files",
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                     if (job.status == "RUNNING" || job.status == "PAUSED") {
                                         Row {
-                                            TextButton(
-                                                onClick = {
-                                                    if (job.status == "PAUSED") onResume(job.jobId)
-                                                    else onPause(job.jobId)
+                                            if (job.operationType == "COPY" || job.operationType == "MOVE") {
+                                                TextButton(
+                                                    onClick = {
+                                                        if (job.status == "PAUSED") onResume(job.jobId)
+                                                        else onPause(job.jobId)
+                                                    }
+                                                ) {
+                                                    Text(if (job.status == "PAUSED") "Resume" else "Pause")
                                                 }
-                                            ) {
-                                                Text(if (job.status == "PAUSED") "Resume" else "Pause")
                                             }
                                             TextButton(onClick = { onCancel(job.jobId) }) {
                                                 Text("Cancel", color = MaterialTheme.colorScheme.error)

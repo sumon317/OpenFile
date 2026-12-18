@@ -29,6 +29,7 @@ import com.example.core.datastore.FileOpenAction
 import com.example.core.datastore.MusicPlayerCustomSettings
 import com.example.core.datastore.SettingsDataStore
 import com.example.core.filesystem.ChecksumAndDuplicateEngine
+import com.example.core.filesystem.ArchiveProgressTracker
 import com.example.core.filesystem.BatchRenameEngine
 import com.example.core.filesystem.BatchRenameRequest
 import com.example.core.filesystem.ClipboardMode
@@ -50,6 +51,7 @@ import com.example.core.shizuku.ShizukuManager
 import com.example.core.shizuku.ShizukuState
 import com.example.core.shizuku.ShizukuStatus
 import com.example.core.filesystem.TransferQueueEngine
+import com.example.core.filesystem.TransferNotificationService
 import com.example.core.filesystem.UndoActionRecord
 import com.example.core.model.ApkArchiveInfo
 import com.example.core.model.ConflictResolution
@@ -81,6 +83,9 @@ import com.example.core.update.AppUpdateUiState
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.isActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -3815,24 +3820,43 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             val baseName = archiveFile.name.substringBeforeLast('.')
             val destDir = File(archiveFile.parentFile ?: localProvider.getPrimaryRootDirectory(), "${baseName}_extracted")
             showStatus("Extracting ${archiveFile.name}...")
-            ArchiveEngine.extractArchive(
-                archiveFile = archiveFile,
-                destinationDir = destDir,
-                selectedEntryPaths = selectedEntries,
-                password = password
-            ).fold(
-                onSuccess = { count ->
-                    showStatus("Extracted $count file(s) to ${destDir.name}")
-                    _browserState.value = _browserState.value.copy(
-                        inspectArchiveFile = null,
-                        archiveEntries = emptyList()
-                    )
-                    openDirectory(localProvider.toFileReference(destDir))
-                },
-                onFailure = { err ->
-                    showStatus("Extraction blocked or failed: ${err.message}")
-                }
+            val tracker = ArchiveProgressTracker(
+                dao = dao,
+                operationType = "EXTRACT",
+                title = "Extracting ${archiveFile.name}",
+                sourcePath = archiveFile.absolutePath,
+                destPath = destDir.absolutePath,
+                initialTotalBytes = ArchiveEngine.estimateUncompressedBytes(archiveFile)
             )
+            tracker.start()
+            TransferNotificationService.ensureRunning(context)
+            transferEngine.attachJob(tracker.jobId, coroutineContext[Job] ?: return@launch)
+            try {
+                ArchiveEngine.extractArchive(
+                    archiveFile = archiveFile,
+                    destinationDir = destDir,
+                    selectedEntryPaths = selectedEntries,
+                    password = password,
+                    onProgress = { files, bytes, _ -> tracker.report(files, bytes) }
+                ).fold(
+                    onSuccess = { count ->
+                        tracker.complete()
+                        showStatus("Extracted $count file(s) to ${destDir.name}")
+                        _browserState.value = _browserState.value.copy(
+                            inspectArchiveFile = null,
+                            archiveEntries = emptyList()
+                        )
+                        openDirectory(localProvider.toFileReference(destDir))
+                    },
+                    onFailure = { err ->
+                        tracker.fail(err.message ?: "Extraction failed")
+                        showStatus("Extraction blocked or failed: ${err.message}")
+                    }
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                tracker.cancel()
+                throw ce
+            }
         }
     }
 
@@ -3897,37 +3921,63 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         if (archives.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
             var totalExtracted = 0
+            var doneBytes = 0L
+            var doneFiles = 0
             val failures = mutableListOf<String>()
             var lastDest: File? = null
-            for (archiveRef in archives) {
-                val archiveFile = File(archiveRef.uriOrPath)
-                if (!archiveFile.exists()) {
-                    failures += "${archiveFile.name}: not found"
-                    continue
-                }
-                val baseName = archiveFile.name.substringBeforeLast('.')
-                val destDir = if (!targetDirectory.isNullOrBlank()) {
-                    File(targetDirectory)
-                } else {
-                    File(
-                        archiveFile.parentFile ?: localProvider.getPrimaryRootDirectory(),
-                        "${baseName}_extracted"
+            val tracker = ArchiveProgressTracker(
+                dao = dao,
+                operationType = "EXTRACT",
+                title = "Extracting ${archives.size} archive(s)",
+                sourcePath = archives.first().uriOrPath,
+                destPath = targetDirectory.orEmpty(),
+                initialTotalBytes = archives.sumOf { ArchiveEngine.estimateUncompressedBytes(File(it.uriOrPath)) }
+            )
+            tracker.start()
+            TransferNotificationService.ensureRunning(context)
+            transferEngine.attachJob(tracker.jobId, coroutineContext[Job] ?: return@launch)
+            try {
+                for (archiveRef in archives) {
+                    val archiveFile = File(archiveRef.uriOrPath)
+                    if (!archiveFile.exists()) {
+                        failures += "${archiveFile.name}: not found"
+                        continue
+                    }
+                    val baseName = archiveFile.name.substringBeforeLast('.')
+                    val destDir = if (!targetDirectory.isNullOrBlank()) {
+                        File(targetDirectory)
+                    } else {
+                        File(
+                            archiveFile.parentFile ?: localProvider.getPrimaryRootDirectory(),
+                            "${baseName}_extracted"
+                        )
+                    }
+                    val password = archivePasswords[archiveFile.absolutePath]
+                    val baseBytes = doneBytes
+                    val baseFiles = doneFiles
+                    ArchiveEngine.extractArchive(
+                        archiveFile = archiveFile,
+                        destinationDir = destDir,
+                        password = password,
+                        onProgress = { files, bytes, _ ->
+                            tracker.report(baseFiles + files, baseBytes + bytes)
+                        }
+                    ).fold(
+                        onSuccess = { count ->
+                            doneFiles += count
+                            doneBytes = baseBytes + ArchiveEngine.estimateUncompressedBytes(archiveFile)
+                            totalExtracted += count
+                            lastDest = destDir
+                        },
+                        onFailure = { err ->
+                            failures += "${archiveFile.name}: ${err.message}"
+                        }
                     )
                 }
-                val password = archivePasswords[archiveFile.absolutePath]
-                ArchiveEngine.extractArchive(
-                    archiveFile = archiveFile,
-                    destinationDir = destDir,
-                    password = password
-                ).fold(
-                    onSuccess = { count ->
-                        totalExtracted += count
-                        lastDest = destDir
-                    },
-                    onFailure = { err ->
-                        failures += "${archiveFile.name}: ${err.message}"
-                    }
-                )
+                if (failures.isEmpty()) tracker.complete() else tracker.fail(failures.joinToString(", ").take(160))
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                tracker.cancel()
+                throw ce
             }
             withContext(Dispatchers.Main) {
                 if (failures.isEmpty()) {
@@ -3974,26 +4024,55 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             val outFile = File(destinationFolder, "$cleanBase.${format.extension}")
             val sources = localSelected.map { File(it.uriOrPath) }
             showStatus("Creating ${outFile.name}...")
-            ArchiveEngine.createArchive(
-                sourceFiles = sources,
-                outputArchiveFile = outFile,
-                format = format,
-                password = password?.takeIf { it.isNotEmpty() }
-            ).fold(
-                onSuccess = { created ->
-                    clearSelection()
-                    categoryCache.clear()
-                    mediaStoreProvider.invalidateSupplementalCache()
-                    val lockNote = if (!password.isNullOrEmpty() && format == ArchiveCreationFormat.ZIP) " (password-protected)" else ""
-                    showStatus("Created archive ${created.name}$lockNote in ${destinationFolder.name}")
-                    if (currentDir != null) {
-                        refreshCurrentDirectory()
-                    }
-                },
-                onFailure = { err ->
-                    showStatus("Compression failed: ${err.message}")
-                }
+            val tracker = ArchiveProgressTracker(
+                dao = dao,
+                operationType = "COMPRESS",
+                title = "Creating ${outFile.name}",
+                sourcePath = sources.first().absolutePath,
+                destPath = outFile.absolutePath
             )
+            tracker.start()
+            TransferNotificationService.ensureRunning(context)
+            transferEngine.attachJob(tracker.jobId, coroutineContext[Job] ?: return@launch)
+            var compressFiles = 0
+            val flushJob = launch {
+                while (isActive) {
+                    tracker.report(compressFiles, 0L)
+                    kotlinx.coroutines.delay(400)
+                }
+            }
+            try {
+                val result = ArchiveEngine.createArchive(
+                    sourceFiles = sources,
+                    outputArchiveFile = outFile,
+                    format = format,
+                    password = password?.takeIf { it.isNotEmpty() },
+                    onProgress = { files, _ -> compressFiles = files }
+                )
+                flushJob.cancelAndJoin()
+                result.fold(
+                    onSuccess = { created ->
+                        tracker.complete()
+                        clearSelection()
+                        categoryCache.clear()
+                        mediaStoreProvider.invalidateSupplementalCache()
+                        val lockNote = if (!password.isNullOrEmpty() && format == ArchiveCreationFormat.ZIP) " (password-protected)" else ""
+                        showStatus("Created archive ${created.name}$lockNote in ${destinationFolder.name}")
+                        if (currentDir != null) {
+                            refreshCurrentDirectory()
+                        }
+                    },
+                    onFailure = { err ->
+                        tracker.fail(err.message ?: "Compression failed")
+                        showStatus("Compression failed: ${err.message}")
+                    }
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                tracker.cancel()
+                throw ce
+            } finally {
+                flushJob.cancel()
+            }
         }
     }
 

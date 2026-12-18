@@ -936,7 +936,9 @@ private fun MainScaffoldContent(
                                     )
                                 }
                                 Text(
-                                    text = "${com.example.core.model.formatByteSize(activeRunningJob.transferredBytes)} / ${com.example.core.model.formatByteSize(activeRunningJob.totalBytes)}$percentText",
+                                    text = "${com.example.core.model.formatByteSize(activeRunningJob.transferredBytes)}" +
+                                        (if (activeRunningJob.totalBytes > 0L) " / ${com.example.core.model.formatByteSize(activeRunningJob.totalBytes)}" else "") +
+                                        percentText,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1

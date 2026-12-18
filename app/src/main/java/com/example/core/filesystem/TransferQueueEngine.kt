@@ -101,6 +101,14 @@ class TransferQueueEngine(
         _latestUndoAction.value = null
     }
 
+    fun attachJob(jobId: String, job: Job) {
+        activeJobs[jobId] = job
+        job.invokeOnCompletion {
+            activeJobs.remove(jobId)
+            pausedJobIds.remove(jobId)
+        }
+    }
+
     fun pauseJob(jobId: String) {
         pausedJobIds.add(jobId)
         appScope.launch(Dispatchers.IO) {
@@ -219,6 +227,7 @@ class TransferQueueEngine(
             )
             try {
                 runCatching { dao.upsertTransferJob(initialEntity) }
+                TransferNotificationService.ensureRunning(context)
                 var lastDbUpdateMs = 0L
 
                 val onProgressDelta: suspend (Long) -> Unit = { delta ->

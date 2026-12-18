@@ -64,7 +64,8 @@ data class ArchiveEntryItem(
 object ArchiveEngine {
 
     private const val BUFFER_SIZE = 64 * 1024
-    const val DEFAULT_MAX_EXTRACT_BYTES = 2L * 1024 * 1024 * 1024 // 2 GB safety ceiling per extraction
+    private const val PROGRESS_REPORT_BYTES = 1024 * 1024L
+    const val DEFAULT_MAX_EXTRACT_BYTES = 64L * 1024 * 1024 * 1024 // 64 GB safety ceiling per extraction (large ZIPs supported)
     const val DEFAULT_MAX_SINGLE_ENTRY_CACHE_BYTES = 256L * 1024 * 1024 // 256 MB safety ceiling for preview cache
     private const val MAX_THUMBNAIL_RAW_BYTES = 25L * 1024 * 1024 // 25 MB hard decompression cap for thumbnails
 
@@ -240,6 +241,30 @@ object ArchiveEngine {
     }
 
     /**
+     * Cheaply estimates the uncompressed size of [archiveFile] from archive metadata when
+     * the format allows it (ZIP central directory, 7Z headers); 0 when unknown.
+     */
+    fun estimateUncompressedBytes(archiveFile: File): Long = runCatching {
+        val lower = archiveFile.name.lowercase()
+        when {
+            lower.endsWith(".zip") || lower.endsWith(".jar") || lower.endsWith(".apk") || lower.endsWith(".cbz") ->
+                java.util.zip.ZipFile(archiveFile).use { zip ->
+                    zip.entries().asSequence().sumOf { it.size.coerceAtLeast(0L) }
+                }
+            lower.endsWith(".7z") -> SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                var total = 0L
+                var entry = sevenZ.nextEntry
+                while (entry != null) {
+                    total += entry.size.coerceAtLeast(0L)
+                    entry = sevenZ.nextEntry
+                }
+                total
+            }
+            else -> 0L
+        }
+    }.getOrDefault(0L)
+
+    /**
      * Extracts all (or [selectedEntryPaths] if non-null) from [archiveFile] into [destinationDir].
      * Enforces Zip-Slip canonical path validation and [maxAllowedBytes] zip-bomb protection.
      */
@@ -249,7 +274,7 @@ object ArchiveEngine {
         selectedEntryPaths: Set<String>? = null,
         maxAllowedBytes: Long = DEFAULT_MAX_EXTRACT_BYTES,
         password: String? = null,
-        onProgress: (extractedFiles: Int, totalExtractedBytes: Long, currentEntry: String) -> Unit = { _, _, _ -> }
+        onProgress: suspend (extractedFiles: Int, totalExtractedBytes: Long, currentEntry: String) -> Unit = { _, _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
             if (!destinationDir.exists() && !destinationDir.mkdirs()) {
@@ -336,6 +361,7 @@ object ArchiveEngine {
                         } else {
                             safeTarget.parentFile?.mkdirs()
                             try {
+                                var lastReportedBytes = 0L
                                 BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
                                     var read = ais.read(buffer)
                                     while (read > 0) {
@@ -345,6 +371,10 @@ object ArchiveEngine {
                                             throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size (${maxAllowedBytes / (1024 * 1024)} MB).")
                                         }
                                         out.write(buffer, 0, read)
+                                        if (totalBytesWritten - lastReportedBytes >= PROGRESS_REPORT_BYTES) {
+                                            lastReportedBytes = totalBytesWritten
+                                            onProgress(extractedCount, totalBytesWritten, currentEntry.name)
+                                        }
                                         read = ais.read(buffer)
                                     }
                                 }
@@ -612,7 +642,7 @@ object ArchiveEngine {
         destinationDir: File,
         selectedEntryPaths: Set<String>?,
         maxAllowedBytes: Long,
-        onProgress: (Int, Long, String) -> Unit
+        onProgress: suspend (Int, Long, String) -> Unit
     ): Int {
         var extractedCount = 0
         var totalBytesWritten = 0L
@@ -630,6 +660,7 @@ object ArchiveEngine {
                     } else {
                         safeTarget.parentFile?.mkdirs()
                         try {
+                            var lastReportedBytes = 0L
                             BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
                                 var read = sevenZ.read(buffer)
                                 while (read > 0) {
@@ -639,6 +670,10 @@ object ArchiveEngine {
                                         throw SecurityException("7Z extraction aborted: Exceeded safe uncompressed limit.")
                                     }
                                     out.write(buffer, 0, read)
+                                    if (totalBytesWritten - lastReportedBytes >= PROGRESS_REPORT_BYTES) {
+                                        lastReportedBytes = totalBytesWritten
+                                        onProgress(extractedCount, totalBytesWritten, entryName)
+                                    }
                                     read = sevenZ.read(buffer)
                                 }
                             }
@@ -662,7 +697,7 @@ object ArchiveEngine {
         selectedEntryPaths: Set<String>?,
         maxAllowedBytes: Long,
         password: String?,
-        onProgress: (Int, Long, String) -> Unit
+        onProgress: suspend (Int, Long, String) -> Unit
     ): Int {
         var extractedCount = 0
         var totalBytesWritten = 0L
@@ -682,6 +717,7 @@ object ArchiveEngine {
                 } else {
                     safeTarget.parentFile?.mkdirs()
                     try {
+                        var lastReportedBytes = 0L
                         zip.getInputStream(header).use { input ->
                             BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
                                 var read = input.read(buffer)
@@ -692,6 +728,10 @@ object ArchiveEngine {
                                         throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size.")
                                     }
                                     out.write(buffer, 0, read)
+                                    if (totalBytesWritten - lastReportedBytes >= PROGRESS_REPORT_BYTES) {
+                                        lastReportedBytes = totalBytesWritten
+                                        onProgress(extractedCount, totalBytesWritten, entryName)
+                                    }
                                     read = input.read(buffer)
                                 }
                             }
