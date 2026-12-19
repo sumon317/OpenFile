@@ -276,6 +276,7 @@ import com.example.core.model.FileCategory
 import com.example.core.media.MediaContainerSupport
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
+import com.example.ui.theme.PlayerOnDarkPrimary
 import com.example.ui.theme.AudioPurple
 import com.example.ui.theme.VideoCoral
 import kotlinx.coroutines.Dispatchers
@@ -1270,7 +1271,7 @@ fun AudioPlayerPreview(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Collapse",
-                        tint = Color.White
+                        tint = PlayerOnDarkPrimary
                     )
                 }
             } else {
@@ -1316,7 +1317,7 @@ fun AudioPlayerPreview(
                         Text(
                             text = file.uriOrPath.substringBeforeLast('/').substringAfterLast('/').ifBlank { "Music" },
                             style = MaterialTheme.typography.labelMedium.copy(shadow = headerTextShadow),
-                            color = Color.White,
+                            color = PlayerOnDarkPrimary,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1346,7 +1347,7 @@ fun AudioPlayerPreview(
                         )
                     }
                 }
-                CastToTvButton(file = file, tint = Color.White, containerColor = Color(0xFF1E1F28).copy(alpha = audioSurfaceAlpha))
+                CastToTvButton(file = file, tint = PlayerOnDarkPrimary, containerColor = Color(0xFF1E1F28).copy(alpha = audioSurfaceAlpha))
                 Box {
                     IconButton(
                         onClick = { showMoreMenu = true },
@@ -1355,7 +1356,7 @@ fun AudioPlayerPreview(
                         Icon(
                             imageVector = Icons.Filled.MoreVert,
                             contentDescription = "More Options",
-                            tint = Color.White
+                            tint = PlayerOnDarkPrimary
                         )
                     }
 
@@ -1365,7 +1366,7 @@ fun AudioPlayerPreview(
                         containerColor = themeSurface.copy(alpha = audioSurfaceAlpha)
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Volume", color = Color.White) },
+                            text = { Text("Volume", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1373,7 +1374,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Playback Speed (${playbackSpeed}x)", color = Color.White) },
+                            text = { Text("Playback Speed (${playbackSpeed}x)", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.Speed, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1381,7 +1382,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Studio Equalizer & DSP", color = Color.White) },
+                            text = { Text("Studio Equalizer & DSP", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1389,7 +1390,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Synchronized Lyrics (.lrc)", color = Color.White) },
+                            text = { Text("Synchronized Lyrics (.lrc)", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1397,7 +1398,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Playlist Queue", color = Color.White) },
+                            text = { Text("Playlist Queue", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1415,7 +1416,7 @@ fun AudioPlayerPreview(
                                     sleepTimerMinutes == -1 -> "Sleep Timer (End of song)"
                                     else -> "Sleep Timer"
                                 }
-                                Text(sleepLabel, color = Color.White)
+                                Text(sleepLabel, color = PlayerOnDarkPrimary)
                             },
                             leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null, tint = Color(0xFFB0B0B0)) },
                             onClick = {
@@ -1424,7 +1425,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Audio Details & Tags", color = Color.White) },
+                            text = { Text("Audio Details & Tags", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, tint = Color(0xFFB0B0B0)) },
                             onClick = {
                                 showMoreMenu = false
@@ -1432,7 +1433,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(if (isAbLoopActive || abPointA != null || abPointB != null) "Disable A-B Loop" else "Enable A-B Repeat Loop", color = Color.White) },
+                            text = { Text(if (isAbLoopActive || abPointA != null || abPointB != null) "Disable A-B Loop" else "Enable A-B Repeat Loop", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.Replay, contentDescription = null, tint = Color(0xFFB0B0B0)) },
                             onClick = {
                                 showMoreMenu = false
@@ -1449,7 +1450,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text(if (isVinylMode) "Switch to Artwork Card" else "Switch to Spinning Vinyl", color = Color.White) },
+                            text = { Text(if (isVinylMode) "Switch to Artwork Card" else "Switch to Spinning Vinyl", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.Album, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1460,7 +1461,7 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Player Studio", color = Color.White) },
+                            text = { Text("Player Studio", color = PlayerOnDarkPrimary) },
                             leadingIcon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = themeAccent) },
                             onClick = {
                                 showMoreMenu = false
@@ -1469,7 +1470,7 @@ fun AudioPlayerPreview(
                         )
                         if (onNavigateToSettings != null) {
                             DropdownMenuItem(
-                                text = { Text("Settings", color = Color.White) },
+                                text = { Text("Settings", color = PlayerOnDarkPrimary) },
                                 leadingIcon = { Icon(Icons.Filled.Settings, contentDescription = null, tint = themeAccent) },
                                 onClick = {
                                     showMoreMenu = false
@@ -1481,7 +1482,7 @@ fun AudioPlayerPreview(
                         if (onOpenExternal != null) {
                             HorizontalDivider(color = Color(0xFF333645))
                             DropdownMenuItem(
-                                text = { Text("Open in External Player", color = Color.White) },
+                                text = { Text("Open in External Player", color = PlayerOnDarkPrimary) },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = Color(0xFFB0B0B0)) },
                                 onClick = {
                                     showMoreMenu = false
@@ -1521,7 +1522,7 @@ fun AudioPlayerPreview(
                         fontFamily = playerFontFamily,
                         fontSize = (22 * fontScale).sp
                     ),
-                    color = Color.White,
+                    color = PlayerOnDarkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = titleModifier
@@ -1810,7 +1811,7 @@ fun AudioPlayerPreview(
             if (onDismiss != null) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                     IconButton(onClick = onDismiss) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = PlayerOnDarkPrimary)
                     }
                 }
             }
@@ -2117,7 +2118,7 @@ fun AudioPlayerPreview(
                                                     )
                                                 } else {
                                                     Box(contentAlignment = Alignment.Center) {
-                                                        Icon(Icons.Filled.Album, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                                                        Icon(Icons.Filled.Album, contentDescription = null, tint = PlayerOnDarkPrimary, modifier = Modifier.size(32.dp))
                                                     }
                                                 }
                                             }
@@ -2353,7 +2354,7 @@ fun AudioPlayerPreview(
                                                                 )
                                                             } else {
                                                                 Box(contentAlignment = Alignment.Center) {
-                                                                    Icon(Icons.Filled.Album, contentDescription = null, tint = Color.White, modifier = Modifier.size(36.dp))
+                                                                    Icon(Icons.Filled.Album, contentDescription = null, tint = PlayerOnDarkPrimary, modifier = Modifier.size(36.dp))
                                                                 }
                                                             }
                                                         }
@@ -2513,7 +2514,7 @@ fun AudioPlayerPreview(
                 ) {
                     Text(
                         text = toastMessage!!,
-                        color = Color.White,
+                        color = PlayerOnDarkPrimary,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
@@ -2571,7 +2572,7 @@ fun AudioPlayerPreview(
                         Text(
                             text = "Now Playing & Queue",
                             style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
+                            color = PlayerOnDarkPrimary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
@@ -2598,7 +2599,7 @@ fun AudioPlayerPreview(
                             Text(
                                 text = PlayerUiTuning.transparencyLabel(translucentQueueSheets, playerSheetTransparency),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
+                                color = PlayerOnDarkPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                             )
                         }
@@ -2728,7 +2729,7 @@ fun AudioPlayerPreview(
                         tint = AudioPurple,
                         modifier = Modifier.padding(end = 8.dp)
                     )
-                    Text("Media Volume", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Media Volume", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             text = {
@@ -2741,7 +2742,7 @@ fun AudioPlayerPreview(
                         text = "$volPercent%",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = PlayerOnDarkPrimary
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Slider(
@@ -2774,7 +2775,7 @@ fun AudioPlayerPreview(
     if (showSleepTimerDialog) {
         AlertDialog(
             onDismissRequest = { showSleepTimerDialog = false },
-            title = { Text("Sleep Timer", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Sleep Timer", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
@@ -2841,7 +2842,7 @@ fun AudioPlayerPreview(
     if (showSpeedDialog) {
         AlertDialog(
             onDismissRequest = { showSpeedDialog = false },
-            title = { Text("Playback Speed", color = Color.White, fontWeight = FontWeight.Bold) },
+            title = { Text("Playback Speed", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { speed ->
@@ -2892,7 +2893,7 @@ fun AudioPlayerPreview(
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Info, contentDescription = null, tint = AudioPurple, modifier = Modifier.padding(end = 8.dp))
-                    Text("Track Information", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Track Information", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold)
                 }
             },
             text = {
@@ -2917,7 +2918,7 @@ fun AudioPlayerPreview(
                     details.forEach { (label, value) ->
                         Column {
                             Text(label, style = MaterialTheme.typography.labelSmall, color = Color.Gray)
-                            Text(value, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            Text(value, style = MaterialTheme.typography.bodyMedium, color = PlayerOnDarkPrimary)
                         }
                     }
                 }
@@ -3038,7 +3039,7 @@ private fun InPlayerMusicSettingsSheet(
                         "Music Player Settings",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = PlayerOnDarkPrimary
                     )
                 }
                 IconButton(onClick = onDismiss) {
@@ -3058,7 +3059,7 @@ private fun InPlayerMusicSettingsSheet(
                             "Sheet & Menu Transparency",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = PlayerOnDarkPrimary
                         )
                         Text(
                             PlayerUiTuning.transparencyLabel(translucent, transparency),
@@ -3079,7 +3080,7 @@ private fun InPlayerMusicSettingsSheet(
 
             // 1. Album Artwork Shape & Style (Rounded Card, Normal Circle, Spinning Vinyl)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Album Artwork Style", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text("Album Artwork Style", style = MaterialTheme.typography.titleSmall, color = PlayerOnDarkPrimary)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3137,7 +3138,7 @@ private fun InPlayerMusicSettingsSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Rotate Circle When Playing", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                            Text("Rotate Circle When Playing", style = MaterialTheme.typography.bodyMedium, color = PlayerOnDarkPrimary)
                             Text("Slowly spin full circular cover while playing", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                         }
                         Switch(
@@ -3156,7 +3157,7 @@ private fun InPlayerMusicSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Audio Visualizer Pill", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text("Audio Visualizer Pill", style = MaterialTheme.typography.bodyMedium, color = PlayerOnDarkPrimary)
                     Text("Show animated equalizer bars beneath artwork", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
                 Switch(
@@ -3173,7 +3174,7 @@ private fun InPlayerMusicSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Moving Song Title", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text("Moving Song Title", style = MaterialTheme.typography.bodyMedium, color = PlayerOnDarkPrimary)
                     Text("Auto-scroll long titles horizontally", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
                 Switch(
@@ -3190,7 +3191,7 @@ private fun InPlayerMusicSettingsSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Blurred Cover Backdrop", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text("Blurred Cover Backdrop", style = MaterialTheme.typography.bodyMedium, color = PlayerOnDarkPrimary)
                     Text("Blur track artwork behind player & tint buttons dynamically", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                 }
                 Switch(
@@ -3208,7 +3209,7 @@ private fun InPlayerMusicSettingsSheet(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Swipe Controls", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text("Swipe Controls", style = MaterialTheme.typography.bodyMedium, color = PlayerOnDarkPrimary)
                         Text("Swipe up/down for Queue & Mini Player, left/right for tracks", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
                     }
                     Switch(
@@ -3253,7 +3254,7 @@ private fun InPlayerMusicSettingsSheet(
 
             // 4. Progress Bar Style (Live Animated Preview Cards)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Progress Bar Style", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text("Progress Bar Style", style = MaterialTheme.typography.titleSmall, color = PlayerOnDarkPrimary)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -3293,7 +3294,7 @@ private fun InPlayerMusicSettingsSheet(
 
             // 5. Play Button Shape
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Play Button Shape", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text("Play Button Shape", style = MaterialTheme.typography.titleSmall, color = PlayerOnDarkPrimary)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(
                         selected = musicSettings.playButtonShape == PlayButtonShape.CIRCLE,
@@ -3330,7 +3331,7 @@ private fun InPlayerMusicSettingsSheet(
 
             // 6. In-Player Theme
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("In-Player Theme", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text("In-Player Theme", style = MaterialTheme.typography.titleSmall, color = PlayerOnDarkPrimary)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3355,7 +3356,7 @@ private fun InPlayerMusicSettingsSheet(
 
             // 7. Typography (Font Style & Size)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Font Style & Size", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text("Font Style & Size", style = MaterialTheme.typography.titleSmall, color = PlayerOnDarkPrimary)
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3472,6 +3473,74 @@ data class OnlineSubtitleItem(
     val downloadUrl: String,
     val format: String = "srt"
 )
+
+data class SubtitleTrackCandidate(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val language: String?,
+    val label: String?,
+    val isDefault: Boolean = false,
+    val isForced: Boolean = false
+)
+
+/**
+ * Pure policy helper for Issue #17:
+ * Determines whether embedded subtitles should be enabled on video start and picks
+ * the best matching embedded track according to the user's persisted preference.
+ */
+object SubtitlePreferencePolicy {
+    fun shouldEnableSubtitlesOnStart(
+        autoEnableDefault: Boolean,
+        persistState: Boolean,
+        lastEnabled: Boolean?
+    ): Boolean {
+        if (persistState && lastEnabled != null) return lastEnabled
+        return autoEnableDefault
+    }
+
+    private fun normalizeLang(raw: String?): String {
+        val cleaned = raw?.trim()?.lowercase().orEmpty()
+        if (cleaned.isEmpty() || cleaned == "und" || cleaned == "unknown") return ""
+        return cleaned.substringBefore('-').substringBefore('_')
+    }
+
+    fun selectBestTrackIndex(
+        candidates: List<SubtitleTrackCandidate>,
+        preferredLanguage: String
+    ): Int? {
+        if (candidates.isEmpty()) return null
+        val prefTrimmed = preferredLanguage.trim()
+        val prefNorm = normalizeLang(prefTrimmed)
+
+        if (prefTrimmed.isNotEmpty()) {
+            // 1. Exact or primary-subtag language match (e.g. "en-US" matches "en")
+            if (prefNorm.isNotEmpty()) {
+                val exactLangIdx = candidates.indexOfFirst { cand ->
+                    val candNorm = normalizeLang(cand.language)
+                    candNorm.isNotEmpty() && candNorm == prefNorm
+                }
+                if (exactLangIdx >= 0) return exactLangIdx
+            }
+            // 2. Track label match (case-insensitive)
+            val labelIdx = candidates.indexOfFirst { cand ->
+                val lbl = cand.label?.trim().orEmpty()
+                lbl.isNotEmpty() && lbl.equals(prefTrimmed, ignoreCase = true)
+            }
+            if (labelIdx >= 0) return labelIdx
+        }
+
+        // 3. Default non-forced track
+        val defaultNonForced = candidates.indexOfFirst { it.isDefault && !it.isForced }
+        if (defaultNonForced >= 0) return defaultNonForced
+
+        // 4. First non-forced track
+        val firstNonForced = candidates.indexOfFirst { !it.isForced }
+        if (firstNonForced >= 0) return firstNonForced
+
+        // 5. Fallback to first available track
+        return 0
+    }
+}
 
 object SubtitleManager {
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -3914,6 +3983,11 @@ fun VideoPlayerPreview(
     playerSheetTransparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
+    autoEnableEmbeddedSubtitles: Boolean = true,
+    persistSubtitleState: Boolean = true,
+    lastSubtitleEnabled: Boolean? = null,
+    preferredSubtitleLanguage: String = "",
+    onSubtitlePreferenceChanged: ((enabled: Boolean, preferredLanguage: String?) -> Unit)? = null,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -3964,6 +4038,9 @@ fun VideoPlayerPreview(
     var currentTracksSnapshot by remember { mutableStateOf(Tracks.EMPTY) }
     var baseMediaItemWithoutSubtitle by remember { mutableStateOf<MediaItem?>(null) }
     var pendingSubtitleAttach by remember { mutableStateOf(false) }
+    var subtitlePolicyAppliedForFileKey by remember { mutableStateOf<String?>(null) }
+    var sessionSubtitleEnabled by rememberSaveable { mutableStateOf<Boolean?>(lastSubtitleEnabled) }
+    var sessionPreferredSubtitleLang by rememberSaveable { mutableStateOf(preferredSubtitleLanguage) }
     var triedDecoderModes by remember { mutableStateOf<Set<DecoderMode>>(emptySet()) }
     var isAudioErrorState by remember { mutableStateOf(false) }
 
@@ -4046,6 +4123,12 @@ fun VideoPlayerPreview(
     val currentOnSelectMediaState by rememberUpdatedState(onSelectMedia)
     val currentPlayModeState by rememberUpdatedState(playMode)
     val currentDecoderModeState by rememberUpdatedState(decoderMode)
+    val currentAutoEnableSubtitlesState by rememberUpdatedState(autoEnableEmbeddedSubtitles)
+    val currentPersistSubtitleState by rememberUpdatedState(persistSubtitleState)
+    val currentEffectiveLastSubtitleEnabled by rememberUpdatedState(sessionSubtitleEnabled ?: lastSubtitleEnabled)
+    val currentEffectivePreferredSubtitleLang by rememberUpdatedState(
+        sessionPreferredSubtitleLang.ifBlank { preferredSubtitleLanguage }
+    )
 
     DisposableEffect(decoderMode) {
         val built = buildVideoExoPlayer(context, decoderMode)
@@ -4148,6 +4231,58 @@ fun VideoPlayerPreview(
                 if (hasAudio && sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
                     activeAudioSessionId = sid
                     EqualizerEngine.attachAudioSession(sid)
+                }
+
+                // Issue #17: Auto-enable or restore persisted embedded subtitle state on video start
+                val activeFileKey = currentFileState.uriOrPath
+                if (!pendingSubtitleAttach && subtitlePolicyAppliedForFileKey != activeFileKey) {
+                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    if (textGroups.isNotEmpty()) {
+                        subtitlePolicyAppliedForFileKey = activeFileKey
+                        val wantEnabled = SubtitlePreferencePolicy.shouldEnableSubtitlesOnStart(
+                            autoEnableDefault = currentAutoEnableSubtitlesState,
+                            persistState = currentPersistSubtitleState,
+                            lastEnabled = currentEffectiveLastSubtitleEnabled
+                        )
+                        if (wantEnabled) {
+                            val candidates = mutableListOf<SubtitleTrackCandidate>()
+                            textGroups.forEachIndexed { gIdx, group ->
+                                val mg = group.mediaTrackGroup
+                                for (tIdx in 0 until mg.length) {
+                                    val fmt = mg.getFormat(tIdx)
+                                    candidates.add(
+                                        SubtitleTrackCandidate(
+                                            groupIndex = gIdx,
+                                            trackIndex = tIdx,
+                                            language = fmt.language,
+                                            label = fmt.label,
+                                            isDefault = (fmt.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
+                                            isForced = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0
+                                        )
+                                    )
+                                }
+                            }
+                            val pickedIdx = SubtitlePreferencePolicy.selectBestTrackIndex(
+                                candidates = candidates,
+                                preferredLanguage = currentEffectivePreferredSubtitleLang
+                            )
+                            val picked = pickedIdx?.let { candidates.getOrNull(it) }
+                            if (picked != null) {
+                                val targetGroup = textGroups[picked.groupIndex].mediaTrackGroup
+                                player.trackSelectionParameters = player.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(targetGroup, picked.trackIndex))
+                                    .build()
+                            }
+                        } else {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                .build()
+                        }
+                    }
                 }
             }
 
@@ -4286,6 +4421,7 @@ fun VideoPlayerPreview(
             currentTracksSnapshot = Tracks.EMPTY
             baseMediaItemWithoutSubtitle = null
             pendingSubtitleAttach = false
+            subtitlePolicyAppliedForFileKey = null
             triedDecoderModes = emptySet()
             isAudioErrorState = false
             isAudioOnlyMode = false
@@ -4387,6 +4523,9 @@ fun VideoPlayerPreview(
                 )
             }
             val displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Picked Subtitle"
+            sessionSubtitleEnabled = true
+            subtitlePolicyAppliedForFileKey = file.uriOrPath
+            onSubtitlePreferenceChanged?.invoke(true, null)
             SubtitleManager.attachSubtitleToPlayer(
                 exoPlayer = player,
                 subUri = uri,
@@ -4697,7 +4836,7 @@ fun VideoPlayerPreview(
                 Text(
                     text = file.displayName,
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                    color = PlayerOnDarkPrimary,
                     fontWeight = FontWeight.Bold,
                     textAlign = TextAlign.Center,
                     maxLines = 2,
@@ -4953,7 +5092,7 @@ fun VideoPlayerPreview(
                             GestureHudType.BRIGHTNESS -> {
                                 Icon(Icons.Filled.BrightnessMedium, contentDescription = null, tint = Color(0xFFFFD54F), modifier = Modifier.size(36.dp))
                                 Spacer(modifier = Modifier.height(8.dp))
-                                Text("${(hudValue * 100).toInt()}%", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text("${(hudValue * 100).toInt()}%", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold)
                                 Spacer(modifier = Modifier.height(8.dp))
                                 LinearProgressIndicator(
                                     progress = { hudValue },
@@ -4992,7 +5131,7 @@ fun VideoPlayerPreview(
                                 val sign = if (deltaSec >= 0) "+${deltaSec}s" else "${deltaSec}s"
                                 Text("[$sign]", color = VideoCoral, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text("${formatMediaDuration(seekTargetMs)} / ${formatMediaDuration(durationMs)}", color = Color.White, fontWeight = FontWeight.Medium)
+                                Text("${formatMediaDuration(seekTargetMs)} / ${formatMediaDuration(durationMs)}", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Medium)
                                 Spacer(modifier = Modifier.height(8.dp))
                                 val prog = if (durationMs > 0L) (seekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
                                 LinearProgressIndicator(
@@ -5022,12 +5161,12 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = if (fb == DoubleTapFeedbackType.REWIND) Icons.Filled.Replay10 else Icons.Filled.Forward10,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = PlayerOnDarkPrimary,
                                 modifier = Modifier.size(32.dp)
                             )
                             Text(
                                 if (fb == DoubleTapFeedbackType.REWIND) "-${doubleTapAccumulatedSec}s" else "+${doubleTapAccumulatedSec}s",
-                                color = Color.White,
+                                color = PlayerOnDarkPrimary,
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
@@ -5044,7 +5183,7 @@ fun VideoPlayerPreview(
                 ) {
                     Text(
                         text = msg,
-                        color = Color.White,
+                        color = PlayerOnDarkPrimary,
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
@@ -5074,7 +5213,7 @@ fun VideoPlayerPreview(
                             Text(
                                 text = "2.0X SPEED >>",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.sp),
-                                color = Color.White
+                                color = PlayerOnDarkPrimary
                             )
                         }
                     }
@@ -5137,7 +5276,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                 contentDescription = "Back",
-                                tint = Color.White
+                                tint = PlayerOnDarkPrimary
                             )
                         }
                         Spacer(modifier = Modifier.width(4.dp))
@@ -5145,7 +5284,7 @@ fun VideoPlayerPreview(
                             Text(
                                 text = file.displayName,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
+                                color = PlayerOnDarkPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -5180,7 +5319,7 @@ fun VideoPlayerPreview(
                                 text = decoderMode.code,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
-                                color = Color.White,
+                                color = PlayerOnDarkPrimary,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
@@ -5190,7 +5329,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
                                 contentDescription = "Playlist Queue",
-                                tint = Color.White
+                                tint = PlayerOnDarkPrimary
                             )
                         }
 
@@ -5199,7 +5338,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.Filled.Audiotrack,
                                 contentDescription = "Audio Tracks",
-                                tint = Color.White
+                                tint = PlayerOnDarkPrimary
                             )
                         }
 
@@ -5208,7 +5347,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.Filled.Subtitles,
                                 contentDescription = "Subtitles",
-                                tint = Color.White
+                                tint = PlayerOnDarkPrimary
                             )
                         }
 
@@ -5217,7 +5356,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.Filled.GraphicEq,
                                 contentDescription = "Studio Equalizer & DSP",
-                                tint = Color.White
+                                tint = PlayerOnDarkPrimary
                             )
                         }
 
@@ -5380,7 +5519,7 @@ fun VideoPlayerPreview(
                             text = "${formatMediaDuration(displayedPositionMs)} / ${formatMediaDuration(durationMs)}",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White
+                            color = PlayerOnDarkPrimary
                         )
 
                         Row(
@@ -5398,9 +5537,9 @@ fun VideoPlayerPreview(
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                                        Icon(Icons.Filled.Speed, contentDescription = null, modifier = Modifier.size(14.dp), tint = PlayerOnDarkPrimary)
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text(text = "${playbackSpeed}x", style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                                        Text(text = "${playbackSpeed}x", style = MaterialTheme.typography.labelSmall, color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold)
                                     }
                                 }
 
@@ -5436,7 +5575,7 @@ fun VideoPlayerPreview(
                                 Icon(
                                     imageVector = Icons.Filled.ScreenRotation,
                                     contentDescription = "Rotate Screen",
-                                    tint = Color.White,
+                                    tint = PlayerOnDarkPrimary,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -5507,7 +5646,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.Filled.Lock,
                                 contentDescription = "Lock Controls",
-                                tint = Color.White,
+                                tint = PlayerOnDarkPrimary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -5522,7 +5661,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.Filled.AspectRatio,
                                 contentDescription = "Aspect Ratio",
-                                tint = Color.White,
+                                tint = PlayerOnDarkPrimary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -5549,7 +5688,7 @@ fun VideoPlayerPreview(
                             Icon(
                                 imageVector = Icons.Filled.PictureInPictureAlt,
                                 contentDescription = "Picture in Picture",
-                                tint = Color.White,
+                                tint = PlayerOnDarkPrimary,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -5606,7 +5745,7 @@ fun VideoPlayerPreview(
                                     Icon(
                                         imageVector = Icons.Filled.MoreVert,
                                         contentDescription = "More Options",
-                                        tint = Color.White,
+                                        tint = PlayerOnDarkPrimary,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
@@ -5620,7 +5759,7 @@ fun VideoPlayerPreview(
                                             text = {
                                                 Text(
                                                     "Sheet Transparency: ${PlayerUiTuning.transparencyLabel(translucentQueueSheets, playerSheetTransparency)}",
-                                                    color = Color.White
+                                                    color = PlayerOnDarkPrimary
                                                 )
                                             },
                                             leadingIcon = {
@@ -5638,12 +5777,12 @@ fun VideoPlayerPreview(
                                         )
                                     }
                                     DropdownMenuItem(
-                                        text = { Text("Open With...", color = Color.White) },
+                                        text = { Text("Open With...", color = PlayerOnDarkPrimary) },
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                                 contentDescription = null,
-                                                tint = Color.White
+                                                tint = PlayerOnDarkPrimary
                                             )
                                         },
                                         onClick = {
@@ -5677,7 +5816,7 @@ fun VideoPlayerPreview(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back",
-                            tint = Color.White
+                            tint = PlayerOnDarkPrimary
                         )
                     }
                 }
@@ -5696,7 +5835,7 @@ fun VideoPlayerPreview(
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
                         text = "Playback Error",
-                        color = Color.White,
+                        color = PlayerOnDarkPrimary,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -5848,7 +5987,20 @@ fun VideoPlayerPreview(
             translucent = translucentQueueSheets,
             transparency = playerSheetTransparency,
             onTransparencyChange = onPlayerSheetTransparencyChange,
-            onAttachingSubtitle = { pendingSubtitleAttach = true },
+            onAttachingSubtitle = {
+                pendingSubtitleAttach = true
+                subtitlePolicyAppliedForFileKey = file.uriOrPath
+            },
+            onSubtitleSelectionChanged = { enabled, preferredLang ->
+                subtitlePolicyAppliedForFileKey = file.uriOrPath
+                if (persistSubtitleState) {
+                    sessionSubtitleEnabled = enabled
+                    if (!preferredLang.isNullOrBlank()) {
+                        sessionPreferredSubtitleLang = preferredLang
+                    }
+                }
+                onSubtitlePreferenceChanged?.invoke(enabled, preferredLang)
+            },
             onPickSubtitleFile = {
                 subtitleFilePicker.launch(arrayOf("*/*"))
             },
@@ -5935,6 +6087,7 @@ private fun VideoSubtitleSheet(
     transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onTransparencyChange: ((Float) -> Unit)? = null,
     onAttachingSubtitle: () -> Unit,
+    onSubtitleSelectionChanged: (enabled: Boolean, preferredLanguage: String?) -> Unit = { _, _ -> },
     onPickSubtitleFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -5974,12 +6127,14 @@ private fun VideoSubtitleSheet(
                 val label = format.label?.takeIf { it.isNotBlank() }
                     ?: (format.language?.takeIf { it.isNotBlank() }?.let { "Track ${i + 1} ($it)" } ?: "Track ${i + 1}")
                 val isSelected = group.isTrackSelected(i)
+                val preferredTag = format.language?.takeIf { it.isNotBlank() } ?: label
                 tracksList.add(Triple(label, isSelected) {
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .setOverrideForType(TrackSelectionOverride(mg, i))
                         .build()
+                    onSubtitleSelectionChanged(true, preferredTag)
                 })
             }
         }
@@ -6012,7 +6167,7 @@ private fun VideoSubtitleSheet(
                         text = "Subtitles",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = PlayerOnDarkPrimary
                     )
                     if (onTransparencyChange != null) {
                         Surface(
@@ -6025,14 +6180,14 @@ private fun VideoSubtitleSheet(
                             Text(
                                 text = PlayerUiTuning.transparencyLabel(translucent, transparency),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
+                                color = PlayerOnDarkPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = PlayerOnDarkPrimary)
                 }
             }
 
@@ -6073,6 +6228,7 @@ private fun VideoSubtitleSheet(
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                     .build()
+                                onSubtitleSelectionChanged(false, null)
                                 onDismiss()
                             }
                             .padding(vertical = 10.dp),
@@ -6104,7 +6260,7 @@ private fun VideoSubtitleSheet(
                     ) {
                         Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = VideoCoral, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text("Pick Subtitle from Storage (.srt, .vtt, .ass)", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        Text("Pick Subtitle from Storage (.srt, .vtt, .ass)", color = PlayerOnDarkPrimary, style = MaterialTheme.typography.bodyMedium)
                     }
 
                     if (embeddedTracks.isNotEmpty()) {
@@ -6160,6 +6316,7 @@ private fun VideoSubtitleSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        onSubtitleSelectionChanged(true, null)
                                         SubtitleManager.attachSubtitleToPlayer(
                                             exoPlayer = exoPlayer,
                                             subUri = Uri.fromFile(subFile),
@@ -6173,7 +6330,7 @@ private fun VideoSubtitleSheet(
                             ) {
                                 Icon(Icons.Filled.FileDownload, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(subFile.name, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                                Text(subFile.name, color = PlayerOnDarkPrimary, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
@@ -6243,7 +6400,7 @@ private fun VideoSubtitleSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(sub.title, color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(sub.title, color = PlayerOnDarkPrimary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("${sub.language} • ${sub.format.uppercase()}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                                 }
 
@@ -6257,6 +6414,7 @@ private fun VideoSubtitleSheet(
                                                 val downloaded = SubtitleManager.downloadSubtitle(context, sub.downloadUrl, sub.title)
                                                 downloadingUrl = null
                                                 if (downloaded != null) {
+                                                    onSubtitleSelectionChanged(true, sub.language.takeIf { it.isNotBlank() })
                                                     SubtitleManager.attachSubtitleToPlayer(
                                                         exoPlayer = exoPlayer,
                                                         subUri = Uri.fromFile(downloaded),
@@ -6336,7 +6494,7 @@ private fun VideoPlaylistSheet(
                         text = "Playlist Queue",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = PlayerOnDarkPrimary
                     )
                     Text(
                         text = "${playlist.size} videos in folder",
@@ -6346,7 +6504,7 @@ private fun VideoPlaylistSheet(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Play All", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    Text("Play All", color = PlayerOnDarkPrimary, style = MaterialTheme.typography.labelMedium)
                     Spacer(modifier = Modifier.width(8.dp))
                     Switch(
                         checked = playMode == VideoPlayMode.PLAY_ALL,
@@ -6411,13 +6569,13 @@ private fun VideoPlaylistSheet(
                                         Icon(
                                             imageVector = Icons.Filled.PlayArrow,
                                             contentDescription = null,
-                                            tint = Color.White,
+                                            tint = PlayerOnDarkPrimary,
                                             modifier = Modifier.padding(1.dp).size(12.dp)
                                         )
                                     } else {
                                         Text(
                                             text = "${idx + 1}",
-                                            color = Color.White,
+                                            color = PlayerOnDarkPrimary,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -6496,7 +6654,7 @@ private fun AudioTrackSelectorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("Audio Tracks", fontWeight = FontWeight.Bold, color = Color.White)
+            Text("Audio Tracks", fontWeight = FontWeight.Bold, color = PlayerOnDarkPrimary)
         },
         text = {
             Column {
@@ -6625,12 +6783,12 @@ private fun VideoDecoderSelectorDialog(
                     Text(
                         currentMode.code,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = PlayerOnDarkPrimary,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
-                Text("Select Decoder", color = Color.White, fontWeight = FontWeight.Bold)
+                Text("Select Decoder", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold)
             }
         },
         text = {
@@ -6666,7 +6824,7 @@ private fun VideoDecoderSelectorDialog(
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         mode.code,
-                                        color = Color.White,
+                                        color = PlayerOnDarkPrimary,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.labelSmall
                                     )

@@ -424,6 +424,24 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun setStartupLocationMode(mode: com.example.core.datastore.StartupLocationMode) {
+        _settings.value = _settings.value.copy(startupLocationMode = mode)
+        viewModelScope.launch { settingsStore.setStartupLocationMode(mode) }
+    }
+
+    fun setCustomStartupFolderPath(path: String) {
+        val trimmed = path.trim()
+        _settings.value = _settings.value.copy(customStartupFolderPath = trimmed)
+        viewModelScope.launch { settingsStore.setCustomStartupFolderPath(trimmed) }
+    }
+
+    private fun recordLastOpenedFolder(path: String) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty() || _settings.value.lastOpenedFolderPath == trimmed) return
+        _settings.value = _settings.value.copy(lastOpenedFolderPath = trimmed)
+        viewModelScope.launch { settingsStore.setLastOpenedFolderPath(trimmed) }
+    }
+
     fun setPdfPageWiseZoom(enabled: Boolean) {
         _settings.value = _settings.value.copy(pdfPageWiseZoom = enabled)
         viewModelScope.launch {
@@ -873,12 +891,37 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             dictionaryEngine.refreshStatusAsync()
         }
+        var startupLocationApplied = false
         viewModelScope.launch {
             settingsStore.settingsFlow
                 .catch { /* Fallback on IO read error */ }
                 .collect { persisted ->
                     val realActiveIcon = com.example.core.apps.AppIconManager.getActiveIcon(getApplication())
                     _settings.value = persisted.copy(appIcon = realActiveIcon)
+                    if (!startupLocationApplied) {
+                        startupLocationApplied = true
+                        if (_currentDestination.value == OpenFileDestination.HOME &&
+                            persisted.startupLocationMode != com.example.core.datastore.StartupLocationMode.HOME
+                        ) {
+                            val targetPath = withContext(Dispatchers.IO) {
+                                com.example.core.datastore.StartupLocationResolver.resolveStartupDirectory(
+                                    mode = persisted.startupLocationMode,
+                                    lastOpenedPath = persisted.lastOpenedFolderPath,
+                                    customPath = persisted.customStartupFolderPath,
+                                    isReadableDir = { candidate ->
+                                        runCatching {
+                                            val f = File(candidate)
+                                            f.exists() && f.isDirectory && f.canRead()
+                                        }.getOrDefault(false)
+                                    }
+                                )
+                            }
+                            if (targetPath != null && _currentDestination.value == OpenFileDestination.HOME) {
+                                _currentDestination.value = OpenFileDestination.INTERNAL_STORAGE
+                                openDirectory(localProvider.toFileReference(File(targetPath)))
+                            }
+                        }
+                    }
                 }
         }
         viewModelScope.launch {
@@ -1223,6 +1266,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     isLoading = false,
                     errorMessage = null
                 )
+                if (directory.providerType == ProviderType.LOCAL && !directory.uriOrPath.startsWith("content://")) {
+                    recordLastOpenedFolder(directory.uriOrPath)
+                }
 
                 // For huge directories (>40 folders), enrich child counts in the background
                 val folderCount = itemsForInitialRender.count { it.isDirectory }
@@ -4746,6 +4792,32 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun setShowThumbnails(enabled: Boolean) {
         _settings.value = _settings.value.copy(showThumbnails = enabled)
         viewModelScope.launch { settingsStore.setShowThumbnails(enabled) }
+    }
+
+    fun setPdfThumbnailsEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(pdfThumbnailsEnabled = enabled)
+        com.example.core.media.FolderCollageCache.clear()
+        viewModelScope.launch { settingsStore.setPdfThumbnailsEnabled(enabled) }
+    }
+
+    fun setAutoEnableEmbeddedSubtitles(enabled: Boolean) {
+        _settings.value = _settings.value.copy(autoEnableEmbeddedSubtitles = enabled)
+        viewModelScope.launch { settingsStore.setAutoEnableEmbeddedSubtitles(enabled) }
+    }
+
+    fun setPersistSubtitleState(enabled: Boolean) {
+        _settings.value = _settings.value.copy(persistSubtitleState = enabled)
+        viewModelScope.launch { settingsStore.setPersistSubtitleState(enabled) }
+    }
+
+    fun recordSubtitlePreference(enabled: Boolean, preferredLanguage: String?) {
+        if (!_settings.value.persistSubtitleState) return
+        val normalizedLang = preferredLanguage?.trim().orEmpty()
+        _settings.value = _settings.value.copy(
+            lastSubtitleEnabled = enabled,
+            preferredSubtitleLanguage = if (normalizedLang.isNotEmpty()) normalizedLang else _settings.value.preferredSubtitleLanguage
+        )
+        viewModelScope.launch { settingsStore.recordSubtitlePreference(enabled, preferredLanguage) }
     }
 
     fun setRichVideoCards(enabled: Boolean) {

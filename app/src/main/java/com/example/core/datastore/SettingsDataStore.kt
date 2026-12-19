@@ -24,6 +24,43 @@ private val Context.openFileDataStore: DataStore<Preferences> by preferencesData
     name = "openfile_settings"
 )
 
+enum class StartupLocationMode(val label: String, val description: String) {
+    HOME(
+        label = "Home Page",
+        description = "Always start on Home with categories and storage overview"
+    ),
+    LAST_OPENED_FOLDER(
+        label = "Last Opened Folder",
+        description = "Resume directly in the last folder you were browsing"
+    ),
+    CUSTOM_FOLDER(
+        label = "Custom Folder",
+        description = "Always open a fixed starting folder path"
+    )
+}
+
+/**
+ * Pure resolver for Issue #19:
+ * Resolves the target startup folder path and safely falls back to null (Home Page)
+ * when the configured folder no longer exists, is unmounted, or lacks read permission.
+ */
+object StartupLocationResolver {
+    fun resolveStartupDirectory(
+        mode: StartupLocationMode,
+        lastOpenedPath: String,
+        customPath: String,
+        isReadableDir: (String) -> Boolean
+    ): String? {
+        val candidate = when (mode) {
+            StartupLocationMode.HOME -> return null
+            StartupLocationMode.LAST_OPENED_FOLDER -> lastOpenedPath.trim()
+            StartupLocationMode.CUSTOM_FOLDER -> customPath.trim()
+        }
+        if (candidate.isEmpty()) return null
+        return candidate.takeIf { isReadableDir(it) }
+    }
+}
+
 data class AppSettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appThemePreset: AppThemePreset = AppThemePreset.CLASSIC_COBALT,
@@ -53,6 +90,9 @@ data class AppSettingsState(
     val ftpRootPath: String = "",
     val autoCheckUpdates: Boolean = true,
     val fileOpenAction: FileOpenAction = FileOpenAction.BUILT_IN_FIRST,
+    val startupLocationMode: StartupLocationMode = StartupLocationMode.HOME,
+    val lastOpenedFolderPath: String = "",
+    val customStartupFolderPath: String = "",
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
     val pdfPageWiseZoom: Boolean = true,
     val richVideoCards: Boolean = true,
@@ -64,6 +104,11 @@ data class AppSettingsState(
     val playerSheetTransparency: Float = 0.22f,
     val animationSpeed: Float = 1.0f,
     val keepSystemStatusBarUntouched: Boolean = true,
+    val pdfThumbnailsEnabled: Boolean = true,
+    val autoEnableEmbeddedSubtitles: Boolean = true,
+    val persistSubtitleState: Boolean = true,
+    val lastSubtitleEnabled: Boolean? = null,
+    val preferredSubtitleLanguage: String = "",
     val musicPlayerSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 )
 
@@ -402,6 +447,9 @@ class SettingsDataStore(private val context: Context) {
         val FTP_ROOT_PATH = stringPreferencesKey("ftp_root_path")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val FILE_OPEN_ACTION = stringPreferencesKey("file_open_action")
+        val STARTUP_LOCATION_MODE = stringPreferencesKey("startup_location_mode")
+        val LAST_OPENED_FOLDER_PATH = stringPreferencesKey("last_opened_folder_path")
+        val CUSTOM_STARTUP_FOLDER_PATH = stringPreferencesKey("custom_startup_folder_path")
         val CATEGORY_FOLDER_VIEW_MODE = stringPreferencesKey("category_folder_view_mode")
         val PDF_PAGE_WISE_ZOOM = booleanPreferencesKey("pdf_page_wise_zoom")
         val RICH_VIDEO_CARDS = booleanPreferencesKey("rich_video_cards")
@@ -413,6 +461,11 @@ class SettingsDataStore(private val context: Context) {
         val PLAYER_SHEET_TRANSPARENCY = floatPreferencesKey("player_sheet_transparency")
         val ANIMATION_SPEED = floatPreferencesKey("animation_speed")
         val KEEP_SYSTEM_STATUS_BAR_UNTOUCHED = booleanPreferencesKey("keep_system_status_bar_untouched")
+        val PDF_THUMBNAILS_ENABLED = booleanPreferencesKey("pdf_thumbnails_enabled")
+        val AUTO_ENABLE_EMBEDDED_SUBTITLES = booleanPreferencesKey("auto_enable_embedded_subtitles")
+        val PERSIST_SUBTITLE_STATE = booleanPreferencesKey("persist_subtitle_state")
+        val LAST_SUBTITLE_ENABLED = stringPreferencesKey("last_subtitle_enabled")
+        val PREFERRED_SUBTITLE_LANGUAGE = stringPreferencesKey("preferred_subtitle_language")
 
         // Custom Music Player & Audio Studio Preferences
         val MUSIC_ART_RADIUS = intPreferencesKey("music_art_radius")
@@ -520,6 +573,11 @@ class SettingsDataStore(private val context: Context) {
             fileOpenAction = runCatching {
                 FileOpenAction.valueOf(prefs[Keys.FILE_OPEN_ACTION] ?: FileOpenAction.BUILT_IN_FIRST.name)
             }.getOrDefault(FileOpenAction.BUILT_IN_FIRST),
+            startupLocationMode = runCatching {
+                StartupLocationMode.valueOf(prefs[Keys.STARTUP_LOCATION_MODE] ?: StartupLocationMode.HOME.name)
+            }.getOrDefault(StartupLocationMode.HOME),
+            lastOpenedFolderPath = prefs[Keys.LAST_OPENED_FOLDER_PATH] ?: "",
+            customStartupFolderPath = prefs[Keys.CUSTOM_STARTUP_FOLDER_PATH] ?: "",
             categoryFolderViewMode = runCatching {
                 CategoryFolderViewMode.valueOf(prefs[Keys.CATEGORY_FOLDER_VIEW_MODE] ?: CategoryFolderViewMode.ALL_FILES.name)
             }.getOrDefault(CategoryFolderViewMode.ALL_FILES),
@@ -539,6 +597,15 @@ class SettingsDataStore(private val context: Context) {
                 prefs[Keys.ANIMATION_SPEED] ?: PlayerUiTuning.DEFAULT_ANIMATION_SPEED
             ),
             keepSystemStatusBarUntouched = prefs[Keys.KEEP_SYSTEM_STATUS_BAR_UNTOUCHED] ?: true,
+            pdfThumbnailsEnabled = prefs[Keys.PDF_THUMBNAILS_ENABLED] ?: true,
+            autoEnableEmbeddedSubtitles = prefs[Keys.AUTO_ENABLE_EMBEDDED_SUBTITLES] ?: true,
+            persistSubtitleState = prefs[Keys.PERSIST_SUBTITLE_STATE] ?: true,
+            lastSubtitleEnabled = when (prefs[Keys.LAST_SUBTITLE_ENABLED]) {
+                "true" -> true
+                "false" -> false
+                else -> null
+            },
+            preferredSubtitleLanguage = prefs[Keys.PREFERRED_SUBTITLE_LANGUAGE] ?: "",
             musicPlayerSettings = musicSettings
         )
     }
@@ -650,6 +717,18 @@ class SettingsDataStore(private val context: Context) {
         context.openFileDataStore.edit { it[Keys.FILE_OPEN_ACTION] = action.name }
     }
 
+    suspend fun setStartupLocationMode(mode: StartupLocationMode) {
+        context.openFileDataStore.edit { it[Keys.STARTUP_LOCATION_MODE] = mode.name }
+    }
+
+    suspend fun setLastOpenedFolderPath(path: String) {
+        context.openFileDataStore.edit { it[Keys.LAST_OPENED_FOLDER_PATH] = path.trim() }
+    }
+
+    suspend fun setCustomStartupFolderPath(path: String) {
+        context.openFileDataStore.edit { it[Keys.CUSTOM_STARTUP_FOLDER_PATH] = path.trim() }
+    }
+
     suspend fun setPdfPageWiseZoom(enabled: Boolean) {
         context.openFileDataStore.edit { it[Keys.PDF_PAGE_WISE_ZOOM] = enabled }
     }
@@ -708,6 +787,28 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setKeepSystemStatusBarUntouched(enabled: Boolean) {
         context.openFileDataStore.edit { it[Keys.KEEP_SYSTEM_STATUS_BAR_UNTOUCHED] = enabled }
+    }
+
+    suspend fun setPdfThumbnailsEnabled(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.PDF_THUMBNAILS_ENABLED] = enabled }
+    }
+
+    suspend fun setAutoEnableEmbeddedSubtitles(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.AUTO_ENABLE_EMBEDDED_SUBTITLES] = enabled }
+    }
+
+    suspend fun setPersistSubtitleState(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.PERSIST_SUBTITLE_STATE] = enabled }
+    }
+
+    suspend fun recordSubtitlePreference(enabled: Boolean, preferredLanguage: String?) {
+        val normalizedLang = preferredLanguage?.trim().orEmpty()
+        context.openFileDataStore.edit { prefs ->
+            prefs[Keys.LAST_SUBTITLE_ENABLED] = if (enabled) "true" else "false"
+            if (normalizedLang.isNotEmpty()) {
+                prefs[Keys.PREFERRED_SUBTITLE_LANGUAGE] = normalizedLang
+            }
+        }
     }
 
     suspend fun updateMusicPlayerSettings(transform: (MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) {

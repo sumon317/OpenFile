@@ -3,7 +3,9 @@ package com.example.ui.components
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.pdf.PdfRenderer
 import android.media.MediaMetadataRetriever
+import android.os.ParcelFileDescriptor
 import android.media.ThumbnailUtils
 import android.net.Uri
 import android.os.Build
@@ -20,9 +22,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,8 +83,80 @@ object MediaThumbnailCache {
         noThumbnailSet.clear()
     }
 
-    fun getCacheKey(file: FileReference): String =
+        fun getCacheKey(file: FileReference): String =
         "media_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
+    fun getPdfCacheKey(file: FileReference): String =
+        "pdf_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
+    /**
+     * Renders and caches a lightweight page-1 thumbnail for a PDF file using Android's PdfRenderer.
+     * Falls back cleanly to null (and records negative cache) for encrypted, corrupted, or empty PDFs.
+     */
+    fun loadPdfThumbnail(context: Context, file: FileReference, targetPx: Int = 160): ImageBitmap? {
+        val key = getPdfCacheKey(file)
+        val cached = get(key)
+        if (cached != null) return cached
+        if (hasNoThumbnail(key)) return null
+
+        val localPath = file.metadata["localBackingPath"] ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
+        val isContentUri = file.uriOrPath.startsWith("content://")
+
+        var pfd: ParcelFileDescriptor? = null
+        var renderer: PdfRenderer? = null
+        var page: PdfRenderer.Page? = null
+
+        val bitmap: Bitmap? = runCatching {
+            if (Thread.currentThread().isInterrupted) return@runCatching null
+            pfd = when {
+                isContentUri -> context.contentResolver.openFileDescriptor(Uri.parse(file.uriOrPath), "r")
+                !localPath.isNullOrBlank() -> {
+                    val localFile = File(localPath)
+                    if (localFile.exists() && localFile.isFile && localFile.canRead() && localFile.length() > 0L) {
+                        ParcelFileDescriptor.open(localFile, ParcelFileDescriptor.MODE_READ_ONLY)
+                    } else null
+                }
+                else -> null
+            }
+            val descriptor = pfd ?: return@runCatching null
+            if (Thread.currentThread().isInterrupted) return@runCatching null
+
+            renderer = PdfRenderer(descriptor)
+            if (renderer!!.pageCount <= 0) return@runCatching null
+
+            page = renderer!!.openPage(0)
+            val srcW = page!!.width.coerceAtLeast(1)
+            val srcH = page!!.height.coerceAtLeast(1)
+            val safeTarget = targetPx.coerceIn(64, 512)
+            val scale = safeTarget.toFloat() / minOf(srcW, srcH).toFloat()
+            val outW = (srcW * scale).toInt().coerceIn(64, safeTarget * 2)
+            val outH = (srcH * scale).toInt().coerceIn(64, safeTarget * 2)
+
+            if (Thread.currentThread().isInterrupted) return@runCatching null
+            val rendered = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            rendered.eraseColor(android.graphics.Color.WHITE)
+            page!!.render(rendered, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            rendered
+        }.getOrNull().also {
+            try { page?.close() } catch (_: Throwable) {}
+            try { renderer?.close() } catch (_: Throwable) {}
+            try { pfd?.close() } catch (_: Throwable) {}
+        }
+
+        if (Thread.currentThread().isInterrupted) {
+            bitmap?.recycle()
+            return null
+        }
+
+        return if (bitmap != null) {
+            val imageBitmap = bitmap.asImageBitmap()
+            put(key, imageBitmap)
+            imageBitmap
+        } else {
+            markNoThumbnail(key)
+            null
+        }
+    }
 
     /**
      * Extracts and caches a representative frame thumbnail from a video file.
@@ -424,6 +502,88 @@ fun AudioThumbnailBadge(
         ) {
             Icon(
                 imageVector = Icons.Filled.AudioFile,
+                contentDescription = file.displayName,
+                tint = fallbackTint,
+                modifier = Modifier.size((size.value * 0.57f).dp)
+            )
+        }
+    }
+}
+
+
+/**
+ * Thumbnail badge for PDF files (Issue #18).
+ * Renders a lightweight page-1 preview off the main thread with automatic cancellation
+ * on scroll-off and clean fallback to the standard PDF icon for encrypted/corrupted files.
+ */
+@Composable
+fun PdfThumbnailBadge(
+    file: FileReference,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    fallbackTint: Color = VideoCoral
+) {
+    val context = LocalContext.current
+    val cacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
+        MediaThumbnailCache.getPdfCacheKey(file)
+    }
+
+    var thumbnailBitmap by remember(cacheKey) {
+        mutableStateOf(MediaThumbnailCache.get(cacheKey))
+    }
+
+    LaunchedEffect(cacheKey) {
+        if (thumbnailBitmap == null && !MediaThumbnailCache.hasNoThumbnail(cacheKey)) {
+            val loaded = withContext(Dispatchers.IO) {
+                MediaThumbnailCache.loadPdfThumbnail(context, file, targetPx = 144)
+            }
+            if (loaded != null) {
+                thumbnailBitmap = loaded
+            }
+        }
+    }
+
+    if (thumbnailBitmap != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(MediaBadgeShape)
+                .background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = thumbnailBitmap!!,
+                contentDescription = file.displayName,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+                    .background(VideoCoral.copy(alpha = 0.88f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "PDF",
+                    color = Color.White,
+                    fontSize = 7.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 8.sp
+                )
+            }
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .background(fallbackTint.copy(alpha = 0.14f), MediaBadgeShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.PictureAsPdf,
                 contentDescription = file.displayName,
                 tint = fallbackTint,
                 modifier = Modifier.size((size.value * 0.57f).dp)

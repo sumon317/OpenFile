@@ -557,7 +557,7 @@ fun HomeScreen(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
                 shape = VolumeCardShape,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -684,7 +684,7 @@ fun HomeScreen(
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
                 shape = VolumeCardShape,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -907,7 +907,7 @@ private fun CategoryShortcutCard(
         onClick = onClick,
         shape = CategoryCardShape,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
         modifier = modifier
     ) {
         Column(
@@ -1211,7 +1211,7 @@ fun FileBrowserScreen(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(
                     width = if (isSearchFocused) 1.5.dp else 1.dp,
-                    color = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                    color = if (isSearchFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1439,7 +1439,7 @@ fun FileBrowserScreen(
                 shape = RoundedCornerShape(14.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 2.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 4.dp)
@@ -2332,6 +2332,7 @@ fun FileBrowserScreen(
                                         file = item,
                                         isSelected = item.uriOrPath in browserState.selectedUris,
                                         showThumbnails = settings.showThumbnails,
+                                        showPdfThumbnails = settings.pdfThumbnailsEnabled,
                                         onClick = { onFileClick(item) },
                                         onLongClick = { onFileLongClick(item) },
                                         onProperties = { onOpenProperties(item) },
@@ -2391,6 +2392,7 @@ fun FileBrowserScreen(
                                         isSelected = item.uriOrPath in browserState.selectedUris,
                                         isBookmarked = item.uriOrPath in bookmarkedPaths,
                                         showThumbnails = settings.showThumbnails,
+                                        showPdfThumbnails = settings.pdfThumbnailsEnabled,
                                         showExtensions = settings.showFileExtensions,
                                         onClick = { onFileClick(item) },
                                         onLongClick = { onFileLongClick(item) },
@@ -2961,7 +2963,7 @@ fun FileBrowserScreen(
                             border = BorderStroke(
                                 1.dp,
                                 if (useTrash) MaterialTheme.colorScheme.secondary.copy(alpha = 0.4f)
-                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.30f)
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()

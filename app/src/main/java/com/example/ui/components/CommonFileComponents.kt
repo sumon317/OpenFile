@@ -265,6 +265,7 @@ fun FileIconBadge(
     isSelected: Boolean,
     modifier: Modifier = Modifier,
     badgeSize: Dp = 42.dp,
+    showPdfThumbnails: Boolean = true,
     folderCustomization: FolderCustomization? = null,
     context: android.content.Context = LocalContext.current
 ) {
@@ -294,12 +295,12 @@ fun FileIconBadge(
         val customPhotos = folderCustomization?.customPhotoPaths.orEmpty()
         val shouldLoadCollage = showThumbnails &&
             ((file.providerType == ProviderType.LOCAL && !file.uriOrPath.startsWith("content://")) || customPhotos.isNotEmpty())
-        var folderSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage, customPhotos) {
+        var folderSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage, customPhotos, showPdfThumbnails) {
             mutableStateOf(
-                if (shouldLoadCollage) FolderCollageCache.getSummary(file, customPhotos) else null
+                if (shouldLoadCollage) FolderCollageCache.getSummary(file, customPhotos, includePdfThumbnails = showPdfThumbnails) else null
             )
         }
-        LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage, customPhotos) {
+        LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage, customPhotos, showPdfThumbnails) {
             if (shouldLoadCollage && folderSummary == null) {
                 folderSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     FolderCollageCache.loadSummary(
@@ -307,7 +308,8 @@ fun FileIconBadge(
                         folder = file,
                         showHiddenFiles = false,
                         targetPx = 112,
-                        customPhotoPaths = customPhotos
+                        customPhotoPaths = customPhotos,
+                        includePdfThumbnails = showPdfThumbnails
                     )
                 }
             }
@@ -456,6 +458,16 @@ fun FileIconBadge(
     // 3. Audio Thumbnail (Embedded album cover art with corner music indicator)
     if (showThumbnails && !file.isDirectory && ext in FileCategory.AUDIO.extensions) {
         AudioThumbnailBadge(
+            file = file,
+            size = badgeSize,
+            modifier = modifier
+        )
+        return
+    }
+
+    // 3b. PDF Page-1 Thumbnail Preview (Issue #18)
+    if (showThumbnails && showPdfThumbnails && !file.isDirectory && ext == "pdf") {
+        PdfThumbnailBadge(
             file = file,
             size = badgeSize,
             modifier = modifier
@@ -617,6 +629,7 @@ fun FileItemRow(
     isBookmarked: Boolean,
     showThumbnails: Boolean,
     showExtensions: Boolean,
+    showPdfThumbnails: Boolean = true,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onRename: () -> Unit,
@@ -733,6 +746,7 @@ fun FileItemRow(
                 file = file,
                 showThumbnails = showThumbnails,
                 isSelected = isSelected,
+                showPdfThumbnails = showPdfThumbnails,
                 folderCustomization = folderCustomization,
                 context = context
             )
@@ -1022,6 +1036,7 @@ fun FileItemGridCard(
     isSelected: Boolean,
     showThumbnails: Boolean,
     onClick: () -> Unit,
+    showPdfThumbnails: Boolean = true,
     onLongClick: () -> Unit,
     onProperties: () -> Unit,
     highlightQuery: String = "",
@@ -1077,6 +1092,7 @@ fun FileItemGridCard(
     val isVideoFile = !file.isDirectory && extLower in FileCategory.VIDEOS.extensions
     val isVideoMedia = showThumbnails && isVideoFile
     val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
+    val isPdfMedia = showThumbnails && showPdfThumbnails && !file.isDirectory && extLower == "pdf"
     val showRichVideoUi = isVideoFile && richVideoCards && !isSelected
 
     // Always load video metadata (resolution badge 4K/1080p/720p + duration) for ALL video files
@@ -1101,12 +1117,12 @@ fun FileItemGridCard(
     // Smart folder collage previews (loose files, mixed files+subfolders, 1..4 subfolders, or big empty folder)
     val customFolderPhotos = folderCustomization?.customPhotoPaths.orEmpty()
     val shouldLoadFolderCollage = file.isDirectory && (folderCollagePreviews || customFolderPhotos.isNotEmpty()) && !isSelected
-    var folderCollageSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, customFolderPhotos) {
+    var folderCollageSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, customFolderPhotos, showPdfThumbnails) {
         mutableStateOf(
-            if (shouldLoadFolderCollage) FolderCollageCache.getSummary(file, customFolderPhotos) else null
+            if (shouldLoadFolderCollage) FolderCollageCache.getSummary(file, customFolderPhotos, includePdfThumbnails = showPdfThumbnails) else null
         )
     }
-    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, showHiddenFiles, customFolderPhotos) {
+    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, showHiddenFiles, customFolderPhotos, showPdfThumbnails) {
         if (shouldLoadFolderCollage && folderCollageSummary == null) {
             folderCollageSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 FolderCollageCache.loadSummary(
@@ -1114,7 +1130,8 @@ fun FileItemGridCard(
                     folder = file,
                     showHiddenFiles = showHiddenFiles,
                     targetPx = 160,
-                    customPhotoPaths = customFolderPhotos
+                    customPhotoPaths = customFolderPhotos,
+                    includePdfThumbnails = showPdfThumbnails
                 )
             }
         }
@@ -1146,24 +1163,24 @@ fun FileItemGridCard(
             val imageThumbPath = remember(file.uriOrPath, isImageMedia) {
                 if (isImageMedia) resolveFastThumbnailPath(file) else null
             }
-            val mediaCacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
-                MediaThumbnailCache.getCacheKey(file)
+            val mediaCacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, isPdfMedia) {
+                if (isPdfMedia) MediaThumbnailCache.getPdfCacheKey(file) else MediaThumbnailCache.getCacheKey(file)
             }
-            var heroMediaBitmap by remember(mediaCacheKey, isVideoMedia, isAudioMedia) {
+            var heroMediaBitmap by remember(mediaCacheKey, isVideoMedia, isAudioMedia, isPdfMedia) {
                 mutableStateOf(
-                    if (isVideoMedia || isAudioMedia) MediaThumbnailCache.get(mediaCacheKey) else null
+                    if (isVideoMedia || isAudioMedia || isPdfMedia) MediaThumbnailCache.get(mediaCacheKey) else null
                 )
             }
-            LaunchedEffect(mediaCacheKey, isVideoMedia, isAudioMedia) {
-                if ((isVideoMedia || isAudioMedia) &&
+            LaunchedEffect(mediaCacheKey, isVideoMedia, isAudioMedia, isPdfMedia) {
+                if ((isVideoMedia || isAudioMedia || isPdfMedia) &&
                     heroMediaBitmap == null &&
                     !MediaThumbnailCache.hasNoThumbnail(mediaCacheKey)
                 ) {
                     val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        if (isVideoMedia) {
-                            MediaThumbnailCache.loadVideoThumbnail(context, file, targetPx = 320)
-                        } else {
-                            MediaThumbnailCache.loadAudioThumbnail(context, file, targetPx = 320)
+                        when {
+                            isVideoMedia -> MediaThumbnailCache.loadVideoThumbnail(context, file, targetPx = 320)
+                            isPdfMedia -> MediaThumbnailCache.loadPdfThumbnail(context, file, targetPx = 280)
+                            else -> MediaThumbnailCache.loadAudioThumbnail(context, file, targetPx = 320)
                         }
                     }
                     if (loaded != null) heroMediaBitmap = loaded
@@ -1298,7 +1315,10 @@ fun FileItemGridCard(
                                 bitmap = bmp,
                                 contentDescription = file.displayName,
                                 contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
+                                alignment = if (isPdfMedia) Alignment.TopCenter else Alignment.Center,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(if (isPdfMedia) Color.White else Color.Transparent)
                             )
                         }
                         if (isVideoMedia) {
@@ -2217,6 +2237,11 @@ fun FilePreviewScreen(
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
     keepSystemStatusBarUntouched: Boolean = true,
+    autoEnableEmbeddedSubtitles: Boolean = true,
+    persistSubtitleState: Boolean = true,
+    lastSubtitleEnabled: Boolean? = null,
+    preferredSubtitleLanguage: String = "",
+    onSubtitlePreferenceChanged: ((Boolean, String?) -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenExternal: (FileReference) -> Unit,
     onSaveTextContent: ((FileReference, String) -> Unit)? = null,
@@ -2708,6 +2733,11 @@ fun FilePreviewScreen(
                             playerSheetTransparency = playerSheetTransparency,
                             onPlayerSheetTransparencyChange = onPlayerSheetTransparencyChange,
                             animationSpeed = animationSpeed,
+                            autoEnableEmbeddedSubtitles = autoEnableEmbeddedSubtitles,
+                            persistSubtitleState = persistSubtitleState,
+                            lastSubtitleEnabled = lastSubtitleEnabled,
+                            preferredSubtitleLanguage = preferredSubtitleLanguage,
+                            onSubtitlePreferenceChanged = onSubtitlePreferenceChanged,
                             onSelectMedia = onSelectMedia,
                             onOpenExternal = { onOpenExternal(file) },
                             onPrevious = onPreviousMedia,
