@@ -1,4 +1,26 @@
-# OpenFile — Free, Open-Source, Ad-Free Android File Manager & Media Studio
+<p align="center">
+  <img src="docs/favicon.svg" width="96" height="96" alt="OpenFile app icon" />
+</p>
+
+<h1 align="center">OpenFile</h1>
+
+<p align="center">
+  <strong>Fast, lightweight, ad-free Android file manager, media studio and document suite.</strong>
+</p>
+
+<p align="center">
+  <a href="https://sumon317.github.io/OpenFile/"><strong>Website</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="https://github.com/sumon317/OpenFile/releases/latest"><strong>Download</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#-screenshots"><strong>Screenshots</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#-key-features"><strong>Features</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#-frequently-asked-questions-faq"><strong>FAQ</strong></a>
+  &nbsp;&middot;&nbsp;
+  <a href="#-building--running-locally"><strong>Build</strong></a>
+</p>
 
 <p align="center">
   <a href="https://github.com/sumon317/OpenFile/actions/workflows/android-ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/sumon317/OpenFile/android-ci.yml?style=flat-square&label=CI&labelColor=14171D&logo=github"></a>
@@ -9,23 +31,14 @@
   <a href="LICENSE"><img alt="Licence: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-E8EAF0?style=flat-square&labelColor=14171D"></a>
 </p>
 
-<h3 align="center">Get OpenFile from GitHub, Orion Store or Obtainium</h3>
-
 <p align="center">
-  <a href="https://github.com/sumon317/OpenFile/releases">
-    <img src="docs/assets/github.svg" alt="Get OpenFile from GitHub Releases" height="56" />
-  </a>
-  <a href="https://rookieenough.github.io/Orion-Data/app/?id=openfile">
-    <img src="docs/assets/orion-store.svg" alt="Get OpenFile on Orion Store" height="56" />
-  </a>
-  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sumon317/OpenFile">
-    <img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png"
-         alt="Get OpenFile on Obtainium" height="56" />
-  </a>
-  <a href="https://sumon317.github.io/OpenFile/">
-    <img src="docs/assets/website.svg" alt="Visit the OpenFile website" height="56" />
-  </a>
+  <a href="https://github.com/sumon317/OpenFile/releases"><img src="docs/assets/github.svg" alt="Get OpenFile from GitHub Releases" height="56" /></a>
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=openfile"><img src="docs/assets/orion-store.svg" alt="Get OpenFile on Orion Store" height="56" /></a>
+  <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sumon317/OpenFile"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" alt="Get OpenFile on Obtainium" height="56" /></a>
+  <a href="https://sumon317.github.io/OpenFile/"><img src="docs/assets/website.svg" alt="Visit the OpenFile website" height="56" /></a>
 </p>
+
+<p align="center"><sub>Android APK for arm64-v8a, armeabi-v7a &amp; universal &middot; all on <a href="https://github.com/sumon317/OpenFile/releases">GitHub Releases</a></sub></p>
 
 **OpenFile** (`com.openfile.manager`) is a fast, lightweight (under 18 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**.
 
