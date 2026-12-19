@@ -3474,6 +3474,74 @@ data class OnlineSubtitleItem(
     val format: String = "srt"
 )
 
+data class SubtitleTrackCandidate(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val language: String?,
+    val label: String?,
+    val isDefault: Boolean = false,
+    val isForced: Boolean = false
+)
+
+/**
+ * Pure policy helper for Issue #17:
+ * Determines whether embedded subtitles should be enabled on video start and picks
+ * the best matching embedded track according to the user's persisted preference.
+ */
+object SubtitlePreferencePolicy {
+    fun shouldEnableSubtitlesOnStart(
+        autoEnableDefault: Boolean,
+        persistState: Boolean,
+        lastEnabled: Boolean?
+    ): Boolean {
+        if (persistState && lastEnabled != null) return lastEnabled
+        return autoEnableDefault
+    }
+
+    private fun normalizeLang(raw: String?): String {
+        val cleaned = raw?.trim()?.lowercase().orEmpty()
+        if (cleaned.isEmpty() || cleaned == "und" || cleaned == "unknown") return ""
+        return cleaned.substringBefore('-').substringBefore('_')
+    }
+
+    fun selectBestTrackIndex(
+        candidates: List<SubtitleTrackCandidate>,
+        preferredLanguage: String
+    ): Int? {
+        if (candidates.isEmpty()) return null
+        val prefTrimmed = preferredLanguage.trim()
+        val prefNorm = normalizeLang(prefTrimmed)
+
+        if (prefTrimmed.isNotEmpty()) {
+            // 1. Exact or primary-subtag language match (e.g. "en-US" matches "en")
+            if (prefNorm.isNotEmpty()) {
+                val exactLangIdx = candidates.indexOfFirst { cand ->
+                    val candNorm = normalizeLang(cand.language)
+                    candNorm.isNotEmpty() && candNorm == prefNorm
+                }
+                if (exactLangIdx >= 0) return exactLangIdx
+            }
+            // 2. Track label match (case-insensitive)
+            val labelIdx = candidates.indexOfFirst { cand ->
+                val lbl = cand.label?.trim().orEmpty()
+                lbl.isNotEmpty() && lbl.equals(prefTrimmed, ignoreCase = true)
+            }
+            if (labelIdx >= 0) return labelIdx
+        }
+
+        // 3. Default non-forced track
+        val defaultNonForced = candidates.indexOfFirst { it.isDefault && !it.isForced }
+        if (defaultNonForced >= 0) return defaultNonForced
+
+        // 4. First non-forced track
+        val firstNonForced = candidates.indexOfFirst { !it.isForced }
+        if (firstNonForced >= 0) return firstNonForced
+
+        // 5. Fallback to first available track
+        return 0
+    }
+}
+
 object SubtitleManager {
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -3915,6 +3983,11 @@ fun VideoPlayerPreview(
     playerSheetTransparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
+    autoEnableEmbeddedSubtitles: Boolean = true,
+    persistSubtitleState: Boolean = true,
+    lastSubtitleEnabled: Boolean? = null,
+    preferredSubtitleLanguage: String = "",
+    onSubtitlePreferenceChanged: ((enabled: Boolean, preferredLanguage: String?) -> Unit)? = null,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -3965,6 +4038,9 @@ fun VideoPlayerPreview(
     var currentTracksSnapshot by remember { mutableStateOf(Tracks.EMPTY) }
     var baseMediaItemWithoutSubtitle by remember { mutableStateOf<MediaItem?>(null) }
     var pendingSubtitleAttach by remember { mutableStateOf(false) }
+    var subtitlePolicyAppliedForFileKey by remember { mutableStateOf<String?>(null) }
+    var sessionSubtitleEnabled by rememberSaveable { mutableStateOf<Boolean?>(lastSubtitleEnabled) }
+    var sessionPreferredSubtitleLang by rememberSaveable { mutableStateOf(preferredSubtitleLanguage) }
     var triedDecoderModes by remember { mutableStateOf<Set<DecoderMode>>(emptySet()) }
     var isAudioErrorState by remember { mutableStateOf(false) }
 
@@ -4047,6 +4123,12 @@ fun VideoPlayerPreview(
     val currentOnSelectMediaState by rememberUpdatedState(onSelectMedia)
     val currentPlayModeState by rememberUpdatedState(playMode)
     val currentDecoderModeState by rememberUpdatedState(decoderMode)
+    val currentAutoEnableSubtitlesState by rememberUpdatedState(autoEnableEmbeddedSubtitles)
+    val currentPersistSubtitleState by rememberUpdatedState(persistSubtitleState)
+    val currentEffectiveLastSubtitleEnabled by rememberUpdatedState(sessionSubtitleEnabled ?: lastSubtitleEnabled)
+    val currentEffectivePreferredSubtitleLang by rememberUpdatedState(
+        sessionPreferredSubtitleLang.ifBlank { preferredSubtitleLanguage }
+    )
 
     DisposableEffect(decoderMode) {
         val built = buildVideoExoPlayer(context, decoderMode)
@@ -4149,6 +4231,58 @@ fun VideoPlayerPreview(
                 if (hasAudio && sid != C.AUDIO_SESSION_ID_UNSET && sid > 0) {
                     activeAudioSessionId = sid
                     EqualizerEngine.attachAudioSession(sid)
+                }
+
+                // Issue #17: Auto-enable or restore persisted embedded subtitle state on video start
+                val activeFileKey = currentFileState.uriOrPath
+                if (!pendingSubtitleAttach && subtitlePolicyAppliedForFileKey != activeFileKey) {
+                    val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
+                    if (textGroups.isNotEmpty()) {
+                        subtitlePolicyAppliedForFileKey = activeFileKey
+                        val wantEnabled = SubtitlePreferencePolicy.shouldEnableSubtitlesOnStart(
+                            autoEnableDefault = currentAutoEnableSubtitlesState,
+                            persistState = currentPersistSubtitleState,
+                            lastEnabled = currentEffectiveLastSubtitleEnabled
+                        )
+                        if (wantEnabled) {
+                            val candidates = mutableListOf<SubtitleTrackCandidate>()
+                            textGroups.forEachIndexed { gIdx, group ->
+                                val mg = group.mediaTrackGroup
+                                for (tIdx in 0 until mg.length) {
+                                    val fmt = mg.getFormat(tIdx)
+                                    candidates.add(
+                                        SubtitleTrackCandidate(
+                                            groupIndex = gIdx,
+                                            trackIndex = tIdx,
+                                            language = fmt.language,
+                                            label = fmt.label,
+                                            isDefault = (fmt.selectionFlags and C.SELECTION_FLAG_DEFAULT) != 0,
+                                            isForced = (fmt.selectionFlags and C.SELECTION_FLAG_FORCED) != 0
+                                        )
+                                    )
+                                }
+                            }
+                            val pickedIdx = SubtitlePreferencePolicy.selectBestTrackIndex(
+                                candidates = candidates,
+                                preferredLanguage = currentEffectivePreferredSubtitleLang
+                            )
+                            val picked = pickedIdx?.let { candidates.getOrNull(it) }
+                            if (picked != null) {
+                                val targetGroup = textGroups[picked.groupIndex].mediaTrackGroup
+                                player.trackSelectionParameters = player.trackSelectionParameters
+                                    .buildUpon()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                    .setOverrideForType(TrackSelectionOverride(targetGroup, picked.trackIndex))
+                                    .build()
+                            }
+                        } else {
+                            player.trackSelectionParameters = player.trackSelectionParameters
+                                .buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                .build()
+                        }
+                    }
                 }
             }
 
@@ -4287,6 +4421,7 @@ fun VideoPlayerPreview(
             currentTracksSnapshot = Tracks.EMPTY
             baseMediaItemWithoutSubtitle = null
             pendingSubtitleAttach = false
+            subtitlePolicyAppliedForFileKey = null
             triedDecoderModes = emptySet()
             isAudioErrorState = false
             isAudioOnlyMode = false
@@ -4388,6 +4523,9 @@ fun VideoPlayerPreview(
                 )
             }
             val displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Picked Subtitle"
+            sessionSubtitleEnabled = true
+            subtitlePolicyAppliedForFileKey = file.uriOrPath
+            onSubtitlePreferenceChanged?.invoke(true, null)
             SubtitleManager.attachSubtitleToPlayer(
                 exoPlayer = player,
                 subUri = uri,
@@ -5849,7 +5987,20 @@ fun VideoPlayerPreview(
             translucent = translucentQueueSheets,
             transparency = playerSheetTransparency,
             onTransparencyChange = onPlayerSheetTransparencyChange,
-            onAttachingSubtitle = { pendingSubtitleAttach = true },
+            onAttachingSubtitle = {
+                pendingSubtitleAttach = true
+                subtitlePolicyAppliedForFileKey = file.uriOrPath
+            },
+            onSubtitleSelectionChanged = { enabled, preferredLang ->
+                subtitlePolicyAppliedForFileKey = file.uriOrPath
+                if (persistSubtitleState) {
+                    sessionSubtitleEnabled = enabled
+                    if (!preferredLang.isNullOrBlank()) {
+                        sessionPreferredSubtitleLang = preferredLang
+                    }
+                }
+                onSubtitlePreferenceChanged?.invoke(enabled, preferredLang)
+            },
             onPickSubtitleFile = {
                 subtitleFilePicker.launch(arrayOf("*/*"))
             },
@@ -5936,6 +6087,7 @@ private fun VideoSubtitleSheet(
     transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onTransparencyChange: ((Float) -> Unit)? = null,
     onAttachingSubtitle: () -> Unit,
+    onSubtitleSelectionChanged: (enabled: Boolean, preferredLanguage: String?) -> Unit = { _, _ -> },
     onPickSubtitleFile: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -5975,12 +6127,14 @@ private fun VideoSubtitleSheet(
                 val label = format.label?.takeIf { it.isNotBlank() }
                     ?: (format.language?.takeIf { it.isNotBlank() }?.let { "Track ${i + 1} ($it)" } ?: "Track ${i + 1}")
                 val isSelected = group.isTrackSelected(i)
+                val preferredTag = format.language?.takeIf { it.isNotBlank() } ?: label
                 tracksList.add(Triple(label, isSelected) {
                     exoPlayer.trackSelectionParameters = exoPlayer.trackSelectionParameters
                         .buildUpon()
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
                         .setOverrideForType(TrackSelectionOverride(mg, i))
                         .build()
+                    onSubtitleSelectionChanged(true, preferredTag)
                 })
             }
         }
@@ -6074,6 +6228,7 @@ private fun VideoSubtitleSheet(
                                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                                     .clearOverridesOfType(C.TRACK_TYPE_TEXT)
                                     .build()
+                                onSubtitleSelectionChanged(false, null)
                                 onDismiss()
                             }
                             .padding(vertical = 10.dp),
@@ -6161,6 +6316,7 @@ private fun VideoSubtitleSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
+                                        onSubtitleSelectionChanged(true, null)
                                         SubtitleManager.attachSubtitleToPlayer(
                                             exoPlayer = exoPlayer,
                                             subUri = Uri.fromFile(subFile),
@@ -6258,6 +6414,7 @@ private fun VideoSubtitleSheet(
                                                 val downloaded = SubtitleManager.downloadSubtitle(context, sub.downloadUrl, sub.title)
                                                 downloadingUrl = null
                                                 if (downloaded != null) {
+                                                    onSubtitleSelectionChanged(true, sub.language.takeIf { it.isNotBlank() })
                                                     SubtitleManager.attachSubtitleToPlayer(
                                                         exoPlayer = exoPlayer,
                                                         subUri = Uri.fromFile(downloaded),

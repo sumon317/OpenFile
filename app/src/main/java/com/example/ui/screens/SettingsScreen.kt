@@ -68,6 +68,9 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.ClosedCaption
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -140,6 +143,7 @@ import com.example.core.datastore.FolderCollageStyle
 import com.example.core.datastore.PlayerUiTuning
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.datastore.FileOpenAction
+import com.example.core.datastore.StartupLocationMode
 import com.example.core.datastore.MusicPlayerCustomSettings
 import com.example.core.datastore.PlayButtonShape
 import com.example.core.datastore.PlayerFontSize
@@ -217,6 +221,9 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
     onShowThumbnailsChange: (Boolean) -> Unit,
+    onPdfThumbnailsEnabledChange: (Boolean) -> Unit = {},
+    onAutoEnableEmbeddedSubtitlesChange: (Boolean) -> Unit = {},
+    onPersistSubtitleStateChange: (Boolean) -> Unit = {},
     onRichVideoCardsChange: (Boolean) -> Unit = {},
     onFolderCollagePreviewsChange: (Boolean) -> Unit = {},
     onFolderCollageStyleChange: (FolderCollageStyle) -> Unit = {},
@@ -239,6 +246,9 @@ fun SettingsScreen(
     onDownloadAndInstallUpdate: () -> Unit = {},
     onOpenReleasesInBrowser: () -> Unit = {},
     onFileOpenActionChange: (FileOpenAction) -> Unit = {},
+    onStartupLocationModeChange: (StartupLocationMode) -> Unit = {},
+    onCustomStartupFolderPathChange: (String) -> Unit = {},
+    currentBrowsingPath: String? = null,
     onCategoryFolderViewModeChange: (CategoryFolderViewMode) -> Unit = {},
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
     onThemePresetChange: (AppThemePreset) -> Unit = {},
@@ -929,6 +939,17 @@ fun SettingsScreen(
                     SettingsCardDivider()
 
                     SettingsSwitchTile(
+                        icon = Icons.Filled.PictureAsPdf,
+                        iconTint = MaterialTheme.colorScheme.tertiary,
+                        title = "PDF Page Previews",
+                        subtitle = "Render page-1 thumbnails for PDFs in list, grid, and folder collages",
+                        checked = settings.pdfThumbnailsEnabled,
+                        onCheckedChange = onPdfThumbnailsEnabledChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
                         icon = Icons.Filled.PlayArrow,
                         iconTint = MaterialTheme.colorScheme.primary,
                         title = "Rich Video Cards",
@@ -1137,6 +1158,28 @@ fun SettingsScreen(
                             }
                         }
                     }
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Subtitles,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Auto-Enable Embedded Subtitles",
+                        subtitle = "Automatically display embedded video subtitles when playback starts",
+                        checked = settings.autoEnableEmbeddedSubtitles,
+                        onCheckedChange = onAutoEnableEmbeddedSubtitlesChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.ClosedCaption,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Remember Subtitle State",
+                        subtitle = "Persist your last subtitle on/off choice and language across videos",
+                        checked = settings.persistSubtitleState,
+                        onCheckedChange = onPersistSubtitleStateChange
+                    )
                 }
             }
         }
@@ -1150,6 +1193,121 @@ fun SettingsScreen(
                     icon = Icons.Filled.Folder,
                     accentColor = MaterialTheme.colorScheme.secondary
                 ) {
+                    // Startup Location (Issue #19)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Startup Location",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        StartupLocationMode.entries.forEach { mode ->
+                            val isSelected = settings.startupLocationMode == mode
+                            val dynamicSubtitle = when (mode) {
+                                StartupLocationMode.LAST_OPENED_FOLDER -> {
+                                    val saved = settings.lastOpenedFolderPath
+                                    if (saved.isNotBlank()) "Last visited: $saved" else mode.description
+                                }
+                                StartupLocationMode.CUSTOM_FOLDER -> {
+                                    val saved = settings.customStartupFolderPath
+                                    if (saved.isNotBlank()) "Starts in: $saved" else mode.description
+                                }
+                                StartupLocationMode.HOME -> mode.description
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                border = BorderStroke(
+                                    width = if (isSelected) 1.25.dp else 1.dp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onStartupLocationModeChange(mode) }
+                                    .testTag("setting_startup_location_${mode.name}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    RadioButton(
+                                        selected = isSelected,
+                                        onClick = null,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = mode.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = dynamicSubtitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (settings.startupLocationMode == StartupLocationMode.CUSTOM_FOLDER) {
+                            var customPathDraft by remember(settings.customStartupFolderPath) {
+                                mutableStateOf(settings.customStartupFolderPath)
+                            }
+                            OutlinedTextField(
+                                value = customPathDraft,
+                                onValueChange = { customPathDraft = it },
+                                label = { Text("Custom folder path") },
+                                placeholder = { Text("/storage/emulated/0/Download") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!currentBrowsingPath.isNullOrBlank()) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            customPathDraft = currentBrowsingPath
+                                            onCustomStartupFolderPathChange(currentBrowsingPath)
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Use Current Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                                Button(
+                                    onClick = { onCustomStartupFolderPathChange(customPathDraft.trim()) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text("Save Path")
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCardDivider()
+
                     // File Open Behavior
                     Column(
                         modifier = Modifier

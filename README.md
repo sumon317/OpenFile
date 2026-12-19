@@ -1,15 +1,19 @@
 # OpenFile — Free, Open-Source, Ad-Free Android File Manager & Media Studio
 
-[![Android CI](https://github.com/sumon317/OpenFile/actions/workflows/android-ci.yml/badge.svg)](https://github.com/sumon317/OpenFile/actions/workflows/android-ci.yml)
-[![Latest Release](https://img.shields.io/github/v/release/sumon317/OpenFile?label=Release&logo=github)](https://github.com/sumon317/OpenFile/releases)
-[![Downloads](https://img.shields.io/github/downloads/sumon317/OpenFile/total?label=Downloads&logo=github)](https://github.com/sumon317/OpenFile/releases)
-[![Platform](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?logo=android&logoColor=white)](https://github.com/sumon317/OpenFile)
-[![Kotlin](https://img.shields.io/badge/Kotlin-2.2%20%E2%80%A2%20Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)](https://kotlinlang.org/)
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/sumon317/OpenFile/actions/workflows/android-ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/sumon317/OpenFile/android-ci.yml?style=flat-square&label=CI&labelColor=14171D&logo=github"></a>
+  <a href="https://github.com/sumon317/OpenFile/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sumon317/OpenFile?style=flat-square&label=release&labelColor=14171D&color=1F5BB0"></a>
+  <a href="https://github.com/sumon317/OpenFile/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/sumon317/OpenFile/total?style=flat-square&label=downloads&labelColor=14171D&color=1F5BB0"></a>
+  <img alt="Android 7+" src="https://img.shields.io/badge/Android-7%2B-1E6B6B?style=flat-square&labelColor=14171D&logo=android&logoColor=white">
+  <img alt="Kotlin + Jetpack Compose" src="https://img.shields.io/badge/Kotlin-Compose-E8EAF0?style=flat-square&labelColor=14171D&logo=kotlin&logoColor=white">
+  <a href="LICENSE"><img alt="Licence: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-E8EAF0?style=flat-square&labelColor=14171D"></a>
+</p>
 
-<p>
-  <a href="https://sumon317.github.io/OpenFile/">
-    <img src="docs/assets/website.svg" alt="Visit the Official OpenFile Website" height="56" />
+<h3 align="center">Get OpenFile from GitHub, Orion Store or Obtainium</h3>
+
+<p align="center">
+  <a href="https://github.com/sumon317/OpenFile/releases">
+    <img src="docs/assets/github.svg" alt="Get OpenFile from GitHub Releases" height="56" />
   </a>
   <a href="https://rookieenough.github.io/Orion-Data/app/?id=openfile">
     <img src="docs/assets/orion-store.svg" alt="Get OpenFile on Orion Store" height="56" />
@@ -17,6 +21,9 @@
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sumon317/OpenFile">
     <img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png"
          alt="Get OpenFile on Obtainium" height="56" />
+  </a>
+  <a href="https://sumon317.github.io/OpenFile/">
+    <img src="docs/assets/website.svg" alt="Visit the OpenFile website" height="56" />
   </a>
 </p>
 

@@ -252,13 +252,22 @@ object FolderCollageCache {
     private const val MAX_COLLAGE_ITEMS = 4
     private const val MAX_SCAN_ENTRIES = 64
 
-    fun keyFor(folder: FileReference, customPhotoPaths: List<String> = emptyList()): String {
+    fun keyFor(
+        folder: FileReference,
+        customPhotoPaths: List<String> = emptyList(),
+        includePdfThumbnails: Boolean = true
+    ): String {
         val customSuffix = if (customPhotoPaths.isEmpty()) "" else ":custom=${customPhotoPaths.joinToString("|")}"
-        return "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}$customSuffix"
+        val pdfSuffix = if (includePdfThumbnails) ":pdf1" else ":pdf0"
+        return "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}$customSuffix$pdfSuffix"
     }
 
-    fun getSummary(folder: FileReference, customPhotoPaths: List<String> = emptyList()): FolderCollageSummary? =
-        summaryCache.get(keyFor(folder, customPhotoPaths))
+    fun getSummary(
+        folder: FileReference,
+        customPhotoPaths: List<String> = emptyList(),
+        includePdfThumbnails: Boolean = true
+    ): FolderCollageSummary? =
+        summaryCache.get(keyFor(folder, customPhotoPaths, includePdfThumbnails))
 
     fun get(folder: FileReference): List<ImageBitmap>? =
         summaryCache.get(keyFor(folder))?.tiles?.mapNotNull { (it as? FolderCollageTile.Thumbnail)?.bitmap }
@@ -324,9 +333,10 @@ object FolderCollageCache {
         folder: FileReference,
         showHiddenFiles: Boolean = false,
         targetPx: Int = 160,
-        customPhotoPaths: List<String> = emptyList()
+        customPhotoPaths: List<String> = emptyList(),
+        includePdfThumbnails: Boolean = true
     ): FolderCollageSummary {
-        val key = keyFor(folder, customPhotoPaths)
+        val key = keyFor(folder, customPhotoPaths, includePdfThumbnails)
         summaryCache.get(key)?.let { return it }
 
         if (customPhotoPaths.isNotEmpty()) {
@@ -402,18 +412,21 @@ object FolderCollageCache {
         val tiles = mutableListOf<FolderCollageTile>()
 
         if (fileSlots > 0) {
-            // Prefer visual media thumbnails first, then fall back to crisp file-type tiles for non-media files
+            // Prefer visual media thumbnails first (including PDF page-1 previews when enabled),
+            // then fall back to crisp file-type tiles for non-media files
             val mediaFiles = looseFiles.filter { f ->
                 val ext = f.extension.lowercase()
                 ext in FileCategory.IMAGES.extensions ||
                     ext in FileCategory.VIDEOS.extensions ||
-                    ext in FileCategory.AUDIO.extensions
+                    ext in FileCategory.AUDIO.extensions ||
+                    (includePdfThumbnails && ext == "pdf")
             }
             val otherFiles = looseFiles.filterNot { f ->
                 val ext = f.extension.lowercase()
                 ext in FileCategory.IMAGES.extensions ||
                     ext in FileCategory.VIDEOS.extensions ||
-                    ext in FileCategory.AUDIO.extensions
+                    ext in FileCategory.AUDIO.extensions ||
+                    (includePdfThumbnails && ext == "pdf")
             }
 
             for (child in mediaFiles) {
@@ -428,6 +441,10 @@ object FolderCollageCache {
                     ext in FileCategory.AUDIO.extensions -> {
                         val ref = childToRef(child, folder.uriOrPath)
                         MediaThumbnailCache.loadAudioThumbnail(context, ref, targetPx = targetPx)
+                    }
+                    includePdfThumbnails && ext == "pdf" -> {
+                        val ref = childToRef(child, folder.uriOrPath)
+                        MediaThumbnailCache.loadPdfThumbnail(context, ref, targetPx = targetPx)
                     }
                     else -> null
                 }
