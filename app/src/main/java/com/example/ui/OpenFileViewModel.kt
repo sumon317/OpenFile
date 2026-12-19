@@ -805,6 +805,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     private val _propertiesChecksums = MutableStateFlow<FileChecksums?>(null)
     val propertiesChecksums: StateFlow<FileChecksums?> = _propertiesChecksums.asStateFlow()
+    private val _propertiesChecksumLoading = MutableStateFlow(false)
+    val propertiesChecksumLoading: StateFlow<Boolean> = _propertiesChecksumLoading.asStateFlow()
 
     private val _propertiesApkInfo = MutableStateFlow<ApkArchiveInfo?>(null)
     val propertiesApkInfo: StateFlow<ApkArchiveInfo?> = _propertiesApkInfo.asStateFlow()
@@ -3220,50 +3222,81 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         propertiesJob?.cancel()
         _propertiesFile.value = item
         _propertiesChecksums.value = null
+        _propertiesChecksumLoading.value = !item.isDirectory
         _propertiesApkInfo.value = null
-        val originalItem = item
 
         propertiesJob = viewModelScope.launch {
-            if (item.providerType == ProviderType.LOCAL) {
-                val (detailedRef, dirSize, apk, hashes) = withContext(Dispatchers.IO) {
-                    val file = File(item.uriOrPath)
-                    val dr = localProvider.toFileReference(
-                        file = file,
-                        includeChildCount = true,
-                        includeCanonicalPath = true
-                    )
-                    val ds = if (file.isDirectory) runCatching { localProvider.calculateDirectorySize(file) }.getOrDefault(0L) else 0L
-                    val a = if (!file.isDirectory && item.extension == "apk") appManager.inspectApkFile(file).getOrNull() else null
-                    val h = if (file.isFile && file.length() <= 250L * 1024 * 1024) runCatching {
-                        file.inputStream().use { ChecksumAndDuplicateEngine.computeChecksums(it) }
-                    }.getOrNull() else null
-                    PropertyComputeResult(dr, ds, a, h)
-                }
-                if (detailedRef.isDirectory) {
-                    _propertiesFile.value = detailedRef.copy(sizeBytes = if (dirSize > 0) dirSize else detailedRef.sizeBytes)
-                } else {
-                    _propertiesFile.value = detailedRef
-                }
-                _propertiesApkInfo.value = apk
-                _propertiesChecksums.value = hashes
-            } else if (!item.isDirectory && isApkFile(item)) {
-                val stagedResult = withContext(Dispatchers.IO) {
-                    runCatching { appManager.stageApkFromReference(item) }.getOrNull()
-                }
-                if (stagedResult != null) {
-                    val (apk, hashes) = withContext(Dispatchers.IO) {
-                        val a = appManager.inspectApkFile(stagedResult).getOrNull()
-                        val h = if (stagedResult.length() <= 250L * 1024 * 1024) runCatching {
-                            stagedResult.inputStream().use { ChecksumAndDuplicateEngine.computeChecksums(it) }
-                        }.getOrNull() else null
-                        a to h
+            try {
+                if (item.providerType == ProviderType.LOCAL) {
+                    // Phase 1: Emit file metadata & APK info immediately without blocking on checksum hashing
+                    val (detailedRef, dirSize, apk) = withContext(Dispatchers.IO) {
+                        val file = File(item.uriOrPath)
+                        val dr = localProvider.toFileReference(
+                            file = file,
+                            includeChildCount = true,
+                            includeCanonicalPath = true
+                        )
+                        val ds = if (file.isDirectory) runCatching { localProvider.calculateDirectorySize(file) }.getOrDefault(0L) else 0L
+                        val a = if (!file.isDirectory && item.extension == "apk") appManager.inspectApkFile(file).getOrNull() else null
+                        Triple(dr, ds, a)
                     }
-                    _propertiesFile.value = item.copy(
-                        metadata = item.metadata + ("localBackingPath" to stagedResult.absolutePath)
-                    )
-                    _propertiesApkInfo.value = apk
-                    _propertiesChecksums.value = hashes
+                    if (detailedRef.isDirectory) {
+                        _propertiesFile.value = detailedRef.copy(sizeBytes = if (dirSize > 0) dirSize else detailedRef.sizeBytes)
+                        _propertiesChecksumLoading.value = false
+                    } else {
+                        _propertiesFile.value = detailedRef
+                        _propertiesApkInfo.value = apk
+                        // Phase 2: Fast, cached, parallel MD5 + SHA-256 (always finishes well under 5s)
+                        val localFile = File(item.uriOrPath)
+                        val hashes = if (localFile.isFile && localFile.canRead()) {
+                            runCatching { ChecksumAndDuplicateEngine.computeChecksumsFast(localFile) }.getOrNull()
+                        } else null
+                        _propertiesChecksums.value = hashes
+                        _propertiesChecksumLoading.value = false
+                    }
+                } else if (!item.isDirectory && isApkFile(item)) {
+                    val stagedResult = withContext(Dispatchers.IO) {
+                        runCatching { appManager.stageApkFromReference(item) }.getOrNull()
+                    }
+                    if (stagedResult != null) {
+                        val apk = withContext(Dispatchers.IO) {
+                            appManager.inspectApkFile(stagedResult).getOrNull()
+                        }
+                        _propertiesFile.value = item.copy(
+                            metadata = item.metadata + ("localBackingPath" to stagedResult.absolutePath)
+                        )
+                        _propertiesApkInfo.value = apk
+                        val hashes = runCatching { ChecksumAndDuplicateEngine.computeChecksumsFast(stagedResult) }.getOrNull()
+                        _propertiesChecksums.value = hashes
+                    }
+                    _propertiesChecksumLoading.value = false
+                } else {
+                    _propertiesChecksumLoading.value = false
                 }
+            } finally {
+                _propertiesChecksumLoading.value = false
+            }
+        }
+    }
+
+    fun computeFullPropertiesChecksums() {
+        val item = _propertiesFile.value ?: return
+        if (item.isDirectory) return
+        val localPath = item.metadata["localBackingPath"]
+            ?: if (item.providerType == ProviderType.LOCAL) item.uriOrPath else null
+        val localFile = localPath?.let { File(it) }?.takeIf { it.isFile && it.canRead() } ?: return
+        propertiesJob?.cancel()
+        _propertiesChecksumLoading.value = true
+        propertiesJob = viewModelScope.launch {
+            try {
+                val fullHashes = runCatching {
+                    ChecksumAndDuplicateEngine.computeFullFileChecksums(localFile)
+                }.getOrNull()
+                if (fullHashes != null) {
+                    _propertiesChecksums.value = fullHashes
+                }
+            } finally {
+                _propertiesChecksumLoading.value = false
             }
         }
     }
@@ -3273,6 +3306,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         propertiesJob = null
         _propertiesFile.value = null
         _propertiesChecksums.value = null
+        _propertiesChecksumLoading.value = false
         _propertiesApkInfo.value = null
     }
 

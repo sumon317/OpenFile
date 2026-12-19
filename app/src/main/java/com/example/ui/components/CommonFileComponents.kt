@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.ImageBitmap
 import com.example.core.media.FolderCollageCache
+import com.example.core.media.FolderCollageSummary
+import com.example.core.media.FolderCollageTile
 import com.example.core.media.VideoAnimatedFramesCache
 import com.example.core.media.VideoCardMetadata
 import com.example.core.media.VideoMetadataCache
@@ -95,6 +97,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
@@ -279,46 +283,114 @@ fun FileIconBadge(
 
     val ext = file.extension
 
-    // 0. Category Album / Folder Cover Art (when grouped by parent folder)
-    val coverPath = if (showThumbnails && file.isDirectory && !file.metadata["coverUri"].isNullOrBlank()) {
-        file.metadata["coverUri"]
-    } else null
-
-    if (coverPath != null) {
-        val model: Any = if (coverPath.startsWith("content://")) Uri.parse(coverPath) else File(coverPath)
-        val imageRequest = remember(coverPath, context) {
-            ImageRequest.Builder(context)
-                .data(model)
-                .size(120, 120)
-                .bitmapConfig(Bitmap.Config.RGB_565)
-                .memoryCacheKey(coverPath)
-                .diskCacheKey(coverPath)
-                .crossfade(false)
-                .build()
-        }
-        Box(modifier = modifier.size(badgeSize)) {
-            AsyncImage(
-                model = imageRequest,
-                contentDescription = file.displayName,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(FileIconBadgeShape)
+    // 0. Smart Folder Collage Preview (List View & Category Folder Mode)
+    if (file.isDirectory) {
+        val shouldLoadCollage = showThumbnails &&
+            file.providerType == ProviderType.LOCAL &&
+            !file.uriOrPath.startsWith("content://")
+        var folderSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage) {
+            mutableStateOf(
+                if (shouldLoadCollage) FolderCollageCache.getSummary(file) else null
             )
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(2.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Folder,
-                    contentDescription = null,
-                    tint = FolderAmber,
-                    modifier = Modifier.size(12.dp).padding(1.dp)
-                )
+        }
+        LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage) {
+            if (shouldLoadCollage && folderSummary == null) {
+                folderSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    FolderCollageCache.loadSummary(context, file, showHiddenFiles = false, targetPx = 112)
+                }
             }
+        }
+
+        val summary = folderSummary
+        if (summary != null && summary.tiles.isNotEmpty()) {
+            Box(
+                modifier = modifier
+                    .size(badgeSize)
+                    .clip(FileIconBadgeShape)
+                    .background(FolderAmber.copy(alpha = 0.14f))
+            ) {
+                FolderCollageGrid(
+                    tiles = summary.tiles,
+                    contentDescription = file.displayName,
+                    compact = true,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(2.dp)
+                )
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(1.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = FolderAmber,
+                        modifier = Modifier.size(11.dp).padding(1.dp)
+                    )
+                }
+            }
+            return
+        }
+
+        val coverPath = if (showThumbnails && !file.metadata["coverUri"].isNullOrBlank()) {
+            file.metadata["coverUri"]
+        } else null
+        val coverExt = coverPath?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (coverPath != null && coverExt in FileCategory.IMAGES.extensions) {
+            val model: Any = if (coverPath.startsWith("content://")) Uri.parse(coverPath) else File(coverPath)
+            val imageRequest = remember(coverPath, context) {
+                ImageRequest.Builder(context)
+                    .data(model)
+                    .size(120, 120)
+                    .bitmapConfig(Bitmap.Config.RGB_565)
+                    .memoryCacheKey(coverPath)
+                    .diskCacheKey(coverPath)
+                    .crossfade(false)
+                    .build()
+            }
+            Box(modifier = modifier.size(badgeSize)) {
+                AsyncImage(
+                    model = imageRequest,
+                    contentDescription = file.displayName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(FileIconBadgeShape)
+                )
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Folder,
+                        contentDescription = null,
+                        tint = FolderAmber,
+                        modifier = Modifier.size(12.dp).padding(1.dp)
+                    )
+                }
+            }
+            return
+        }
+
+        // Empty folder (or non-thumbnail folder): large full-frame folder icon filling the badge
+        Box(
+            modifier = modifier
+                .size(badgeSize)
+                .background(FolderAmber.copy(alpha = 0.14f), FileIconBadgeShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Folder,
+                contentDescription = file.displayName,
+                tint = FolderAmber,
+                modifier = Modifier.size(badgeSize * 0.82f)
+            )
         }
         return
     }
@@ -643,6 +715,21 @@ fun FileItemRow(
             )
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
+                val isRowVideo = !file.isDirectory && file.extension.lowercase() in FileCategory.VIDEOS.extensions
+                var rowVideoMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, isRowVideo) {
+                    mutableStateOf(if (isRowVideo) VideoMetadataCache.get(file) else null)
+                }
+                LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, isRowVideo) {
+                    if (isRowVideo && rowVideoMeta == null && !VideoMetadataCache.hasFailed(file)) {
+                        rowVideoMeta = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            VideoMetadataCache.load(context, file)
+                        }
+                    }
+                }
+                val rowResolution = if (isRowVideo) {
+                    rowVideoMeta?.resolutionLabel ?: VideoMetadataCache.parseResolutionFromFilename(file.displayName)
+                } else null
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = highlightedTitle,
@@ -652,6 +739,22 @@ fun FileItemRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (rowResolution != null) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(5.dp),
+                            color = Color(0xCC0D2338),
+                            border = BorderStroke(0.75.dp, Color(0xFF38BDF8).copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = rowResolution,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF7DD3FC),
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                     if (bookmarked) {
                         Spacer(modifier = Modifier.width(6.dp))
                         Icon(
@@ -895,6 +998,17 @@ fun FileItemGridCard(
     showHiddenFiles: Boolean = false,
     isAnimatingVideoPreview: Boolean = false,
     onVideoPreviewCycleComplete: (() -> Unit)? = null,
+    isBookmarked: Boolean = false,
+    onRename: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
+    onCut: (() -> Unit)? = null,
+    onToggleBookmark: (() -> Unit)? = null,
+    onQuickPreview: (() -> Unit)? = null,
+    onOpenParentFolder: (() -> Unit)? = null,
+    onViewArchive: (() -> Unit)? = null,
+    onDownloadRemote: (() -> Unit)? = null,
+    onPasswordProtect: (() -> Unit)? = null,
+    onToggleNoMedia: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     onOpenWith: (() -> Unit)? = null,
@@ -929,12 +1043,13 @@ fun FileItemGridCard(
     val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
     val showRichVideoUi = isVideoFile && richVideoCards && !isSelected
 
-    // Issue #10: Video metadata (duration + resolution badge) & resume progress
-    var videoMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, showRichVideoUi) {
-        mutableStateOf(if (showRichVideoUi) VideoMetadataCache.get(file) else null)
+    // Always load video metadata (resolution badge 4K/1080p/720p + duration) for ALL video files
+    val shouldLoadVideoMeta = isVideoFile && !isSelected
+    var videoMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, shouldLoadVideoMeta) {
+        mutableStateOf(if (shouldLoadVideoMeta) VideoMetadataCache.get(file) else null)
     }
-    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, showRichVideoUi) {
-        if (showRichVideoUi && videoMeta == null && !VideoMetadataCache.hasFailed(file)) {
+    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, shouldLoadVideoMeta) {
+        if (shouldLoadVideoMeta && videoMeta == null && !VideoMetadataCache.hasFailed(file)) {
             videoMeta = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 VideoMetadataCache.load(context, file)
             }
@@ -944,28 +1059,28 @@ fun FileItemGridCard(
     val resumeProgress = remember(file.uriOrPath, resumeRevision, showRichVideoUi) {
         if (showRichVideoUi) VideoResumeStore.getProgress(context, file.uriOrPath) else null
     }
-    var showVideoOverflowMenu by remember(file.uriOrPath) { mutableStateOf(false) }
+    var showCardOverflowMenu by remember(file.uriOrPath) { mutableStateOf(false) }
+    var showMoreOverflowOptions by remember(file.uriOrPath) { mutableStateOf(false) }
 
-    // Issue #11: 4-item folder collage previews
-    val folderCoverPath = if (showThumbnails && file.isDirectory) {
-        file.metadata["coverUri"]?.takeIf { it.isNotBlank() }
-    } else null
-    val shouldLoadFolderCollage = showThumbnails && file.isDirectory && folderCollagePreviews && folderCoverPath == null && !isSelected
-    var folderCollageBitmaps by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage) {
+    // Smart folder collage previews (loose files, mixed files+subfolders, 1..4 subfolders, or big empty folder)
+    val shouldLoadFolderCollage = file.isDirectory && folderCollagePreviews && !isSelected
+    var folderCollageSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage) {
         mutableStateOf(
-            if (shouldLoadFolderCollage) FolderCollageCache.get(file).orEmpty() else emptyList()
+            if (shouldLoadFolderCollage) FolderCollageCache.getSummary(file) else null
         )
     }
     LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, showHiddenFiles) {
-        if (shouldLoadFolderCollage && folderCollageBitmaps.isEmpty() && !FolderCollageCache.isEmpty(file)) {
-            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                FolderCollageCache.load(context, file, showHiddenFiles = showHiddenFiles, targetPx = 160)
-            }
-            if (loaded.isNotEmpty()) {
-                folderCollageBitmaps = loaded
+        if (shouldLoadFolderCollage && folderCollageSummary == null) {
+            folderCollageSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                FolderCollageCache.loadSummary(context, file, showHiddenFiles = showHiddenFiles, targetPx = 160)
             }
         }
     }
+    val folderCoverPath = if (showThumbnails && file.isDirectory && !folderCollagePreviews) {
+        file.metadata["coverUri"]?.takeIf { path ->
+            path.isNotBlank() && path.substringAfterLast('.', "").lowercase() in FileCategory.IMAGES.extensions
+        }
+    } else null
 
     Card(
         colors = CardDefaults.cardColors(
@@ -1039,18 +1154,21 @@ fun FileItemGridCard(
             }
 
             val displayedVideoBitmap = activeAnimatedFrame ?: heroMediaBitmap
+            val folderTiles = folderCollageSummary?.tiles.orEmpty()
             val hasFullBleedHero = !isSelected && (
                 folderCoverPath != null ||
-                    folderCollageBitmaps.isNotEmpty() ||
+                    folderTiles.any { it is FolderCollageTile.Thumbnail } ||
                     imageThumbPath != null ||
                     displayedVideoBitmap != null
                 )
-            val topLeftBadgeText = if (showRichVideoUi) {
-                videoMeta?.resolutionLabel ?: extensionChip
-            } else {
-                extensionChip
+            val resolvedVideoResolution = if (isVideoFile) {
+                videoMeta?.resolutionLabel ?: VideoMetadataCache.parseResolutionFromFilename(file.displayName)
+            } else null
+            val topLeftBadgeText = when {
+                resolvedVideoResolution != null -> resolvedVideoResolution
+                else -> extensionChip
             }
-            val isResolutionBadge = showRichVideoUi && videoMeta?.resolutionLabel != null
+            val isResolutionBadge = resolvedVideoResolution != null
             val cornerBadgeText = when {
                 file.isDirectory -> childCountLabel
                 showRichVideoUi -> videoMeta?.formattedDuration ?: formattedSize.takeIf { it.isNotBlank() }
@@ -1100,28 +1218,40 @@ fun FileItemGridCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    !isSelected && file.isDirectory && folderCollageBitmaps.isNotEmpty() -> {
-                        FolderCollageGrid(
-                            bitmaps = folderCollageBitmaps,
-                            contentDescription = file.displayName,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    !isSelected && file.isDirectory -> {
-                        // Issue #11 follow-up: expanded full-frame folder tile instead of tiny boxed icon
+                    !isSelected && file.isDirectory && folderTiles.isNotEmpty() -> {
+                        // Folder backdrop with loose-file / mixed / subfolder collage layered on top
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(8.dp)
+                                .background(FolderAmber.copy(alpha = 0.14f))
+                                .padding(5.dp)
+                        ) {
+                            FolderCollageGrid(
+                                tiles = folderTiles,
+                                contentDescription = file.displayName,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                            )
+                        }
+                    }
+                    !isSelected && file.isDirectory -> {
+                        // Empty folder: large full-frame folder icon taking all available space
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(6.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(FolderAmber.copy(alpha = 0.13f)),
+                                .background(FolderAmber.copy(alpha = 0.12f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Folder,
                                 contentDescription = file.displayName,
                                 tint = FolderAmber,
-                                modifier = Modifier.size(64.dp)
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(10.dp)
                             )
                         }
                     }
@@ -1222,8 +1352,12 @@ fun FileItemGridCard(
                         )
                     }
                 }
-                // Issue #10: Top-right overflow menu (⋮) for quick video actions
-                if (showRichVideoUi) {
+                // Top-right 3-dot overflow menu (⋮) for ALL boxed/grid items with expandable "More options"
+                if (!isSelected) {
+                    val hasExtraOptions = onRename != null || onCopy != null || onCut != null ||
+                        onToggleBookmark != null || onQuickPreview != null || onOpenParentFolder != null ||
+                        onViewArchive != null || onDownloadRemote != null || onPasswordProtect != null ||
+                        (onToggleNoMedia != null && file.isDirectory)
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
@@ -1231,64 +1365,213 @@ fun FileItemGridCard(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.62f),
+                            color = if (hasFullBleedHero) Color.Black.copy(alpha = 0.62f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
                             modifier = Modifier.size(28.dp)
                         ) {
                             IconButton(
-                                onClick = { showVideoOverflowMenu = true },
+                                onClick = {
+                                    showMoreOverflowOptions = false
+                                    showCardOverflowMenu = true
+                                },
                                 modifier = Modifier
                                     .fillMaxSize()
-                                    .testTag("video_card_overflow_${file.displayName}")
+                                    .testTag(if (isVideoFile) "video_card_overflow_${file.displayName}" else "grid_card_overflow_${file.displayName}")
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.MoreVert,
-                                    contentDescription = "Video actions",
-                                    tint = Color.White,
+                                    contentDescription = "More actions for ${file.displayName}",
+                                    tint = if (hasFullBleedHero) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
                         DropdownMenu(
-                            expanded = showVideoOverflowMenu,
-                            onDismissRequest = { showVideoOverflowMenu = false }
+                            expanded = showCardOverflowMenu,
+                            onDismissRequest = {
+                                showCardOverflowMenu = false
+                                showMoreOverflowOptions = false
+                            }
                         ) {
                             DropdownMenuItem(
-                                text = { Text(if (resumeProgress != null) "Resume" else "Play") },
-                                leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                                text = {
+                                    Text(
+                                        when {
+                                            isVideoFile && resumeProgress != null -> "Resume"
+                                            isVideoFile -> "Play"
+                                            else -> "Open"
+                                        }
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        if (isVideoFile) Icons.Filled.PlayArrow else Icons.Filled.Folder,
+                                        contentDescription = null
+                                    )
+                                },
                                 onClick = {
-                                    showVideoOverflowMenu = false
+                                    showCardOverflowMenu = false
                                     onClick()
                                 }
                             )
-                            if (onOpenWith != null) {
+                            if (onOpenWith != null && !file.isDirectory) {
                                 DropdownMenuItem(
                                     text = { Text("Open With...") },
                                     leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
                                     onClick = {
-                                        showVideoOverflowMenu = false
+                                        showCardOverflowMenu = false
                                         onOpenWith()
                                     }
                                 )
                             }
-                            if (onShare != null) {
+                            if (onShare != null && !file.isDirectory) {
                                 DropdownMenuItem(
                                     text = { Text("Share") },
                                     leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
                                     onClick = {
-                                        showVideoOverflowMenu = false
+                                        showCardOverflowMenu = false
                                         onShare()
                                     }
                                 )
                             }
                             DropdownMenuItem(
-                                text = { Text("Properties") },
+                                text = { Text("Properties & Hashes") },
                                 leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
                                 onClick = {
-                                    showVideoOverflowMenu = false
+                                    showCardOverflowMenu = false
                                     onProperties()
                                 }
                             )
+                            if (hasExtraOptions) {
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (showMoreOverflowOptions) "Hide More Options" else "More Options",
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (showMoreOverflowOptions) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    onClick = { showMoreOverflowOptions = !showMoreOverflowOptions }
+                                )
+                                if (showMoreOverflowOptions) {
+                                    if (onQuickPreview != null && !file.isDirectory) {
+                                        DropdownMenuItem(
+                                            text = { Text("Quick Preview") },
+                                            leadingIcon = { Icon(Icons.Filled.Description, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onQuickPreview()
+                                            }
+                                        )
+                                    }
+                                    if (onOpenParentFolder != null && !file.parentUriOrPath.isNullOrBlank()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open Containing Folder") },
+                                            leadingIcon = { Icon(Icons.Filled.Folder, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onOpenParentFolder()
+                                            }
+                                        )
+                                    }
+                                    if (onViewArchive != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("View Archive") },
+                                            leadingIcon = { Icon(Icons.Filled.FolderZip, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onViewArchive()
+                                            }
+                                        )
+                                    }
+                                    if (onDownloadRemote != null && !file.isDirectory) {
+                                        DropdownMenuItem(
+                                            text = { Text("Download to Local") },
+                                            leadingIcon = { Icon(Icons.Filled.Download, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onDownloadRemote()
+                                            }
+                                        )
+                                    }
+                                    if (onRename != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Rename") },
+                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onRename()
+                                            }
+                                        )
+                                    }
+                                    if (onCopy != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Copy") },
+                                            leadingIcon = { Icon(Icons.Filled.ContentCopy, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onCopy()
+                                            }
+                                        )
+                                    }
+                                    if (onCut != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Cut / Move") },
+                                            leadingIcon = { Icon(Icons.Filled.ContentCut, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onCut()
+                                            }
+                                        )
+                                    }
+                                    if (onPasswordProtect != null) {
+                                        val isLocked = file.extension.equals(FilePasswordEngine.LOCKED_EXTENSION, ignoreCase = true)
+                                        DropdownMenuItem(
+                                            text = { Text(if (isLocked) "Unlock / Manage Password" else "Password Protection...") },
+                                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onPasswordProtect()
+                                            }
+                                        )
+                                    }
+                                    if (onToggleNoMedia != null && file.isDirectory) {
+                                        DropdownMenuItem(
+                                            text = { Text("Media Visibility (.nomedia)") },
+                                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onToggleNoMedia()
+                                            }
+                                        )
+                                    }
+                                    if (onToggleBookmark != null) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (isBookmarked) "Remove from Favorites" else "Add to Favorites") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (isBookmarked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                                    contentDescription = null,
+                                                    tint = if (isBookmarked) Color(0xFFE91E63) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onToggleBookmark()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
                             if (onDelete != null) {
+                                HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                                     leadingIcon = {
@@ -1299,7 +1582,7 @@ fun FileItemGridCard(
                                         )
                                     },
                                     onClick = {
-                                        showVideoOverflowMenu = false
+                                        showCardOverflowMenu = false
                                         onDelete()
                                     }
                                 )
@@ -1361,19 +1644,7 @@ fun FileItemGridCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    if (!showRichVideoUi) {
-                        IconButton(
-                            onClick = onProperties,
-                            modifier = Modifier.size(24.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Info,
-                                contentDescription = "Info",
-                                modifier = Modifier.size(14.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
+
                 }
                 if (showRichVideoUi) {
                     if (resumeProgress != null) {
@@ -1412,22 +1683,25 @@ fun FileItemGridCard(
 }
 
 /**
- * Compact 1-to-4 item collage filling a folder grid tile (#11).
+ * Smart 1-to-4 cell collage filling a folder grid tile:
+ * supports loose media thumbnails, non-media loose file icons, mixed file+subfolder tiles,
+ * and 1..4 nested subfolder icons (#11).
  */
 @Composable
 private fun FolderCollageGrid(
-    bitmaps: List<ImageBitmap>,
+    tiles: List<FolderCollageTile>,
     contentDescription: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
-    val items = bitmaps.take(4)
-    val gap = 2.dp
+    val items = tiles.take(4)
+    val gap = if (compact) 1.5.dp else 3.dp
     when (items.size) {
         1 -> {
-            Image(
-                bitmap = items[0],
+            FolderCollageCell(
+                tile = items[0],
                 contentDescription = contentDescription,
-                contentScale = ContentScale.Crop,
+                compact = compact,
                 modifier = modifier
             )
         }
@@ -1436,16 +1710,16 @@ private fun FolderCollageGrid(
                 modifier = modifier,
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
-                Image(
-                    bitmap = items[0],
+                FolderCollageCell(
+                    tile = items[0],
                     contentDescription = contentDescription,
-                    contentScale = ContentScale.Crop,
+                compact = compact,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
-                Image(
-                    bitmap = items[1],
+                FolderCollageCell(
+                    tile = items[1],
                     contentDescription = contentDescription,
-                    contentScale = ContentScale.Crop,
+                compact = compact,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
             }
@@ -1455,26 +1729,26 @@ private fun FolderCollageGrid(
                 modifier = modifier,
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
-                Image(
-                    bitmap = items[0],
+                FolderCollageCell(
+                    tile = items[0],
                     contentDescription = contentDescription,
-                    contentScale = ContentScale.Crop,
+                compact = compact,
                     modifier = Modifier.weight(1f).fillMaxHeight()
                 )
                 Column(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(gap)
                 ) {
-                    Image(
-                        bitmap = items[1],
+                    FolderCollageCell(
+                        tile = items[1],
                         contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+                compact = compact,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
-                    Image(
-                        bitmap = items[2],
+                    FolderCollageCell(
+                        tile = items[2],
                         contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+                compact = compact,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                 }
@@ -1489,16 +1763,16 @@ private fun FolderCollageGrid(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(gap)
                 ) {
-                    Image(
-                        bitmap = items[0],
+                    FolderCollageCell(
+                        tile = items[0],
                         contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+                compact = compact,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
-                    Image(
-                        bitmap = items[1],
+                    FolderCollageCell(
+                        tile = items[1],
                         contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+                compact = compact,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -1506,18 +1780,103 @@ private fun FolderCollageGrid(
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(gap)
                 ) {
-                    Image(
-                        bitmap = items[2],
+                    FolderCollageCell(
+                        tile = items[2],
                         contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+                compact = compact,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
-                    Image(
-                        bitmap = items[3],
+                    FolderCollageCell(
+                        tile = items[3],
                         contentDescription = contentDescription,
-                        contentScale = ContentScale.Crop,
+                compact = compact,
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderCollageCell(
+    tile: FolderCollageTile,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val cornerRadius = if (compact) 3.dp else 6.dp
+    when (tile) {
+        is FolderCollageTile.Thumbnail -> {
+            Image(
+                bitmap = tile.bitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = modifier.clip(RoundedCornerShape(cornerRadius))
+            )
+        }
+        is FolderCollageTile.Subfolder -> {
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(FolderAmber.copy(alpha = 0.22f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Folder,
+                    contentDescription = tile.name,
+                    tint = FolderAmber,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(if (compact) 2.dp else 6.dp)
+                )
+            }
+        }
+        is FolderCollageTile.FileIcon -> {
+            val ext = tile.extension.lowercase()
+            val (icon, tint) = when {
+                ext == "apk" -> Icons.Filled.Android to Color(0xFF4CAF50)
+                ext in FileCategory.ARCHIVES.extensions -> Icons.Filled.FolderZip to Color(0xFFFF9800)
+                ext in FileCategory.AUDIO.extensions -> Icons.Filled.AudioFile to Color(0xFFAB47BC)
+                ext in FileCategory.VIDEOS.extensions -> Icons.Filled.PlayArrow to Color(0xFFEF5350)
+                ext in FileCategory.DOCUMENTS.extensions -> Icons.Filled.Description to Color(0xFF42A5F5)
+                else -> Icons.AutoMirrored.Filled.InsertDriveFile to MaterialTheme.colorScheme.primary
+            }
+            Box(
+                modifier = modifier
+                    .clip(RoundedCornerShape(cornerRadius))
+                    .background(tint.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (compact) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = tile.displayName,
+                        tint = tint,
+                        modifier = Modifier.fillMaxSize().padding(2.dp)
+                    )
+                } else {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier.padding(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = tile.displayName,
+                            tint = tint,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        if (ext.isNotBlank()) {
+                            Text(
+                                text = ext.uppercase().take(4),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tint,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1606,6 +1965,8 @@ fun ConflictResolutionDialog(
 fun FilePropertiesModalSheet(
     file: FileReference,
     checksums: FileChecksums?,
+    isComputingChecksums: Boolean = false,
+    onComputeFullChecksums: (() -> Unit)? = null,
     apkInfo: ApkArchiveInfo?,
     onDismiss: () -> Unit,
     onInstallApk: (File) -> Unit,
@@ -1704,24 +2065,69 @@ fun FilePropertiesModalSheet(
 
             if (!file.isDirectory && resolveFastThumbnailPath(file) != null) {
                 HorizontalDivider()
-                Text(
-                    text = "Integrity Checksums",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (checksums == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Integrity Checksums",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (checksums != null) {
+                        val elapsedLabel = if (checksums.elapsedMs < 1000L) {
+                            "${checksums.elapsedMs} ms"
+                        } else {
+                            String.format(Locale.US, "%.1fs", checksums.elapsedMs / 1000.0)
+                        }
+                        val modeLabel = if (checksums.isPartialSample) {
+                            "Fast Sample • $elapsedLabel"
+                        } else {
+                            "Full Hash • $elapsedLabel"
+                        }
+                        Text(
+                            text = modeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (isComputingChecksums) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Computing streaming MD5 & SHA-256...", style = MaterialTheme.typography.bodySmall)
+                        Text("Computing fast MD5 & SHA-256...", style = MaterialTheme.typography.bodySmall)
+                    }
+                } else if (checksums != null) {
+                    PropertyKeyValueRow(
+                        if (checksums.isPartialSample) "MD5 (Fast Sample)" else "MD5",
+                        checksums.md5Hex,
+                        onCopy = {
+                            clipboardManager.setText(AnnotatedString(checksums.md5Hex))
+                        }
+                    )
+                    PropertyKeyValueRow(
+                        if (checksums.isPartialSample) "SHA-256 (Fast Sample)" else "SHA-256",
+                        checksums.sha256Hex,
+                        onCopy = {
+                            clipboardManager.setText(AnnotatedString(checksums.sha256Hex))
+                        }
+                    )
+                    if (checksums.isPartialSample && onComputeFullChecksums != null) {
+                        TextButton(
+                            onClick = onComputeFullChecksums,
+                            modifier = Modifier.align(Alignment.End)
+                        ) {
+                            Text("Compute Full File Hash")
+                        }
                     }
                 } else {
-                    PropertyKeyValueRow("MD5", checksums.md5Hex, onCopy = {
-                        clipboardManager.setText(AnnotatedString(checksums.md5Hex))
-                    })
-                    PropertyKeyValueRow("SHA-256", checksums.sha256Hex, onCopy = {
-                        clipboardManager.setText(AnnotatedString(checksums.sha256Hex))
-                    })
+                    Text(
+                        text = "Checksums unavailable for this file.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

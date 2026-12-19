@@ -33,10 +33,11 @@ import kotlin.math.roundToInt
 data class VideoCardMetadata(
     val durationMs: Long,
     val width: Int,
-    val height: Int
+    val height: Int,
+    val fallbackResolutionLabel: String? = null
 ) {
     val resolutionLabel: String?
-        get() = VideoMetadataCache.resolutionBadgeForDimensions(width, height)
+        get() = VideoMetadataCache.resolutionBadgeForDimensions(width, height) ?: fallbackResolutionLabel
 
     val formattedDuration: String?
         get() = if (durationMs > 0L) VideoMetadataCache.formatDuration(durationMs) else null
@@ -58,11 +59,16 @@ object VideoMetadataCache {
         failedKeys.clear()
     }
 
+    private val FILENAME_RES_REGEX = Regex(
+        """(?i)(?:^|[^a-z0-9])(4320p|8k|2160p|4k|uhd|1440p|2k|qhd|1080p|1080i|fhd|720p|540p|480p|360p|240p)(?:$|[^a-z0-9])"""
+    )
+
     fun resolutionBadgeForDimensions(width: Int, height: Int): String? {
         if (width <= 0 || height <= 0) return null
         val shortSide = min(width, height)
         val longSide = max(width, height)
         return when {
+            shortSide >= 4300 || longSide >= 7600 -> "8K"
             shortSide >= 2100 || longSide >= 3800 -> "4K"
             shortSide >= 1400 || longSide >= 2500 -> "1440p"
             shortSide >= 1000 || longSide >= 1900 -> "1080p"
@@ -70,6 +76,26 @@ object VideoMetadataCache {
             shortSide >= 460 -> "480p"
             shortSide >= 340 -> "360p"
             else -> "${shortSide}p"
+        }
+    }
+
+    /**
+     * Fallback resolution parser for video containers/remote streams where MediaMetadataRetriever
+     * cannot extract frame dimensions (e.g. MKV/AVI/TS or SMB/FTP files).
+     */
+    fun parseResolutionFromFilename(fileName: String): String? {
+        val token = FILENAME_RES_REGEX.find(fileName)?.groupValues?.getOrNull(1)?.lowercase() ?: return null
+        return when (token) {
+            "4320p", "8k" -> "8K"
+            "2160p", "4k", "uhd" -> "4K"
+            "1440p", "2k", "qhd" -> "1440p"
+            "1080p", "1080i", "fhd" -> "1080p"
+            "720p" -> "720p"
+            "540p" -> "540p"
+            "480p" -> "480p"
+            "360p" -> "360p"
+            "240p" -> "240p"
+            else -> null
         }
     }
 
@@ -109,12 +135,20 @@ object VideoMetadataCache {
                 val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                 val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
                 val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-                if (duration <= 0L && (width <= 0 || height <= 0)) null
-                else VideoCardMetadata(durationMs = duration, width = width, height = height)
+                val fallbackRes = if (width <= 0 || height <= 0) parseResolutionFromFilename(file.displayName) else null
+                if (duration <= 0L && width <= 0 && height <= 0 && fallbackRes == null) null
+                else VideoCardMetadata(
+                    durationMs = duration,
+                    width = width,
+                    height = height,
+                    fallbackResolutionLabel = fallbackRes
+                )
             } finally {
                 runCatching { retriever.release() }
             }
-        }.getOrNull()
+        }.getOrNull() ?: parseResolutionFromFilename(file.displayName)?.let { fallbackRes ->
+            VideoCardMetadata(durationMs = 0L, width = 0, height = 0, fallbackResolutionLabel = fallbackRes)
+        }
 
         return if (meta != null) {
             cache.put(key, meta)
@@ -186,24 +220,173 @@ object VideoResumeStore {
 }
 
 /**
- * 4-item folder collage cache reusing existing image/video/audio thumbnail pipelines (#11).
+ * Visual tile inside a smart 1-to-4 item folder collage preview.
+ */
+sealed class FolderCollageTile {
+    data class Thumbnail(val bitmap: ImageBitmap) : FolderCollageTile()
+    data class FileIcon(val extension: String, val displayName: String) : FolderCollageTile()
+    data class Subfolder(val name: String) : FolderCollageTile()
+}
+
+/**
+ * Computed collage representation for a directory:
+ * - Empty folder (`isEmpty == true`): render a full-size folder icon.
+ * - Loose files only: up to 4 file thumbnails/icons on top of the folder.
+ * - Mixed loose files + subfolders: combined collage with both file thumbnails/icons and subfolder icons.
+ * - Subfolders only: 1..4 subfolder icons (capped at 4 for >= 4 subfolders) so nested folders are obvious.
+ */
+data class FolderCollageSummary(
+    val tiles: List<FolderCollageTile>,
+    val looseFileCount: Int,
+    val subfolderCount: Int
+) {
+    val isEmpty: Boolean get() = looseFileCount == 0 && subfolderCount == 0
+}
+
+/**
+ * 4-item smart folder collage cache supporting loose media/non-media files, mixed file+subfolder
+ * collages, subfolder-only collages (1..4 folder icons), and empty folder detection (#11).
  */
 object FolderCollageCache {
-    private val cache = object : LruCache<String, List<ImageBitmap>>(120) {}
-    private val emptyFolders = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val summaryCache = object : LruCache<String, FolderCollageSummary>(160) {}
     private const val MAX_COLLAGE_ITEMS = 4
-    private const val MAX_SCAN_ENTRIES = 48
+    private const val MAX_SCAN_ENTRIES = 64
 
     fun keyFor(folder: FileReference): String =
-        "folder_collage:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}"
+        "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}"
 
-    fun get(folder: FileReference): List<ImageBitmap>? = cache.get(keyFor(folder))
+    fun getSummary(folder: FileReference): FolderCollageSummary? = summaryCache.get(keyFor(folder))
 
-    fun isEmpty(folder: FileReference): Boolean = emptyFolders.contains(keyFor(folder))
+    fun get(folder: FileReference): List<ImageBitmap>? =
+        summaryCache.get(keyFor(folder))?.tiles?.mapNotNull { (it as? FolderCollageTile.Thumbnail)?.bitmap }
+
+    fun isEmpty(folder: FileReference): Boolean = summaryCache.get(keyFor(folder))?.isEmpty == true
 
     fun clear() {
-        cache.evictAll()
-        emptyFolders.clear()
+        summaryCache.evictAll()
+    }
+
+    /**
+     * Pure slot-allocation helper deciding how many loose-file vs subfolder tiles appear in the
+     * 1-to-4 cell collage so mixed folders always display both loose files and subfolders.
+     * Returns Pair(looseFileSlots, subfolderSlots).
+     */
+    fun allocateCollageSlots(looseFileCount: Int, subfolderCount: Int): Pair<Int, Int> {
+        val files = looseFileCount.coerceAtLeast(0)
+        val dirs = subfolderCount.coerceAtLeast(0)
+        return when {
+            files == 0 && dirs == 0 -> 0 to 0
+            files == 0 -> 0 to min(dirs, MAX_COLLAGE_ITEMS)
+            dirs == 0 -> min(files, MAX_COLLAGE_ITEMS) to 0
+            else -> {
+                val maxFilesFirst = min(files, MAX_COLLAGE_ITEMS - 1)
+                val dirSlots = min(dirs, max(1, MAX_COLLAGE_ITEMS - maxFilesFirst))
+                val fileSlots = min(files, MAX_COLLAGE_ITEMS - dirSlots)
+                fileSlots to dirSlots
+            }
+        }
+    }
+
+    fun loadSummary(
+        context: Context,
+        folder: FileReference,
+        showHiddenFiles: Boolean = false,
+        targetPx: Int = 160
+    ): FolderCollageSummary {
+        val key = keyFor(folder)
+        summaryCache.get(key)?.let { return it }
+
+        if (!folder.isDirectory || folder.providerType != ProviderType.LOCAL) {
+            val empty = FolderCollageSummary(emptyList(), 0, 0)
+            summaryCache.put(key, empty)
+            return empty
+        }
+
+        val dir = File(folder.uriOrPath)
+        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
+            val empty = FolderCollageSummary(emptyList(), 0, 0)
+            summaryCache.put(key, empty)
+            return empty
+        }
+
+        val rawChildren = runCatching { dir.listFiles() }.getOrNull().orEmpty()
+            .filter { it.canRead() && (showHiddenFiles || !it.name.startsWith(".")) }
+
+        val looseFiles = rawChildren
+            .asSequence()
+            .filter { it.isFile }
+            .sortedByDescending { it.lastModified() }
+            .take(MAX_SCAN_ENTRIES)
+            .toList()
+
+        val subfolders = rawChildren
+            .asSequence()
+            .filter { it.isDirectory }
+            .sortedByDescending { it.lastModified() }
+            .take(MAX_COLLAGE_ITEMS)
+            .toList()
+
+        val totalLooseCount = rawChildren.count { it.isFile }
+        val totalSubfolderCount = rawChildren.count { it.isDirectory }
+        val (fileSlots, dirSlots) = allocateCollageSlots(totalLooseCount, totalSubfolderCount)
+
+        val tiles = mutableListOf<FolderCollageTile>()
+
+        if (fileSlots > 0) {
+            // Prefer visual media thumbnails first, then fall back to crisp file-type tiles for non-media files
+            val mediaFiles = looseFiles.filter { f ->
+                val ext = f.extension.lowercase()
+                ext in FileCategory.IMAGES.extensions ||
+                    ext in FileCategory.VIDEOS.extensions ||
+                    ext in FileCategory.AUDIO.extensions
+            }
+            val otherFiles = looseFiles.filterNot { f ->
+                val ext = f.extension.lowercase()
+                ext in FileCategory.IMAGES.extensions ||
+                    ext in FileCategory.VIDEOS.extensions ||
+                    ext in FileCategory.AUDIO.extensions
+            }
+
+            for (child in mediaFiles) {
+                if (tiles.size >= fileSlots) break
+                val ext = child.extension.lowercase()
+                val thumb: ImageBitmap? = when {
+                    ext in FileCategory.IMAGES.extensions -> decodeImageThumbnail(child, targetPx)
+                    ext in FileCategory.VIDEOS.extensions -> {
+                        val ref = childToRef(child, folder.uriOrPath)
+                        MediaThumbnailCache.loadVideoThumbnail(context, ref, targetPx = targetPx)
+                    }
+                    ext in FileCategory.AUDIO.extensions -> {
+                        val ref = childToRef(child, folder.uriOrPath)
+                        MediaThumbnailCache.loadAudioThumbnail(context, ref, targetPx = targetPx)
+                    }
+                    else -> null
+                }
+                if (thumb != null) {
+                    tiles.add(FolderCollageTile.Thumbnail(thumb))
+                } else {
+                    tiles.add(FolderCollageTile.FileIcon(ext, child.name))
+                }
+            }
+            for (child in otherFiles) {
+                if (tiles.size >= fileSlots) break
+                tiles.add(FolderCollageTile.FileIcon(child.extension.lowercase(), child.name))
+            }
+        }
+
+        if (dirSlots > 0) {
+            for (sub in subfolders.take(dirSlots)) {
+                tiles.add(FolderCollageTile.Subfolder(sub.name))
+            }
+        }
+
+        val summary = FolderCollageSummary(
+            tiles = tiles.take(MAX_COLLAGE_ITEMS),
+            looseFileCount = totalLooseCount,
+            subfolderCount = totalSubfolderCount
+        )
+        summaryCache.put(key, summary)
+        return summary
     }
 
     fun load(
@@ -211,59 +394,9 @@ object FolderCollageCache {
         folder: FileReference,
         showHiddenFiles: Boolean = false,
         targetPx: Int = 160
-    ): List<ImageBitmap> {
-        val key = keyFor(folder)
-        cache.get(key)?.let { return it }
-        if (emptyFolders.contains(key)) return emptyList()
-
-        if (!folder.isDirectory || folder.providerType != ProviderType.LOCAL) {
-            emptyFolders.add(key)
-            return emptyList()
-        }
-
-        val dir = File(folder.uriOrPath)
-        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) {
-            emptyFolders.add(key)
-            return emptyList()
-        }
-
-        val children = runCatching { dir.listFiles() }.getOrNull().orEmpty()
-            .asSequence()
-            .filter { it.isFile && it.canRead() && (showHiddenFiles || !it.name.startsWith(".")) }
-            .sortedByDescending { it.lastModified() }
-            .take(MAX_SCAN_ENTRIES)
-            .toList()
-
-        val thumbs = mutableListOf<ImageBitmap>()
-        for (child in children) {
-            if (thumbs.size >= MAX_COLLAGE_ITEMS) break
-            val ext = child.extension.lowercase()
-            val thumb: ImageBitmap? = when {
-                ext in FileCategory.IMAGES.extensions -> decodeImageThumbnail(child, targetPx)
-                ext in FileCategory.VIDEOS.extensions -> {
-                    val ref = childToRef(child, folder.uriOrPath)
-                    MediaThumbnailCache.loadVideoThumbnail(context, ref, targetPx = targetPx)
-                }
-                ext in FileCategory.AUDIO.extensions -> {
-                    val ref = childToRef(child, folder.uriOrPath)
-                    MediaThumbnailCache.loadAudioThumbnail(context, ref, targetPx = targetPx)
-                }
-                else -> null
-            }
-            if (thumb != null) {
-                thumbs.add(thumb)
-            }
-        }
-
-        return if (thumbs.isNotEmpty()) {
-            val result = thumbs.toList()
-            cache.put(key, result)
-            result
-        } else {
-            emptyFolders.add(key)
-            emptyList()
-        }
-    }
+    ): List<ImageBitmap> = loadSummary(context, folder, showHiddenFiles, targetPx)
+        .tiles
+        .mapNotNull { (it as? FolderCollageTile.Thumbnail)?.bitmap }
 
     private fun childToRef(child: File, parentPath: String): FileReference = FileReference(
         providerType = ProviderType.LOCAL,

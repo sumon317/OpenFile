@@ -657,10 +657,13 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     // File Properties & Checksums Sheet
     if (propertiesFile != null) {
         val propertiesChecksums by viewModel.propertiesChecksums.collectAsStateWithLifecycle()
+        val propertiesChecksumLoading by viewModel.propertiesChecksumLoading.collectAsStateWithLifecycle()
         val propertiesApkInfo by viewModel.propertiesApkInfo.collectAsStateWithLifecycle()
         FilePropertiesModalSheet(
             file = propertiesFile!!,
             checksums = propertiesChecksums,
+            isComputingChecksums = propertiesChecksumLoading,
+            onComputeFullChecksums = { viewModel.computeFullPropertiesChecksums() },
             apkInfo = propertiesApkInfo,
             onDismiss = { viewModel.closePropertiesSheet() },
             onInstallApk = { apkFile ->

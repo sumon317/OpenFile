@@ -2344,6 +2344,17 @@ fun FileBrowserScreen(
                                                 animatedVideoStepNonce++
                                             }
                                         },
+                                        isBookmarked = item.uriOrPath in bookmarkedPaths,
+                                        onRename = { renameTarget = item },
+                                        onCopy = { onCopyItems(listOf(item), ClipboardMode.COPY) },
+                                        onCut = { onCopyItems(listOf(item), ClipboardMode.CUT) },
+                                        onToggleBookmark = { onToggleBookmark(item) },
+                                        onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(item) }) else null,
+                                        onOpenParentFolder = if ((browserState.currentDirectory == null || isRecursiveSearchActive) && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
+                                        onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
+                                        onDownloadRemote = if (isRemoteGrid) ({ onDownloadRemoteItem(item) }) else null,
+                                        onPasswordProtect = if (onPasswordProtect != null && !isRemoteGrid && item.providerType == ProviderType.LOCAL) ({ onPasswordProtect(item) }) else null,
+                                        onToggleNoMedia = if (onToggleNoMedia != null && !isRemoteGrid && item.providerType == ProviderType.LOCAL) ({ onToggleNoMedia(item) }) else null,
                                         onShare = { onShareItem(item) },
                                         onDelete = {
                                             if (settings.confirmBeforeDelete) {
