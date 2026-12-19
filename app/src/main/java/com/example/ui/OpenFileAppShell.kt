@@ -490,6 +490,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                     onRefresh = { viewModel.refreshCurrentDirectory() },
                     onTriggerUndo = { undoAction?.let { viewModel.performUndo(it) } },
                     onDismissUndo = { viewModel.transferEngine.dismissUndoBanner() },
+                    batchPasswordProgress = batchPasswordProgressState,
+                    onCancelBatchPassword = { viewModel.cancelBatchPasswordOperation() },
+                    onDismissBatchPasswordProgress = { viewModel.dismissBatchPasswordProgress() },
+                    onOpenBatchPasswordDetails = { showBatchPasswordDetailsDialog = true },
                     mediaPlaybackController = viewModel.mediaPlaybackController,
                     musicPlayerSettings = settings.musicPlayerSettings,
                     onExpandMedia = {
