@@ -2248,8 +2248,17 @@ class ExampleRobolectricTest {
             )
             assertTrue(startRes.isSuccess)
 
-            val discovered = RemoteNetworkClients.scanLocalNetworkForFileServers("127.0.0.1")
-            assertTrue("Expected discovered list to contain local FTP port 2121", discovered.any { it.port == 2121 })
+            val directProbe = RemoteNetworkClients.probeHostPorts("127.0.0.1", timeoutMs = 1000)
+            assertTrue("Expected direct host probe to detect FTP port 2121", directProbe.any { it.port == 2121 })
+
+            val lanScan = RemoteNetworkClients.scanLocalNetworkForFileServers(
+                localIps = listOf("127.0.0.1"),
+                excludedLocalIps = setOf("127.0.0.1")
+            )
+            assertTrue(
+                "LAN scan must never report loopback 127.x.x.x hosts",
+                lanScan.none { it.ipAddress.startsWith("127.") }
+            )
         } finally {
             FtpServerEngine.stopServer()
             tempServerRoot.deleteRecursively()

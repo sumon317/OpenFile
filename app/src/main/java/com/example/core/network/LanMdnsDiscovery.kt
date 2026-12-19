@@ -15,13 +15,13 @@ import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
 /**
- * Discovers third-party FTP, FTPS, SFTP, and SMB servers advertising over local mDNS / Bonjour
- * (Android [NsdManager]). Catches servers running on arbitrary or random ports (such as File Manager+,
- * Primitive FTPd, Solid Explorer, NAS devices, routers, and desktop Avahi/Bonjour servers).
+ * Discovers and advertises FTP, FTPS, SFTP, and SMB servers over local mDNS / Bonjour
+ * (Android [NsdManager]). Catches servers running on arbitrary or custom ports (such as OpenFile,
+ * File Manager+, Primitive FTPd, Solid Explorer, NAS devices, routers, and desktop Avahi/Bonjour
+ * servers) while filtering out loopback and this device's own local IP addresses.
  */
 object LanMdnsDiscovery {
 
@@ -38,9 +38,62 @@ object LanMdnsDiscovery {
         ServiceSpec("_smb._tcp.", "SMB", "SMB Share (mDNS)")
     )
 
+    /**
+     * Registers OpenFile's active local FTP/FTPS server over mDNS (`_ftp._tcp.` or `_ftps._tcp.`)
+     * so other OpenFile instances and third-party mDNS-aware FTP clients on the same Wi-Fi network
+     * can discover it immediately—even on custom ports.
+     */
+    fun registerFtpService(
+        context: Context,
+        port: Int,
+        useExplicitTls: Boolean,
+        serviceName: String = defaultAdvertisedServiceName()
+    ): NsdManager.RegistrationListener? {
+        if (port !in 1..65535) return null
+        val nsdManager = runCatching {
+            context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        }.getOrNull() ?: return null
+
+        val serviceInfo = NsdServiceInfo().apply {
+            this.serviceName = serviceName.take(60)
+            this.serviceType = if (useExplicitTls) "_ftps._tcp." else "_ftp._tcp."
+            this.port = port
+        }
+
+        val listener = object : NsdManager.RegistrationListener {
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
+            override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo?, errorCode: Int) {}
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo?) {}
+            override fun onServiceUnregistered(serviceInfo: NsdServiceInfo?) {}
+        }
+
+        return runCatching {
+            nsdManager.registerService(serviceInfo, NsdManager.PROTOCOL_DNS_SD, listener)
+            listener
+        }.getOrNull()
+    }
+
+    /** Unregisters a previously registered mDNS FTP/FTPS service listener safely. */
+    fun unregisterFtpService(
+        context: Context,
+        listener: NsdManager.RegistrationListener?
+    ) {
+        if (listener == null) return
+        val nsdManager = runCatching {
+            context.applicationContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+        }.getOrNull() ?: return
+        runCatching { nsdManager.unregisterService(listener) }
+    }
+
+    private fun defaultAdvertisedServiceName(): String {
+        val model = runCatching { Build.MODEL?.trim().orEmpty() }.getOrDefault("")
+        return if (model.isNotBlank()) "OpenFile ($model)" else "OpenFile FTP"
+    }
+
     suspend fun discoverServices(
         context: Context,
-        durationMs: Long = 3_000L,
+        durationMs: Long = 4_000L,
+        excludedLocalIps: Set<String> = emptySet(),
         onHostFound: (DiscoveredLanHost) -> Unit = {}
     ): List<DiscoveredLanHost> = withContext(Dispatchers.IO) {
         val nsdManager = runCatching {
@@ -63,20 +116,34 @@ object LanMdnsDiscovery {
         val callbackExecutor = Executors.newSingleThreadExecutor()
 
         fun emitResolved(spec: ServiceSpec, serviceName: String, ip: String, port: Int) {
-            if (ip.isBlank() || port !in 1..65535) return
+            val cleanIp = ip.trim()
+            if (cleanIp.isBlank() || port !in 1..65535) return
+            // Never report loopback (127.x.x.x / ::1) or this device's own LAN interfaces
+            if (RemoteNetworkClients.isLoopbackOrExcludedIp(cleanIp, excludedLocalIps)) return
             val cleanName = serviceName
                 .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
                 .trim()
                 .take(48)
-                .ifBlank { "${spec.protocol} Server" }
+                .ifBlank {
+                    if (spec.protocol == "SMB" && cleanIp.endsWith(".1")) {
+                        "Router / Gateway SMB"
+                    } else {
+                        "${spec.protocol} Server"
+                    }
+                }
+            val label = if (spec.protocol == "FTP" && cleanName.contains("OpenFile", ignoreCase = true)) {
+                "FTP (OpenFile)"
+            } else {
+                spec.protocolLabel
+            }
             val host = DiscoveredLanHost(
-                ipAddress = ip,
+                ipAddress = cleanIp,
                 port = port,
-                protocolGuess = spec.protocolLabel,
-                bannerOrName = "$cleanName • $ip",
+                protocolGuess = label,
+                bannerOrName = "$cleanName • $cleanIp",
                 protocol = spec.protocol
             )
-            val key = "$ip:$port"
+            val key = "$cleanIp:$port"
             if (discoveredByKey.putIfAbsent(key, host) == null) {
                 onHostFound(host)
             }
@@ -104,11 +171,18 @@ object LanMdnsDiscovery {
                                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
 
                                 override fun onServiceUpdated(updated: NsdServiceInfo) {
+                                    // Strictly pick a non-loopback IPv4 address (never fall back to 127.x or link-local IPv6)
                                     val ipv4 = updated.hostAddresses
                                         .filterIsInstance<Inet4Address>()
-                                        .firstOrNull { !it.isLoopbackAddress }
+                                        .firstOrNull { addr ->
+                                            !addr.isLoopbackAddress &&
+                                                !addr.isLinkLocalAddress &&
+                                                !RemoteNetworkClients.isLoopbackOrExcludedIp(
+                                                    addr.hostAddress.orEmpty(),
+                                                    excludedLocalIps
+                                                )
+                                        }
                                         ?.hostAddress
-                                        ?: updated.hostAddresses.firstOrNull()?.hostAddress
                                     if (!ipv4.isNullOrBlank() && updated.port > 0) {
                                         emitResolved(spec, updated.serviceName.orEmpty(), ipv4, updated.port)
                                     }
@@ -130,7 +204,7 @@ object LanMdnsDiscovery {
                             // Android <14 NsdManager.resolveService fails with FAILURE_ALREADY_ACTIVE if called concurrently
                             scope.launch {
                                 resolveMutex.withLock {
-                                    resolveServiceLegacy(nsdManager, info, spec, ::emitResolved)
+                                    resolveServiceLegacy(nsdManager, info, spec, excludedLocalIps, ::emitResolved)
                                 }
                             }
                         }
@@ -170,6 +244,7 @@ object LanMdnsDiscovery {
         nsdManager: NsdManager,
         serviceInfo: NsdServiceInfo,
         spec: ServiceSpec,
+        excludedLocalIps: Set<String>,
         onResolved: (ServiceSpec, String, String, Int) -> Unit
     ) {
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
@@ -182,9 +257,12 @@ object LanMdnsDiscovery {
                     }
 
                     override fun onServiceResolved(resolved: NsdServiceInfo?) {
-                        if (resolved != null) {
-                            val ip = resolved.host?.hostAddress
-                            if (!ip.isNullOrBlank() && resolved.port > 0) {
+                        val hostAddr = resolved?.host
+                        if (resolved != null && hostAddr is Inet4Address && !hostAddr.isLoopbackAddress && !hostAddr.isLinkLocalAddress) {
+                            val ip = hostAddr.hostAddress
+                            if (!ip.isNullOrBlank() && resolved.port > 0 &&
+                                !RemoteNetworkClients.isLoopbackOrExcludedIp(ip, excludedLocalIps)
+                            ) {
                                 onResolved(spec, resolved.serviceName.orEmpty(), ip, resolved.port)
                             }
                         }
@@ -195,6 +273,6 @@ object LanMdnsDiscovery {
         }.onFailure {
             done.complete(Unit)
         }
-        kotlinx.coroutines.withTimeoutOrNull(1_200L) { done.await() }
+        kotlinx.coroutines.withTimeoutOrNull(1_500L) { done.await() }
     }
 }

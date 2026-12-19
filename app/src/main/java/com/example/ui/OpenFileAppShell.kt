@@ -510,6 +510,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         FilePreviewScreen(
             state = previewState!!,
             musicSettings = settings.musicPlayerSettings,
+            translucentQueueSheets = settings.translucentQueueSheets,
             onDismiss = { viewModel.closePreviewDialog() },
             onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) },
             onSaveTextContent = { item, newText -> viewModel.saveEditedTextFile(item, newText) },
@@ -1394,6 +1395,10 @@ private fun DestinationRouter(
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
                 onViewModeChange = { viewModel.setViewMode(it) },
                 onShowThumbnailsChange = { viewModel.setShowThumbnails(it) },
+                onRichVideoCardsChange = { viewModel.setRichVideoCards(it) },
+                onFolderCollagePreviewsChange = { viewModel.setFolderCollagePreviews(it) },
+                onAnimatedVideoThumbnailsChange = { viewModel.setAnimatedVideoThumbnails(it) },
+                onTranslucentQueueSheetsChange = { viewModel.setTranslucentQueueSheets(it) },
                 onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
                 onAutoClearCacheChange = { viewModel.setAutoClearCacheOnExit(it) },
                 onClearCache = { viewModel.clearAppCache() },

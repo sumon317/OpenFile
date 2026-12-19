@@ -54,6 +54,10 @@ data class AppSettingsState(
     val fileOpenAction: FileOpenAction = FileOpenAction.BUILT_IN_FIRST,
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
     val pdfPageWiseZoom: Boolean = true,
+    val richVideoCards: Boolean = true,
+    val folderCollagePreviews: Boolean = true,
+    val animatedVideoThumbnails: Boolean = false,
+    val translucentQueueSheets: Boolean = true,
     val musicPlayerSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 )
 
@@ -173,7 +177,8 @@ data class MusicPlayerCustomSettings(
     val swipeVerticalEnabled: Boolean = true,
     val swipeHorizontalEnabled: Boolean = true,
     val verticalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY,
-    val horizontalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY
+    val horizontalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY,
+    val blurredCoverBackdrop: Boolean = true
 )
 
 enum class FileOpenAction(val label: String, val description: String) {
@@ -231,6 +236,10 @@ class SettingsDataStore(private val context: Context) {
         val FILE_OPEN_ACTION = stringPreferencesKey("file_open_action")
         val CATEGORY_FOLDER_VIEW_MODE = stringPreferencesKey("category_folder_view_mode")
         val PDF_PAGE_WISE_ZOOM = booleanPreferencesKey("pdf_page_wise_zoom")
+        val RICH_VIDEO_CARDS = booleanPreferencesKey("rich_video_cards")
+        val FOLDER_COLLAGE_PREVIEWS = booleanPreferencesKey("folder_collage_previews")
+        val ANIMATED_VIDEO_THUMBNAILS = booleanPreferencesKey("animated_video_thumbnails")
+        val TRANSLUCENT_QUEUE_SHEETS = booleanPreferencesKey("translucent_queue_sheets")
 
         // Custom Music Player & Audio Studio Preferences
         val MUSIC_ART_RADIUS = intPreferencesKey("music_art_radius")
@@ -250,6 +259,7 @@ class SettingsDataStore(private val context: Context) {
         val MUSIC_SWIPE_HORIZONTAL_ENABLED = booleanPreferencesKey("music_swipe_horizontal_enabled")
         val MUSIC_SWIPE_VERTICAL_SENSITIVITY = floatPreferencesKey("music_swipe_vertical_sensitivity")
         val MUSIC_SWIPE_HORIZONTAL_SENSITIVITY = floatPreferencesKey("music_swipe_horizontal_sensitivity")
+        val MUSIC_BLURRED_COVER_BACKDROP = booleanPreferencesKey("music_blurred_cover_backdrop")
     }
 
     val settingsFlow: Flow<AppSettingsState> = context.openFileDataStore.data.map { prefs ->
@@ -297,7 +307,8 @@ class SettingsDataStore(private val context: Context) {
                 .coerceIn(MusicSwipePhysics.MIN_SENSITIVITY, MusicSwipePhysics.MAX_SENSITIVITY),
             horizontalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY]
                 ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY)
-                .coerceIn(MusicSwipePhysics.MIN_SENSITIVITY, MusicSwipePhysics.MAX_SENSITIVITY)
+                .coerceIn(MusicSwipePhysics.MIN_SENSITIVITY, MusicSwipePhysics.MAX_SENSITIVITY),
+            blurredCoverBackdrop = prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] ?: true
         )
 
         AppSettingsState(
@@ -340,6 +351,10 @@ class SettingsDataStore(private val context: Context) {
                 CategoryFolderViewMode.valueOf(prefs[Keys.CATEGORY_FOLDER_VIEW_MODE] ?: CategoryFolderViewMode.ALL_FILES.name)
             }.getOrDefault(CategoryFolderViewMode.ALL_FILES),
             pdfPageWiseZoom = prefs[Keys.PDF_PAGE_WISE_ZOOM] ?: true,
+            richVideoCards = prefs[Keys.RICH_VIDEO_CARDS] ?: true,
+            folderCollagePreviews = prefs[Keys.FOLDER_COLLAGE_PREVIEWS] ?: true,
+            animatedVideoThumbnails = prefs[Keys.ANIMATED_VIDEO_THUMBNAILS] ?: false,
+            translucentQueueSheets = prefs[Keys.TRANSLUCENT_QUEUE_SHEETS] ?: true,
             musicPlayerSettings = musicSettings
         )
     }
@@ -455,6 +470,22 @@ class SettingsDataStore(private val context: Context) {
         context.openFileDataStore.edit { it[Keys.PDF_PAGE_WISE_ZOOM] = enabled }
     }
 
+    suspend fun setRichVideoCards(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.RICH_VIDEO_CARDS] = enabled }
+    }
+
+    suspend fun setFolderCollagePreviews(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.FOLDER_COLLAGE_PREVIEWS] = enabled }
+    }
+
+    suspend fun setAnimatedVideoThumbnails(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.ANIMATED_VIDEO_THUMBNAILS] = enabled }
+    }
+
+    suspend fun setTranslucentQueueSheets(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.TRANSLUCENT_QUEUE_SHEETS] = enabled }
+    }
+
     suspend fun updateMusicPlayerSettings(transform: (MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) {
         context.openFileDataStore.edit { prefs ->
             val current = MusicPlayerCustomSettings(
@@ -486,7 +517,8 @@ class SettingsDataStore(private val context: Context) {
                 verticalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_VERTICAL_SENSITIVITY]
                     ?: MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY).coerceIn(0.1f, 1.0f),
                 horizontalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY]
-                    ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY).coerceIn(0.1f, 1.0f)
+                    ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY).coerceIn(0.1f, 1.0f),
+                blurredCoverBackdrop = prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] ?: true
             )
             val updated = transform(current)
             prefs[Keys.MUSIC_ART_RADIUS] = updated.albumArtCornerRadiusDp.coerceIn(0, 48)
@@ -506,6 +538,7 @@ class SettingsDataStore(private val context: Context) {
             prefs[Keys.MUSIC_SWIPE_HORIZONTAL_ENABLED] = updated.swipeHorizontalEnabled
             prefs[Keys.MUSIC_SWIPE_VERTICAL_SENSITIVITY] = updated.verticalSwipeSensitivity.coerceIn(0.1f, 1.0f)
             prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY] = updated.horizontalSwipeSensitivity.coerceIn(0.1f, 1.0f)
+            prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] = updated.blurredCoverBackdrop
         }
     }
 }

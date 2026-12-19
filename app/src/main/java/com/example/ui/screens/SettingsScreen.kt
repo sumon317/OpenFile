@@ -180,6 +180,10 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
     onShowThumbnailsChange: (Boolean) -> Unit,
+    onRichVideoCardsChange: (Boolean) -> Unit = {},
+    onFolderCollagePreviewsChange: (Boolean) -> Unit = {},
+    onAnimatedVideoThumbnailsChange: (Boolean) -> Unit = {},
+    onTranslucentQueueSheetsChange: (Boolean) -> Unit = {},
     onShowHiddenChange: (Boolean) -> Unit,
     onAutoClearCacheChange: (Boolean) -> Unit = {},
     onClearCache: () -> Unit = {},
@@ -625,6 +629,50 @@ fun SettingsScreen(
                         subtitle = "Render previews for photos, videos, and APK icons",
                         checked = settings.showThumbnails,
                         onCheckedChange = onShowThumbnailsChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.PlayArrow,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Rich Video Cards",
+                        subtitle = "Show resolution badge, duration, resume bar, and quick menu on video grid cards",
+                        checked = settings.richVideoCards,
+                        onCheckedChange = onRichVideoCardsChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.GridView,
+                        iconTint = MaterialTheme.colorScheme.tertiary,
+                        title = "4-Item Folder Collage Previews",
+                        subtitle = "Show up to 4 photo, video, or cover-art previews inside folder grid tiles",
+                        checked = settings.folderCollagePreviews,
+                        onCheckedChange = onFolderCollagePreviewsChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.AutoAwesome,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Sequential Animated Video Thumbnails",
+                        subtitle = "Animate visible video previews one-by-one from top to bottom (pauses while scrolling)",
+                        checked = settings.animatedVideoThumbnails,
+                        onCheckedChange = onAnimatedVideoThumbnailsChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Tune,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Translucent Queue Sheets",
+                        subtitle = "Use subtle translucent dark surfaces for Playlist Queue and Now Playing sheets",
+                        checked = settings.translucentQueueSheets,
+                        onCheckedChange = onTranslucentQueueSheetsChange
                     )
                 }
             }
@@ -2100,6 +2148,26 @@ private fun MusicPlayerStudioSection(
                                     checked = musicSettings.songTitleMarquee,
                                     onCheckedChange = { checked -> onUpdate { it.copy(songTitleMarquee = checked) } },
                                     modifier = Modifier.testTag("toggle_marquee_title")
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Blurred Cover Backdrop & Dynamic Colors", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Softly blur track artwork behind Now Playing and tint buttons from the cover",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = musicSettings.blurredCoverBackdrop,
+                                    onCheckedChange = { checked -> onUpdate { it.copy(blurredCoverBackdrop = checked) } },
+                                    modifier = Modifier.testTag("toggle_blurred_cover_backdrop")
                                 )
                             }
                         }

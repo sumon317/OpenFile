@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.core.network.FtpServerEngine
 import com.example.core.network.RemoteNetworkClients
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -146,5 +147,92 @@ class LanDiscoveryAuditTest {
             "File Manager+ FTP",
             RemoteNetworkClients.deriveFriendlyNameFromFtpBanner("220 File Manager+ FTP", "FTP Server")
         )
+    }
+
+    @Test
+    fun testLoopbackAndOwnDeviceIpsAreExcludedFromLanDiscovery() {
+        val ownIps = setOf("192.168.1.42", "192.168.43.1")
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("127.0.0.1", ownIps))
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("127.0.1.1", ownIps))
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("localhost", ownIps))
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("::1", ownIps))
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("169.254.10.2", ownIps))
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("192.168.1.42", ownIps))
+        assertTrue(RemoteNetworkClients.isLoopbackOrExcludedIp("192.168.43.1", ownIps))
+        assertFalse(RemoteNetworkClients.isLoopbackOrExcludedIp("192.168.1.99", ownIps))
+    }
+
+    @Test
+    fun testCellularVpnInterfacesAndNonRfc1918IpsAreFiltered() {
+        assertTrue(FtpServerEngine.isExcludedNonLanInterface("rmnet_data0"))
+        assertTrue(FtpServerEngine.isExcludedNonLanInterface("v4-rmnet_data1"))
+        assertTrue(FtpServerEngine.isExcludedNonLanInterface("ccmni0"))
+        assertTrue(FtpServerEngine.isExcludedNonLanInterface("tun0"))
+        assertTrue(FtpServerEngine.isExcludedNonLanInterface("wg0"))
+        assertTrue(FtpServerEngine.isExcludedNonLanInterface("dummy0"))
+        assertFalse(FtpServerEngine.isExcludedNonLanInterface("wlan0"))
+        assertFalse(FtpServerEngine.isExcludedNonLanInterface("swlan0"))
+        assertFalse(FtpServerEngine.isExcludedNonLanInterface("ap0"))
+        assertFalse(FtpServerEngine.isExcludedNonLanInterface("eth0"))
+
+        assertTrue(FtpServerEngine.isPrivateLanIpv4("192.168.1.25"))
+        assertTrue(FtpServerEngine.isPrivateLanIpv4("10.0.0.5"))
+        assertTrue(FtpServerEngine.isPrivateLanIpv4("172.16.0.10"))
+        assertTrue(FtpServerEngine.isPrivateLanIpv4("172.31.255.1"))
+        assertFalse(FtpServerEngine.isPrivateLanIpv4("172.32.0.1"))
+        assertFalse(FtpServerEngine.isPrivateLanIpv4("127.0.0.1"))
+        assertFalse(FtpServerEngine.isPrivateLanIpv4("127.0.1.1"))
+        assertFalse(FtpServerEngine.isPrivateLanIpv4("169.254.1.1"))
+    }
+
+    @Test
+    fun testSmbNegotiateVerificationAcceptsRealSmbAndRejectsNonSmb() = runBlocking {
+        // 1. Mock SMB2 responder
+        val smbServer = ServerSocket(0)
+        val smbThread = thread(isDaemon = true) {
+            runCatching {
+                smbServer.accept().use { client ->
+                    client.soTimeout = 800
+                    val req = ByteArray(128)
+                    client.getInputStream().read(req)
+                    val resp = byteArrayOf(
+                        0x00, 0x00, 0x00, 0x08,
+                        0xFE.toByte(), 'S'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(),
+                        0x40, 0x00, 0x00, 0x00
+                    )
+                    client.getOutputStream().write(resp)
+                    client.getOutputStream().flush()
+                }
+            }
+        }
+
+        // 2. Mock non-SMB TCP listener on port
+        val nonSmbServer = ServerSocket(0)
+        val nonSmbThread = thread(isDaemon = true) {
+            runCatching {
+                nonSmbServer.accept().use { client ->
+                    client.soTimeout = 800
+                    val req = ByteArray(128)
+                    client.getInputStream().read(req)
+                    client.getOutputStream().write("HTTP/1.1 400 Bad Request\r\n\r\n".toByteArray())
+                    client.getOutputStream().flush()
+                }
+            }
+        }
+
+        try {
+            val specs = listOf(
+                RemoteNetworkClients.LanScanPortSpec(smbServer.localPort, "SMB2/3 Share", "SMB", "SMB Share", requireBanner = false),
+                RemoteNetworkClients.LanScanPortSpec(nonSmbServer.localPort, "SMB2/3 Share", "SMB", "SMB Share", requireBanner = false)
+            )
+            val discovered = RemoteNetworkClients.probeHostPorts("127.0.0.1", timeoutMs = 1000, ports = specs)
+            assertNotNull("Valid SMB2 responder should be accepted", discovered.firstOrNull { it.port == smbServer.localPort })
+            assertNull("Non-SMB TCP service must be rejected", discovered.firstOrNull { it.port == nonSmbServer.localPort })
+        } finally {
+            runCatching { smbServer.close() }
+            runCatching { nonSmbServer.close() }
+            smbThread.join(500)
+            nonSmbThread.join(500)
+        }
     }
 }

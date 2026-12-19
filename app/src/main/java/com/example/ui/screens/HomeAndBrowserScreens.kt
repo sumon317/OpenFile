@@ -38,6 +38,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
@@ -2259,6 +2260,37 @@ fun FileBrowserScreen(
                             }
                         }
                         settings.defaultViewMode == ViewMode.GRID -> {
+                            // Issue #14: Single sequential coordinator for top-to-bottom animated video thumbnails
+                            var activeAnimatedVideoUri by remember { mutableStateOf<String?>(null) }
+                            var animatedVideoStepNonce by remember { mutableIntStateOf(0) }
+                            LaunchedEffect(
+                                settings.animatedVideoThumbnails,
+                                settings.showThumbnails,
+                                filteredItems,
+                                gridState.isScrollInProgress,
+                                animatedVideoStepNonce
+                            ) {
+                                if (!settings.animatedVideoThumbnails || !settings.showThumbnails || gridState.isScrollInProgress) {
+                                    activeAnimatedVideoUri = null
+                                    return@LaunchedEffect
+                                }
+                                val visibleVideoUris = gridState.layoutInfo.visibleItemsInfo
+                                    .sortedWith(compareBy({ it.offset.y }, { it.offset.x }))
+                                    .mapNotNull { info -> filteredItems.getOrNull(info.index) }
+                                    .filter { !it.isDirectory && it.extension.lowercase() in FileCategory.VIDEOS.extensions }
+                                    .map { it.uriOrPath }
+                                if (visibleVideoUris.isEmpty()) {
+                                    activeAnimatedVideoUri = null
+                                    return@LaunchedEffect
+                                }
+                                val currentIdx = visibleVideoUris.indexOf(activeAnimatedVideoUri)
+                                activeAnimatedVideoUri = if (currentIdx < 0) {
+                                    visibleVideoUris.first()
+                                } else {
+                                    visibleVideoUris[(currentIdx + 1) % visibleVideoUris.size]
+                                }
+                            }
+                            val isRemoteGrid = browserState.activeRemoteProfile != null
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Adaptive(minSize = gridCellSize.dp),
@@ -2303,6 +2335,25 @@ fun FileBrowserScreen(
                                         onProperties = { onOpenProperties(item) },
                                         highlightQuery = browserState.searchQuery,
                                         showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
+                                        richVideoCards = settings.richVideoCards,
+                                        folderCollagePreviews = settings.folderCollagePreviews,
+                                        showHiddenFiles = settings.showHiddenFiles,
+                                        isAnimatingVideoPreview = settings.animatedVideoThumbnails && activeAnimatedVideoUri == item.uriOrPath,
+                                        onVideoPreviewCycleComplete = {
+                                            if (activeAnimatedVideoUri == item.uriOrPath) {
+                                                animatedVideoStepNonce++
+                                            }
+                                        },
+                                        onShare = { onShareItem(item) },
+                                        onDelete = {
+                                            if (settings.confirmBeforeDelete) {
+                                                deleteConfirmTargets = listOf(item)
+                                            } else {
+                                                val isSecondary = item.uriOrPath.startsWith("/storage/") && !item.uriOrPath.startsWith("/storage/emulated")
+                                                onDeleteItems(listOf(item), settings.moveToTrashByDefault && !isSecondary)
+                                            }
+                                        },
+                                        onOpenWith = if (onOpenWithExternal != null && !isRemoteGrid) ({ onOpenWithExternal(item) }) else null,
                                         context = context
                                     )
                                 }

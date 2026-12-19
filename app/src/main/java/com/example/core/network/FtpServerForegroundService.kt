@@ -12,6 +12,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.nsd.NsdManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -19,18 +20,20 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.filesystem.LocalFileSystemProvider
 import com.example.widget.FtpWidgetProvider
-import java.io.File
 
 /**
  * Foreground Service managing the lifecycle of [FtpServerEngine].
  * - Displays an ongoing notification with the bound Wi-Fi IP:Port and a direct "Stop Server" button.
+ * - Advertises the running FTP/FTPS server over local mDNS (`_ftp._tcp.` / `_ftps._tcp.`) so other
+ *   OpenFile devices and third-party FTP clients on the same router discover it immediately.
  * - Monitors [ConnectivityManager.NetworkCallback] to stop the server automatically if Wi-Fi drops.
- * - Cleans up sockets on task removal or service destruction so it never runs silently in the background.
+ * - Cleans up sockets and mDNS registration on task removal or service destruction.
  */
 class FtpServerForegroundService : Service() {
 
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var nsdRegistrationListener: NsdManager.RegistrationListener? = null
 
     companion object {
         const val ACTION_START = "com.openfile.manager.action.START_FTP_SERVER"
@@ -117,11 +120,27 @@ class FtpServerForegroundService : Service() {
                     stopServerAndService()
                 } else {
                     registerWifiMonitor()
+                    registerNsdService(config.port, config.useExplicitTls)
                 }
                 FtpWidgetProvider.updateAll(applicationContext)
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun registerNsdService(port: Int, useExplicitTls: Boolean) {
+        unregisterNsdService()
+        nsdRegistrationListener = LanMdnsDiscovery.registerFtpService(
+            context = applicationContext,
+            port = port,
+            useExplicitTls = useExplicitTls
+        )
+    }
+
+    private fun unregisterNsdService() {
+        val listener = nsdRegistrationListener ?: return
+        nsdRegistrationListener = null
+        LanMdnsDiscovery.unregisterFtpService(applicationContext, listener)
     }
 
     private fun registerWifiMonitor() {
@@ -153,6 +172,7 @@ class FtpServerForegroundService : Service() {
     }
 
     private fun stopServerAndService() {
+        unregisterNsdService()
         unregisterWifiMonitor()
         FtpServerEngine.stopServer()
         runCatching { FtpWidgetProvider.updateAll(applicationContext) }

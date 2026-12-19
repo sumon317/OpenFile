@@ -29,6 +29,7 @@ import org.apache.commons.net.ftp.FTPSClient
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.ConnectException
 import java.net.InetSocketAddress
 import java.net.NoRouteToHostException
 import java.net.Socket
@@ -930,8 +931,25 @@ object RemoteNetworkClients {
         LanScanPortSpec(8022, "SFTP / SSH (Termux)", "SFTP", "SFTP Server", requireBanner = true)
     )
 
+    /** Primary ports scanned first across the full /24 subnet so common FTP/SMB/SFTP servers appear immediately. */
+    private val PRIMARY_LAN_SCAN_PORTS: Set<Int> = setOf(2121, 2221, 3721, 21, 445, 22)
+
     /**
-     * Scans the local /24 subnet for responsive FTP, FTPS, SFTP/SSH, and SMB servers.
+     * Returns true when [ip] is a loopback address (`127.0.0.0/8`, `::1`, `localhost`),
+     * unspecified (`0.0.0.0`), link-local (`169.254.x.x`), or belongs to this device's own
+     * [excludedIps]. Prevents self-discovery and `127.x.x.x` entries in LAN scan results.
+     */
+    internal fun isLoopbackOrExcludedIp(ip: String, excludedIps: Set<String> = emptySet()): Boolean {
+        val clean = ip.trim().lowercase()
+        if (clean.isBlank()) return true
+        if (clean == "localhost" || clean == "::1" || clean == "0:0:0:0:0:0:0:1" || clean == "0.0.0.0") return true
+        if (clean.startsWith("127.") || clean.startsWith("169.254.") || clean.startsWith("fe80:")) return true
+        return excludedIps.any { it.trim().equals(clean, ignoreCase = true) }
+    }
+
+    /**
+     * Scans the local /24 subnet for responsive FTP, FTPS, SFTP/SSH, and SMB servers,
+     * excluding loopback (`127.x.x.x`) and this device's own IP address.
      */
     suspend fun scanLocalNetworkForFileServers(
         localIp: String,
@@ -946,56 +964,73 @@ object RemoteNetworkClients {
      * File Manager+, FileZilla, vsFTPd, WiFi FTP Server, Xiaomi/Cx/ES, Solid Explorer, MiXplorer,
      * Primitive FTPd, and standard port 21), FTPS, SFTP/SSH, and SMB hosts.
      *
-     * Never aborts remaining ports on a host due to `SocketTimeoutException` (which occurs on
-     * firewalled desktop/mobile hosts that silently drop closed ports); only skips a host when
-     * the kernel reports `NoRouteToHostException`.
+     * Key reliability & privacy guarantees:
+     * - Never scans or reports loopback (`127.0.0.0/8`) or this device's own local IPs.
+     * - Uses a two-tier port-outer sweep with Wi-Fi Power-Save-friendly timeouts (`550ms`+) and
+     *   bounded concurrency (`48`) so sleeping phones on the same home Wi-Fi router wake up and
+     *   respond instead of timing out under a 4,000-socket flood.
+     * - Never aborts remaining ports on a host due to `SocketTimeoutException` (which occurs on
+     *   firewalled desktop/mobile hosts that silently drop closed ports); only skips a host when
+     *   the kernel reports `NoRouteToHostException`.
      */
     suspend fun scanLocalNetworkForFileServers(
         localIps: List<String>,
+        excludedLocalIps: Set<String> = emptySet(),
         onHostFound: (DiscoveredLanHost) -> Unit = {},
         ports: List<LanScanPortSpec> = DEFAULT_LAN_SCAN_PORTS
     ): List<DiscoveredLanHost> = withContext(Dispatchers.IO) {
         val discoveredByKey = ConcurrentHashMap<String, DiscoveredLanHost>()
         val unreachableHosts = ConcurrentHashMap.newKeySet<String>()
+        val aliveHosts = ConcurrentHashMap.newKeySet<String>()
+
+        val validLocalIps = localIps
+            .map { it.trim() }
+            .filter { it.isNotBlank() && FtpServerEngine.isPrivateLanIpv4(it) }
+            .distinct()
+
+        // Always exclude this device's own IPs (plus any additional caller-supplied local IPs)
+        val allExcludedIps = linkedSetOf<String>().apply {
+            add("127.0.0.1")
+            addAll(validLocalIps)
+            addAll(excludedLocalIps)
+        }
 
         fun addResult(host: DiscoveredLanHost) {
+            if (isLoopbackOrExcludedIp(host.ipAddress, allExcludedIps)) return
             val key = "${host.ipAddress}:${host.port}"
             if (discoveredByKey.putIfAbsent(key, host) == null) {
                 onHostFound(host)
             }
         }
 
-        val validLocalIps = localIps
-            .map { it.trim() }
-            .filter { it.isNotBlank() && it != "127.0.0.1" && it.count { ch -> ch == '.' } == 3 }
-            .distinct()
-
         val prefixesToScan = linkedSetOf<String>()
         for (ip in validLocalIps) {
             val prefix = ip.substringBeforeLast('.', "")
-            if (prefix.isNotBlank() && prefix != "127.0.0") {
+            if (prefix.isNotBlank() && !prefix.startsWith("127.")) {
                 prefixesToScan.add(prefix)
             }
         }
         if (prefixesToScan.isEmpty()) {
-            // Offline or hotspot fallback when no active private LAN IP was detected
+            // Fallback when no active private LAN IP was detected
             prefixesToScan.add("192.168.43")
             prefixesToScan.add("192.168.1")
             prefixesToScan.add("192.168.0")
         }
 
-        // 1. High-priority targets: gateways, hotspot hosts, ARP cache neighbors, local IPs, localhost
+        // 1. High-priority targets: subnet gateways, hotspot/Wi-Fi Direct hosts, and ARP neighbors
+        //    (strictly excluding loopback and this device's own IPs)
         val priorityIps = linkedSetOf<String>()
         for (prefix in prefixesToScan) {
-            priorityIps.add("$prefix.1")
+            val gw = "$prefix.1"
+            if (!isLoopbackOrExcludedIp(gw, allExcludedIps)) priorityIps.add(gw)
         }
-        priorityIps.add("192.168.43.1") // Standard Android hotspot host
-        priorityIps.add("192.168.49.1") // Standard Android Wi-Fi Direct host
-        priorityIps.addAll(readArpNeighborIps(prefixesToScan))
-        priorityIps.addAll(validLocalIps)
-        priorityIps.add("127.0.0.1")
+        if (!isLoopbackOrExcludedIp("192.168.43.1", allExcludedIps)) priorityIps.add("192.168.43.1")
+        if (!isLoopbackOrExcludedIp("192.168.49.1", allExcludedIps)) priorityIps.add("192.168.49.1")
+        readArpNeighborIps(prefixesToScan)
+            .filterNot { isLoopbackOrExcludedIp(it, allExcludedIps) }
+            .forEach { priorityIps.add(it) }
 
-        val prioritySemaphore = Semaphore(64)
+        val prioritySemaphore = Semaphore(48)
         coroutineScope {
             val priorityJobs = priorityIps.flatMap { ip ->
                 ports.map { spec ->
@@ -1006,8 +1041,10 @@ object RemoteNetworkClients {
                             probeSinglePort(
                                 ip = ip,
                                 spec = spec,
-                                connectTimeoutMs = 550,
-                                unreachableHosts = unreachableHosts
+                                connectTimeoutMs = 600,
+                                bannerTimeoutMs = 1_200,
+                                unreachableHosts = unreachableHosts,
+                                aliveHosts = aliveHosts
                             )
                         }
                     }
@@ -1016,33 +1053,74 @@ object RemoteNetworkClients {
             priorityJobs.awaitAll().filterNotNull().forEach(::addResult)
         }
 
-        // 2. Concurrent subnet sweep across all active /24 prefixes (bounded to avoid EMFILE)
-        val sweepSemaphore = Semaphore(96)
+        val primarySpecs = ports.filter { it.port in PRIMARY_LAN_SCAN_PORTS }.ifEmpty { ports }
+        val secondarySpecs = ports.filter { it.port !in PRIMARY_LAN_SCAN_PORTS }
+
+        val sweepCandidates = prefixesToScan.flatMap { prefix ->
+            (1..254).mapNotNull { octet ->
+                val candidateIp = "$prefix.$octet"
+                if (candidateIp in priorityIps || isLoopbackOrExcludedIp(candidateIp, allExcludedIps)) {
+                    null
+                } else {
+                    candidateIp
+                }
+            }
+        }
+
+        // 2. Tier 1: Port-outer sweep of primary FTP/SMB/SFTP ports across the /24 subnet.
+        //    Bounded to 48 concurrent sockets with a 550ms connect timeout so sleeping Android
+        //    devices on a shared Wi-Fi router can wake from DTIM power-save and complete ARP + SYN.
+        val tier1Semaphore = Semaphore(48)
         coroutineScope {
-            val jobs = prefixesToScan.flatMap { prefix ->
-                (1..254).flatMap { octet ->
-                    val candidateIp = "$prefix.$octet"
-                    if (candidateIp in priorityIps) {
-                        emptyList()
-                    } else {
-                        ports.map { spec ->
-                            async {
-                                if (candidateIp in unreachableHosts) return@async null
-                                sweepSemaphore.withPermit {
-                                    if (candidateIp in unreachableHosts) return@withPermit null
-                                    probeSinglePort(
-                                        ip = candidateIp,
-                                        spec = spec,
-                                        connectTimeoutMs = 240,
-                                        unreachableHosts = unreachableHosts
-                                    )
-                                }
-                            }
+            val jobs = primarySpecs.flatMap { spec ->
+                sweepCandidates.map { candidateIp ->
+                    async {
+                        if (candidateIp in unreachableHosts) return@async null
+                        tier1Semaphore.withPermit {
+                            if (candidateIp in unreachableHosts) return@withPermit null
+                            probeSinglePort(
+                                ip = candidateIp,
+                                spec = spec,
+                                connectTimeoutMs = 550,
+                                bannerTimeoutMs = 1_200,
+                                unreachableHosts = unreachableHosts,
+                                aliveHosts = aliveHosts
+                            )
                         }
                     }
                 }
             }
             jobs.awaitAll().filterNotNull().forEach(::addResult)
+        }
+
+        // 3. Tier 2: Probe secondary/third-party alt ports (File Manager+, Primitive FTPd, Termux, etc.)
+        //    on every host that proved reachable during Tier 1 (open port or TCP RST).
+        if (secondarySpecs.isNotEmpty()) {
+            val tier2Targets = aliveHosts.filter { it !in priorityIps && !isLoopbackOrExcludedIp(it, allExcludedIps) }
+            if (tier2Targets.isNotEmpty()) {
+                val tier2Semaphore = Semaphore(48)
+                coroutineScope {
+                    val jobs = tier2Targets.flatMap { aliveIp ->
+                        secondarySpecs.map { spec ->
+                            async {
+                                if (aliveIp in unreachableHosts) return@async null
+                                tier2Semaphore.withPermit {
+                                    if (aliveIp in unreachableHosts) return@withPermit null
+                                    probeSinglePort(
+                                        ip = aliveIp,
+                                        spec = spec,
+                                        connectTimeoutMs = 650,
+                                        bannerTimeoutMs = 1_200,
+                                        unreachableHosts = unreachableHosts,
+                                        aliveHosts = aliveHosts
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    jobs.awaitAll().filterNotNull().forEach(::addResult)
+                }
+            }
         }
 
         discoveredByKey.values.sortedWith(compareBy<DiscoveredLanHost>({ it.ipAddress }, { it.port }))
@@ -1061,6 +1139,7 @@ object RemoteNetworkClients {
                     ip = ip,
                     spec = spec,
                     connectTimeoutMs = timeoutMs,
+                    bannerTimeoutMs = 1_200,
                     unreachableHosts = unreachableHosts
                 )
             }
@@ -1070,14 +1149,16 @@ object RemoteNetworkClients {
     internal fun probeSinglePort(
         ip: String,
         spec: LanScanPortSpec,
-        connectTimeoutMs: Int = 350,
-        bannerTimeoutMs: Int = 550,
-        unreachableHosts: MutableSet<String>? = null
+        connectTimeoutMs: Int = 550,
+        bannerTimeoutMs: Int = 1_200,
+        unreachableHosts: MutableSet<String>? = null,
+        aliveHosts: MutableSet<String>? = null
     ): DiscoveredLanHost? {
         return try {
             Socket().use { socket ->
                 socket.reuseAddress = true
                 socket.connect(InetSocketAddress(ip, spec.port), connectTimeoutMs)
+                aliveHosts?.add(ip)
 
                 when (spec.protocol) {
                     "FTP" -> {
@@ -1144,8 +1225,28 @@ object RemoteNetworkClients {
                         }
                     }
 
+                    "SMB" -> {
+                        // Verify the host actually speaks SMB1/2/3 via a standard Negotiate probe
+                        // so non-SMB services on port 445 are never falsely listed.
+                        if (!verifySmbProtocol(socket, bannerTimeoutMs)) {
+                            return null
+                        }
+                        val friendlyName = if (ip.endsWith(".1")) {
+                            "Router / Gateway SMB"
+                        } else {
+                            spec.defaultFriendlyName
+                        }
+                        DiscoveredLanHost(
+                            ipAddress = ip,
+                            port = spec.port,
+                            protocolGuess = spec.protocolLabel,
+                            bannerOrName = "$friendlyName • $ip",
+                            protocol = "SMB"
+                        )
+                    }
+
                     else -> {
-                        // FTPS (implicit TLS) and SMB2/3 (binary protocol)
+                        // FTPS (implicit TLS)
                         DiscoveredLanHost(
                             ipAddress = ip,
                             port = spec.port,
@@ -1156,6 +1257,10 @@ object RemoteNetworkClients {
                     }
                 }
             }
+        } catch (_: ConnectException) {
+            // TCP RST proves the host is online on the LAN even though this specific port is closed
+            aliveHosts?.add(ip)
+            null
         } catch (_: NoRouteToHostException) {
             unreachableHosts?.add(ip)
             null
@@ -1164,6 +1269,62 @@ object RemoteNetworkClients {
             null
         } catch (_: Exception) {
             null
+        }
+    }
+
+    /**
+     * Sends a minimal standard SMB1→SMB2/3 Negotiate Protocol Request over NetBIOS Session Service
+     * and checks for the 4-byte SMB2 (`\xFE S M B`) or SMB1 (`\xFF S M B`) response magic.
+     */
+    internal fun verifySmbProtocol(socket: Socket, timeoutMs: Int): Boolean {
+        return try {
+            socket.soTimeout = timeoutMs
+            val negotiateRequest = byteArrayOf(
+                // 4-byte NetBIOS Session Service header (length = 69 = 0x45)
+                0x00, 0x00, 0x00, 0x45,
+                // 32-byte SMB1 header: 0xFF 'S' 'M' 'B', Command = SMB_COM_NEGOTIATE (0x72)
+                0xFF.toByte(), 'S'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(),
+                0x72, 0x00, 0x00, 0x00, 0x00, 0x18, 0x53, 0xC8.toByte(),
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00,
+                // WordCount = 0, ByteCount = 34 (0x0022 LE)
+                0x00, 0x22, 0x00,
+                // Dialects: "NT LM 0.12", "SMB 2.002", "SMB 2.???"
+                0x02, 'N'.code.toByte(), 'T'.code.toByte(), ' '.code.toByte(), 'L'.code.toByte(),
+                'M'.code.toByte(), ' '.code.toByte(), '0'.code.toByte(), '.'.code.toByte(),
+                '1'.code.toByte(), '2'.code.toByte(), 0x00,
+                0x02, 'S'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(), ' '.code.toByte(),
+                '2'.code.toByte(), '.'.code.toByte(), '0'.code.toByte(), '0'.code.toByte(),
+                '2'.code.toByte(), 0x00,
+                0x02, 'S'.code.toByte(), 'M'.code.toByte(), 'B'.code.toByte(), ' '.code.toByte(),
+                '2'.code.toByte(), '.'.code.toByte(), '?'.code.toByte(), '?'.code.toByte(),
+                '?'.code.toByte(), 0x00
+            )
+            val out = socket.getOutputStream()
+            out.write(negotiateRequest)
+            out.flush()
+
+            val header = ByteArray(8)
+            val input = socket.getInputStream()
+            var readTotal = 0
+            while (readTotal < header.size) {
+                val n = input.read(header, readTotal, header.size - readTotal)
+                if (n <= 0) break
+                readTotal += n
+            }
+            if (readTotal < 8) return false
+            val isSmb2 = header[4] == 0xFE.toByte() &&
+                header[5] == 'S'.code.toByte() &&
+                header[6] == 'M'.code.toByte() &&
+                header[7] == 'B'.code.toByte()
+            val isSmb1 = header[4] == 0xFF.toByte() &&
+                header[5] == 'S'.code.toByte() &&
+                header[6] == 'M'.code.toByte() &&
+                header[7] == 'B'.code.toByte()
+            isSmb2 || isSmb1
+        } catch (_: Exception) {
+            false
         }
     }
 

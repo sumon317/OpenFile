@@ -123,8 +123,39 @@ object FtpServerEngine {
     }
 
     /**
+     * Returns true for cellular WAN, VPN tunnel, or virtual dummy interfaces whose private
+     * RFC1918/CGNAT addresses (e.g. `10.x.y.z` on `rmnet_data0` or `tun0`) are NOT part of
+     * the local Wi-Fi/hotspot/Ethernet LAN and would otherwise pollute subnet scans.
+     */
+    internal fun isExcludedNonLanInterface(ifName: String): Boolean {
+        val lower = ifName.lowercase(Locale.ROOT)
+        val excludedPrefixes = listOf(
+            "rmnet", "v4-rmnet", "ccmni", "pdp", "wwan", "clat", "seth_lte",
+            "tun", "tap", "ppp", "wg", "ipsec", "dummy", "lo"
+        )
+        return excludedPrefixes.any { lower == it || lower.startsWith(it) }
+    }
+
+    /**
+     * Returns true when [hostAddr] is a valid RFC1918 private LAN IPv4 address
+     * (`10.0.0.0/8`, `172.16.0.0/12`, or `192.168.0.0/16`) and not loopback (`127.0.0.0/8`)
+     * or link-local (`169.254.0.0/16`).
+     */
+    internal fun isPrivateLanIpv4(hostAddr: String): Boolean {
+        val parts = hostAddr.trim().split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val a = octets[0]
+        val b = octets[1]
+        if (a == 127 || (a == 169 && b == 254)) return false
+        return a == 10 || (a == 172 && b in 16..31) || (a == 192 && b == 168)
+    }
+
+    /**
      * Resolves all active private IPv4 addresses across Wi-Fi, hotspot, Wi-Fi Direct, USB tether,
-     * and Ethernet interfaces, ordered by local-network priority.
+     * and Ethernet interfaces, ordered by local-network priority. Excludes cellular WAN (`rmnet*`),
+     * VPN tunnels (`tun*`), dummy, and loopback interfaces.
      */
     fun resolveAllLocalLanIpAddresses(): List<String> {
         return runCatching {
@@ -134,13 +165,12 @@ object FtpServerEngine {
 
             for (nif in interfaces) {
                 val isUp = runCatching { nif.isUp }.getOrDefault(true)
-                if (!isUp || nif.isLoopback) continue
+                if (!isUp || nif.isLoopback || isExcludedNonLanInterface(nif.name)) continue
                 for (addr in nif.inetAddresses) {
-                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
                         val hostAddr = addr.hostAddress ?: continue
-                        if (hostAddr == "127.0.0.1" || hostAddr.startsWith("169.254.")) continue
-                        if (addr.isSiteLocalAddress || hostAddr.startsWith("192.168.") || hostAddr.startsWith("10.") || hostAddr.startsWith("172.")) {
-                            candidates.add(nif.name.lowercase() to hostAddr)
+                        if (isPrivateLanIpv4(hostAddr)) {
+                            candidates.add(nif.name.lowercase(Locale.ROOT) to hostAddr)
                         }
                     }
                 }
@@ -158,6 +188,25 @@ object FtpServerEngine {
             candidates.forEach { ordered.add(it.second) }
             ordered.toList()
         }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Returns ALL IPv4 addresses bound on this device (across every active interface plus `127.0.0.1`)
+     * so LAN scanners and mDNS discovery never report this phone itself as a remote server.
+     */
+    fun resolveAllDeviceIpv4Addresses(): Set<String> {
+        val result = linkedSetOf("127.0.0.1")
+        runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            for (nif in interfaces) {
+                for (addr in nif.inetAddresses) {
+                    if (addr is Inet4Address) {
+                        addr.hostAddress?.trim()?.takeIf { it.isNotBlank() }?.let { result.add(it) }
+                    }
+                }
+            }
+        }
+        return result
     }
 
     /**

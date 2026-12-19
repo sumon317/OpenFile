@@ -2,6 +2,17 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.graphics.ImageBitmap
+import com.example.core.media.FolderCollageCache
+import com.example.core.media.VideoAnimatedFramesCache
+import com.example.core.media.VideoCardMetadata
+import com.example.core.media.VideoMetadataCache
+import com.example.core.media.VideoResumeStore
+import kotlinx.coroutines.delay
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -879,6 +890,14 @@ fun FileItemGridCard(
     onProperties: () -> Unit,
     highlightQuery: String = "",
     showParentPath: Boolean = false,
+    richVideoCards: Boolean = true,
+    folderCollagePreviews: Boolean = true,
+    showHiddenFiles: Boolean = false,
+    isAnimatingVideoPreview: Boolean = false,
+    onVideoPreviewCycleComplete: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onOpenWith: (() -> Unit)? = null,
     context: android.content.Context = LocalContext.current
 ) {
     val formattedSize = remember(file.isDirectory, file.sizeBytes, file.metadata["childCount"]) {
@@ -903,6 +922,51 @@ fun FileItemGridCard(
         file.extension.takeIf { it.isNotBlank() }?.uppercase()?.take(5)
     } else null
 
+    val extLower = file.extension.lowercase()
+    val isImageMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.IMAGES.extensions
+    val isVideoFile = !file.isDirectory && extLower in FileCategory.VIDEOS.extensions
+    val isVideoMedia = showThumbnails && isVideoFile
+    val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
+    val showRichVideoUi = isVideoFile && richVideoCards && !isSelected
+
+    // Issue #10: Video metadata (duration + resolution badge) & resume progress
+    var videoMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, showRichVideoUi) {
+        mutableStateOf(if (showRichVideoUi) VideoMetadataCache.get(file) else null)
+    }
+    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, showRichVideoUi) {
+        if (showRichVideoUi && videoMeta == null && !VideoMetadataCache.hasFailed(file)) {
+            videoMeta = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                VideoMetadataCache.load(context, file)
+            }
+        }
+    }
+    val resumeRevision by VideoResumeStore.revision.collectAsState()
+    val resumeProgress = remember(file.uriOrPath, resumeRevision, showRichVideoUi) {
+        if (showRichVideoUi) VideoResumeStore.getProgress(context, file.uriOrPath) else null
+    }
+    var showVideoOverflowMenu by remember(file.uriOrPath) { mutableStateOf(false) }
+
+    // Issue #11: 4-item folder collage previews
+    val folderCoverPath = if (showThumbnails && file.isDirectory) {
+        file.metadata["coverUri"]?.takeIf { it.isNotBlank() }
+    } else null
+    val shouldLoadFolderCollage = showThumbnails && file.isDirectory && folderCollagePreviews && folderCoverPath == null && !isSelected
+    var folderCollageBitmaps by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage) {
+        mutableStateOf(
+            if (shouldLoadFolderCollage) FolderCollageCache.get(file).orEmpty() else emptyList()
+        )
+    }
+    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, showHiddenFiles) {
+        if (shouldLoadFolderCollage && folderCollageBitmaps.isEmpty() && !FolderCollageCache.isEmpty(file)) {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                FolderCollageCache.load(context, file, showHiddenFiles = showHiddenFiles, targetPx = 160)
+            }
+            if (loaded.isNotEmpty()) {
+                folderCollageBitmaps = loaded
+            }
+        }
+    }
+
     Card(
         colors = CardDefaults.cardColors(
             containerColor = if (isSelected) {
@@ -921,15 +985,6 @@ fun FileItemGridCard(
             .testTag("file_grid_${file.displayName}")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Full-width hero thumbnail area with corner overlay badges
-            val extLower = file.extension.lowercase()
-            val isImageMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.IMAGES.extensions
-            val isVideoMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.VIDEOS.extensions
-            val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
-            val folderCoverPath = if (showThumbnails && file.isDirectory) {
-                file.metadata["coverUri"]?.takeIf { it.isNotBlank() }
-            } else null
-
             val imageThumbPath = remember(file.uriOrPath, isImageMedia) {
                 if (isImageMedia) resolveFastThumbnailPath(file) else null
             }
@@ -957,18 +1012,52 @@ fun FileItemGridCard(
                 }
             }
 
+            // Issue #14: Sequential animated video preview frames when this card is active in queue
+            var activeAnimatedFrame by remember(mediaCacheKey) { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(mediaCacheKey, isAnimatingVideoPreview, isVideoMedia, isSelected) {
+                if (!isAnimatingVideoPreview || !isVideoMedia || isSelected) {
+                    activeAnimatedFrame = null
+                    return@LaunchedEffect
+                }
+                val frames = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    VideoAnimatedFramesCache.loadFrames(context, file, targetPx = 240)
+                }
+                if (frames.size < 2) {
+                    delay(200L)
+                    onVideoPreviewCycleComplete?.invoke()
+                    return@LaunchedEffect
+                }
+                try {
+                    for (frame in frames) {
+                        activeAnimatedFrame = frame
+                        delay(650L)
+                    }
+                } finally {
+                    activeAnimatedFrame = null
+                }
+                onVideoPreviewCycleComplete?.invoke()
+            }
+
+            val displayedVideoBitmap = activeAnimatedFrame ?: heroMediaBitmap
             val hasFullBleedHero = !isSelected && (
                 folderCoverPath != null ||
+                    folderCollageBitmaps.isNotEmpty() ||
                     imageThumbPath != null ||
-                    heroMediaBitmap != null
+                    displayedVideoBitmap != null
                 )
-            val cornerBadgeText = if (file.isDirectory) {
-                childCountLabel
+            val topLeftBadgeText = if (showRichVideoUi) {
+                videoMeta?.resolutionLabel ?: extensionChip
             } else {
-                formattedSize.takeIf { it.isNotBlank() }
+                extensionChip
+            }
+            val isResolutionBadge = showRichVideoUi && videoMeta?.resolutionLabel != null
+            val cornerBadgeText = when {
+                file.isDirectory -> childCountLabel
+                showRichVideoUi -> videoMeta?.formattedDuration ?: formattedSize.takeIf { it.isNotBlank() }
+                else -> formattedSize.takeIf { it.isNotBlank() }
             }
             val badgeBg = if (hasFullBleedHero) {
-                Color.Black.copy(alpha = 0.65f)
+                Color.Black.copy(alpha = 0.72f)
             } else {
                 MaterialTheme.colorScheme.surface.copy(alpha = 0.88f)
             }
@@ -1011,6 +1100,31 @@ fun FileItemGridCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
+                    !isSelected && file.isDirectory && folderCollageBitmaps.isNotEmpty() -> {
+                        FolderCollageGrid(
+                            bitmaps = folderCollageBitmaps,
+                            contentDescription = file.displayName,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    !isSelected && file.isDirectory -> {
+                        // Issue #11 follow-up: expanded full-frame folder tile instead of tiny boxed icon
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(8.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(FolderAmber.copy(alpha = 0.13f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Folder,
+                                contentDescription = file.displayName,
+                                tint = FolderAmber,
+                                modifier = Modifier.size(64.dp)
+                            )
+                        }
+                    }
                     !isSelected && imageThumbPath != null -> {
                         val model: Any = if (imageThumbPath.startsWith("content://")) Uri.parse(imageThumbPath) else File(imageThumbPath)
                         val req = remember(imageThumbPath, context) {
@@ -1030,26 +1144,53 @@ fun FileItemGridCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    !isSelected && heroMediaBitmap != null -> {
-                        androidx.compose.foundation.Image(
-                            bitmap = heroMediaBitmap!!,
-                            contentDescription = file.displayName,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    !isSelected && displayedVideoBitmap != null -> {
+                        Crossfade(
+                            targetState = displayedVideoBitmap,
+                            label = "video_thumb_frame"
+                        ) { bmp ->
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = file.displayName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                         if (isVideoMedia) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .background(Color.Black.copy(alpha = 0.55f), androidx.compose.foundation.shape.CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                            if (showRichVideoUi) {
+                                // Compact bottom-left play pill matching rich video card layout (#10)
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomStart)
+                                        .padding(start = 6.dp, bottom = if (resumeProgress != null) 9.dp else 6.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1063,21 +1204,107 @@ fun FileItemGridCard(
                         )
                     }
                 }
-                if (extensionChip != null && !isSelected) {
+                if (topLeftBadgeText != null && !isSelected) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = badgeBg,
+                        color = if (isResolutionBadge) Color(0xCC0D2338) else badgeBg,
+                        border = if (isResolutionBadge) BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)) else null,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(6.dp)
                     ) {
                         Text(
-                            text = extensionChip,
+                            text = topLeftBadgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = badgeFg,
+                            color = if (isResolutionBadge) Color(0xFF7DD3FC) else badgeFg,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
+                    }
+                }
+                // Issue #10: Top-right overflow menu (⋮) for quick video actions
+                if (showRichVideoUi) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.62f),
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showVideoOverflowMenu = true },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("video_card_overflow_${file.displayName}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.MoreVert,
+                                    contentDescription = "Video actions",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showVideoOverflowMenu,
+                            onDismissRequest = { showVideoOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(if (resumeProgress != null) "Resume" else "Play") },
+                                leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
+                                onClick = {
+                                    showVideoOverflowMenu = false
+                                    onClick()
+                                }
+                            )
+                            if (onOpenWith != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Open With...") },
+                                    leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                                    onClick = {
+                                        showVideoOverflowMenu = false
+                                        onOpenWith()
+                                    }
+                                )
+                            }
+                            if (onShare != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Share") },
+                                    leadingIcon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                                    onClick = {
+                                        showVideoOverflowMenu = false
+                                        onShare()
+                                    }
+                                )
+                            }
+                            DropdownMenuItem(
+                                text = { Text("Properties") },
+                                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                                onClick = {
+                                    showVideoOverflowMenu = false
+                                    onProperties()
+                                }
+                            )
+                            if (onDelete != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            Icons.Filled.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showVideoOverflowMenu = false
+                                        onDelete()
+                                    }
+                                )
+                            }
+                        }
                     }
                 }
                 if (cornerBadgeText != null && !isSelected) {
@@ -1086,7 +1313,10 @@ fun FileItemGridCard(
                         color = badgeBg,
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(6.dp)
+                            .padding(
+                                end = 6.dp,
+                                bottom = if (showRichVideoUi && resumeProgress != null) 9.dp else 6.dp
+                            )
                     ) {
                         Text(
                             text = cornerBadgeText,
@@ -1097,8 +1327,28 @@ fun FileItemGridCard(
                         )
                     }
                 }
+                // Issue #10: Watch progress bar along the bottom edge of the thumbnail
+                if (showRichVideoUi && resumeProgress != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .fillMaxWidth(resumeProgress.fraction.coerceIn(0.04f, 1f))
+                                .background(Color(0xFF38BDF8))
+                        )
+                    }
+                }
             }
-            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.Top,
                     modifier = Modifier.fillMaxWidth()
@@ -1111,17 +1361,163 @@ fun FileItemGridCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    IconButton(
-                        onClick = onProperties,
-                        modifier = Modifier.size(24.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = "Info",
-                            modifier = Modifier.size(14.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (!showRichVideoUi) {
+                        IconButton(
+                            onClick = onProperties,
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = "Info",
+                                modifier = Modifier.size(14.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
+                }
+                if (showRichVideoUi) {
+                    if (resumeProgress != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = FolderAmber.copy(alpha = 0.18f),
+                            border = BorderStroke(1.dp, FolderAmber.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = "Resume",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = FolderAmber,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    val metaLabel = buildString {
+                        append(extensionChip ?: "Video")
+                        if (formattedSize.isNotBlank()) {
+                            append(" • ")
+                            append(formattedSize)
+                        }
+                    }
+                    Text(
+                        text = metaLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact 1-to-4 item collage filling a folder grid tile (#11).
+ */
+@Composable
+private fun FolderCollageGrid(
+    bitmaps: List<ImageBitmap>,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    val items = bitmaps.take(4)
+    val gap = 2.dp
+    when (items.size) {
+        1 -> {
+            Image(
+                bitmap = items[0],
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = modifier
+            )
+        }
+        2 -> {
+            Row(
+                modifier = modifier,
+                horizontalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                Image(
+                    bitmap = items[0],
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+                Image(
+                    bitmap = items[1],
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+            }
+        }
+        3 -> {
+            Row(
+                modifier = modifier,
+                horizontalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                Image(
+                    bitmap = items[0],
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.weight(1f).fillMaxHeight()
+                )
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    Image(
+                        bitmap = items[1],
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                    Image(
+                        bitmap = items[2],
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                }
+            }
+        }
+        else -> {
+            Column(
+                modifier = modifier,
+                verticalArrangement = Arrangement.spacedBy(gap)
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    Image(
+                        bitmap = items[0],
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    Image(
+                        bitmap = items[1],
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                }
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(gap)
+                ) {
+                    Image(
+                        bitmap = items[2],
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
+                    Image(
+                        bitmap = items[3],
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.weight(1f).fillMaxHeight()
+                    )
                 }
             }
         }
@@ -1385,6 +1781,7 @@ private fun PropertyKeyValueRow(
 fun FilePreviewScreen(
     state: FilePreviewState,
     musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings(),
+    translucentQueueSheets: Boolean = true,
     onDismiss: () -> Unit,
     onOpenExternal: (FileReference) -> Unit,
     onSaveTextContent: ((FileReference, String) -> Unit)? = null,
@@ -1537,15 +1934,17 @@ fun FilePreviewScreen(
     }
 
     Surface(
-        modifier = Modifier
-            .fillMaxSize()
-            .then(
-                if (isVideo || (!isMedia && isViewerImmersive)) Modifier
-                else Modifier.statusBarsPadding().navigationBarsPadding()
-            ),
+        modifier = Modifier.fillMaxSize(),
         color = if (isImageOrDarkMedia) Color.Black else MaterialTheme.colorScheme.background
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isMedia || isViewerImmersive) Modifier
+                    else Modifier.statusBarsPadding().navigationBarsPadding()
+                )
+        ) {
             // Full-Window Top App Bar: hidden in fullscreen immersive mode for photos & docs
             AnimatedVisibility(
                 visible = !isMedia && !isViewerImmersive,
@@ -1848,6 +2247,7 @@ fun FilePreviewScreen(
                             file = file,
                             playlist = state.siblingMedia,
                             musicSettings = musicSettings,
+                            translucentQueueSheets = translucentQueueSheets,
                             onSelectMedia = onSelectMedia,
                             onOpenExternal = { onOpenExternal(file) },
                             onPrevious = onPreviousMedia,
@@ -1865,6 +2265,7 @@ fun FilePreviewScreen(
                         VideoPlayerPreview(
                             file = file,
                             playlist = state.siblingMedia,
+                            translucentQueueSheets = translucentQueueSheets,
                             onSelectMedia = onSelectMedia,
                             onOpenExternal = { onOpenExternal(file) },
                             onPrevious = onPreviousMedia,

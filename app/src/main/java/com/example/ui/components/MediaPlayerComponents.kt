@@ -33,6 +33,10 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import kotlin.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import com.example.core.media.CoverArtPalette
+import com.example.core.media.CoverArtThemeEngine
+import com.example.core.media.VideoResumeStore
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -539,6 +543,7 @@ fun AudioPlayerPreview(
     file: FileReference,
     playlist: List<FileReference> = emptyList(),
     musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings(),
+    translucentQueueSheets: Boolean = true,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -557,10 +562,10 @@ fun AudioPlayerPreview(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
 
     val themePreset = musicSettings.playerTheme
-    val themeAccent = Color(themePreset.accentColor)
+    val baseThemeAccent = Color(themePreset.accentColor)
     val themeBgStart = Color(themePreset.backgroundStart)
     val themeBgEnd = Color(themePreset.backgroundEnd)
-    val themeSurface = Color(themePreset.cardSurface)
+    val baseThemeSurface = Color(themePreset.cardSurface)
 
     val playerFontFamily = when (musicSettings.fontStyle) {
         PlayerFontStyle.DEFAULT -> FontFamily.Default
@@ -661,6 +666,47 @@ fun AudioPlayerPreview(
 
     val initialSameTrackLoaded = remember(file.uriOrPath) { MediaPlaybackStateHolder.isSameTrackLoaded(file) }
     var trackInfo by remember(file.uriOrPath) { mutableStateOf<AudioTrackInfo?>(AudioTrackInfoCache.get(file)) }
+
+    // Issue #15: Optional blurred cover-art backdrop & dynamic accent colors derived from artwork
+    val coverEffectKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
+        "cover_fx:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+    }
+    var dynamicCoverPalette by remember(coverEffectKey, musicSettings.blurredCoverBackdrop) {
+        mutableStateOf<CoverArtPalette?>(null)
+    }
+    var blurredCoverBitmap by remember(coverEffectKey, musicSettings.blurredCoverBackdrop) {
+        mutableStateOf<ImageBitmap?>(null)
+    }
+    LaunchedEffect(coverEffectKey, trackInfo?.artwork, musicSettings.blurredCoverBackdrop) {
+        val art = trackInfo?.artwork
+        if (!musicSettings.blurredCoverBackdrop || art == null) {
+            dynamicCoverPalette = null
+            blurredCoverBitmap = null
+        } else {
+            val (pal, blur) = withContext(Dispatchers.Default) {
+                CoverArtThemeEngine.getOrExtractPalette(coverEffectKey, art) to
+                    CoverArtThemeEngine.getOrCreateBlurredBackdrop(coverEffectKey, art)
+            }
+            dynamicCoverPalette = pal
+            blurredCoverBitmap = blur
+        }
+    }
+    val themeAccent by animateColorAsState(
+        targetValue = if (musicSettings.blurredCoverBackdrop) dynamicCoverPalette?.accent ?: baseThemeAccent else baseThemeAccent,
+        label = "now_playing_accent"
+    )
+    val themeSurface by animateColorAsState(
+        targetValue = if (musicSettings.blurredCoverBackdrop) dynamicCoverPalette?.surfaceTint ?: baseThemeSurface else baseThemeSurface,
+        label = "now_playing_surface"
+    )
+    val heroPlayButtonBg by animateColorAsState(
+        targetValue = if (musicSettings.blurredCoverBackdrop && dynamicCoverPalette != null) dynamicCoverPalette!!.accent else Color.White,
+        label = "hero_play_bg"
+    )
+    val heroPlayButtonFg by animateColorAsState(
+        targetValue = if (musicSettings.blurredCoverBackdrop && dynamicCoverPalette != null) dynamicCoverPalette!!.onAccent else Color(0xFF0F172A),
+        label = "hero_play_fg"
+    )
     // Keep stable MutableState delegates across track transitions so LaunchedEffects and Player.Listeners
     // NEVER mutate orphaned state instances when auto-next or manual skip advances to the next song.
     var currentPositionMs by remember {
@@ -1555,7 +1601,7 @@ fun AudioPlayerPreview(
             // Center Hero Play / Pause Button (72.dp)
             Surface(
                 shape = heroPlayButtonShape,
-                color = Color.White,
+                color = heroPlayButtonBg,
                 shadowElevation = 8.dp,
                 modifier = Modifier
                     .size(72.dp)
@@ -1579,14 +1625,14 @@ fun AudioPlayerPreview(
                     if (!isPrepared) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(30.dp),
-                            color = Color(0xFF0F172A),
+                            color = heroPlayButtonFg,
                             strokeWidth = 3.dp
                         )
                     } else {
                         Icon(
                             imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color(0xFF0F172A),
+                            tint = heroPlayButtonFg,
                             modifier = Modifier.size(38.dp)
                         )
                     }
@@ -1822,11 +1868,36 @@ fun AudioPlayerPreview(
             .then(verticalPlayerSwipeModifier)
             .testTag("audio_player_preview")
     ) {
+        if (musicSettings.blurredCoverBackdrop && blurredCoverBitmap != null) {
+            Image(
+                bitmap = blurredCoverBitmap!!,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            val scrimTint = dynamicCoverPalette?.backdropTint ?: Color.Black
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.42f),
+                                scrimTint.copy(alpha = 0.56f),
+                                Color.Black.copy(alpha = 0.78f)
+                            )
+                        )
+                    )
+            )
+        }
         if (isLandscape) {
             // Landscape Mode: Side-by-side
             Row(
                 modifier = Modifier
                     .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .displayCutoutPadding()
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -2299,11 +2370,14 @@ fun AudioPlayerPreview(
         }
     }
 
-    // --- ModalBottomSheet: Interactive Queue ---
+    // --- ModalBottomSheet: Interactive Queue (#12 thumbnails + #13 translucent styling) ---
     if (showQueueSheet) {
+        val queueContainerColor = if (translucentQueueSheets) Color(0xD916171E) else Color(0xFF16171B)
+        val queueScrimColor = if (translucentQueueSheets) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.65f)
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
-            containerColor = Color(0xFF16171B),
+            containerColor = queueContainerColor,
+            scrimColor = queueScrimColor,
             dragHandle = {
                 Surface(
                     modifier = Modifier
@@ -2311,7 +2385,7 @@ fun AudioPlayerPreview(
                         .width(36.dp)
                         .height(4.dp),
                     shape = RoundedCornerShape(2.dp),
-                    color = Color.White.copy(alpha = 0.3f)
+                    color = Color.White.copy(alpha = 0.35f)
                 ) {}
             }
         ) {
@@ -2337,7 +2411,7 @@ fun AudioPlayerPreview(
                         Text(
                             text = "${effectivePlaylist.size} tracks",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.Gray
+                            color = Color(0xFFB4B8C8)
                         )
                     }
                     IconButton(onClick = { showQueueSheet = false }) {
@@ -2345,13 +2419,13 @@ fun AudioPlayerPreview(
                     }
                 }
 
-                HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+                HorizontalDivider(color = Color.White.copy(alpha = if (translucentQueueSheets) 0.14f else 0.10f))
 
                 LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
                     itemsIndexed(effectivePlaylist, key = { idx, it -> "${idx}_${it.uriOrPath}" }) { index, item ->
                         val isCurrent = item.matchesMedia(file)
                         Surface(
-                            color = if (isCurrent) AudioPurple.copy(alpha = 0.2f) else Color.Transparent,
+                            color = if (isCurrent) themeAccent.copy(alpha = 0.20f) else Color.Transparent,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -2362,39 +2436,68 @@ fun AudioPlayerPreview(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                if (isCurrent && isPlaying) {
-                                    AudioWaveformIndicator(modifier = Modifier.padding(end = 12.dp))
-                                } else {
-                                    Text(
-                                        text = "${index + 1}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (isCurrent) AudioPurple else Color.Gray,
-                                        modifier = Modifier.width(28.dp)
+                                // Issue #12: Compact cover art preview with subtle index/playing indicator
+                                Box(
+                                    modifier = Modifier.size(44.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AudioThumbnailBadge(
+                                        file = item,
+                                        size = 44.dp,
+                                        fallbackTint = if (isCurrent) themeAccent else AudioPurple
                                     )
+                                    if (isCurrent && isPlaying) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .clip(MediaBadgeShape)
+                                                .background(Color.Black.copy(alpha = 0.52f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            AudioWaveformIndicator()
+                                        }
+                                    } else {
+                                        Surface(
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = Color.Black.copy(alpha = 0.70f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopStart)
+                                                .padding(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "${index + 1}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isCurrent) themeAccent else Color.White,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
                                 }
+                                Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = item.displayName.substringBeforeLast('.'),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                        color = if (isCurrent) AudioPurple else Color.White,
+                                        color = if (isCurrent) themeAccent else Color.White,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = item.formattedSize,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = Color.Gray
+                                        color = Color(0xFFB4B8C8)
                                     )
                                 }
                                 if (isCurrent) {
                                     Icon(
                                         Icons.Filled.Check,
                                         contentDescription = null,
-                                        tint = AudioPurple,
+                                        tint = themeAccent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -2828,6 +2931,23 @@ private fun InPlayerMusicSettingsSheet(
                 Switch(
                     checked = musicSettings.songTitleMarquee,
                     onCheckedChange = { marquee -> onSettingsChange { it.copy(songTitleMarquee = marquee) } },
+                    colors = switchColors
+                )
+            }
+
+            // 3a. Blurred Cover Backdrop & Dynamic Colors (#15)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Blurred Cover Backdrop", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                    Text("Blur track artwork behind player & tint buttons dynamically", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                }
+                Switch(
+                    checked = musicSettings.blurredCoverBackdrop,
+                    onCheckedChange = { enabled -> onSettingsChange { it.copy(blurredCoverBackdrop = enabled) } },
                     colors = switchColors
                 )
             }
@@ -3542,6 +3662,7 @@ internal fun buildReadablePlaybackError(error: PlaybackException): String {
 fun VideoPlayerPreview(
     file: FileReference,
     playlist: List<FileReference> = emptyList(),
+    translucentQueueSheets: Boolean = true,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -3557,34 +3678,38 @@ fun VideoPlayerPreview(
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val density = LocalDensity.current
 
-    var currentPositionMs by rememberSaveable(file.uriOrPath) { mutableLongStateOf(0L) }
-    var pendingRestorePositionMs by rememberSaveable(file.uriOrPath) { mutableLongStateOf(0L) }
-    var bufferedPositionMs by remember(file.uriOrPath) { mutableLongStateOf(0L) }
-    var durationMs by rememberSaveable(file.uriOrPath) { mutableLongStateOf(0L) }
-    var wasPlaying by rememberSaveable(file.uriOrPath) { mutableStateOf(true) }
-    var pendingAutoPlayOnReady by remember(file.uriOrPath) { mutableStateOf(true) }
+    // Tracks which file the live player state belongs to so playlist switches reset cleanly
+    // without allocating new MutableState delegates that would orphan long-lived listeners.
+    var loadedFileKey by rememberSaveable { mutableStateOf(file.uriOrPath) }
+
+    var currentPositionMs by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingRestorePositionMs by rememberSaveable { mutableLongStateOf(0L) }
+    var bufferedPositionMs by remember { mutableLongStateOf(0L) }
+    var durationMs by rememberSaveable { mutableLongStateOf(0L) }
+    var wasPlaying by rememberSaveable { mutableStateOf(true) }
+    var pendingAutoPlayOnReady by remember { mutableStateOf(true) }
     var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
     var playMode by rememberSaveable { mutableStateOf(VideoPlayMode.PLAY_ALL) }
 
-    var isPrepared by remember(file.uriOrPath) { mutableStateOf(false) }
-    var isPlaying by remember(file.uriOrPath) { mutableStateOf(false) }
-    var isVideoBuffering by remember(file.uriOrPath) { mutableStateOf(false) }
-    var lastSeekTriggeredAtMs by remember(file.uriOrPath) { mutableLongStateOf(0L) }
-    var seekWatchdogRetried by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isPrepared by remember { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isVideoBuffering by remember { mutableStateOf(false) }
+    var lastSeekTriggeredAtMs by remember { mutableLongStateOf(0L) }
+    var seekWatchdogRetried by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
     var showEqualizerSheet by remember { mutableStateOf(false) }
-    var isSpeedBoosting by remember(file.uriOrPath) { mutableStateOf(false) }
+    var isSpeedBoosting by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
-    var errorMessage by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
-    var hasRetriedAudioWithFfmpeg by remember(file.uriOrPath) { mutableStateOf(false) }
-    var isUserSeeking by remember(file.uriOrPath) { mutableStateOf(false) }
-    var seekFraction by remember(file.uriOrPath) { mutableFloatStateOf(0f) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var hasRetriedAudioWithFfmpeg by remember { mutableStateOf(false) }
+    var isUserSeeking by remember { mutableStateOf(false) }
+    var seekFraction by remember { mutableFloatStateOf(0f) }
     var activeAudioSessionId by remember { mutableIntStateOf(0) }
-    var currentTracksSnapshot by remember(file.uriOrPath) { mutableStateOf(Tracks.EMPTY) }
-    var baseMediaItemWithoutSubtitle by remember(file.uriOrPath) { mutableStateOf<MediaItem?>(null) }
-    var pendingSubtitleAttach by remember(file.uriOrPath) { mutableStateOf(false) }
-    var triedDecoderModes by remember(file.uriOrPath) { mutableStateOf<Set<DecoderMode>>(emptySet()) }
-    var isAudioErrorState by remember(file.uriOrPath) { mutableStateOf(false) }
+    var currentTracksSnapshot by remember { mutableStateOf(Tracks.EMPTY) }
+    var baseMediaItemWithoutSubtitle by remember { mutableStateOf<MediaItem?>(null) }
+    var pendingSubtitleAttach by remember { mutableStateOf(false) }
+    var triedDecoderModes by remember { mutableStateOf<Set<DecoderMode>>(emptySet()) }
+    var isAudioErrorState by remember { mutableStateOf(false) }
 
     var isInPipMode by remember {
         mutableStateOf(activity?.isInPictureInPictureMode == true)
@@ -3621,7 +3746,7 @@ fun VideoPlayerPreview(
     // Lock & Audio-only mode states
     var isControlsLocked by rememberSaveable { mutableStateOf(false) }
     var showUnlockButton by remember { mutableStateOf(false) }
-    var isAudioOnlyMode by rememberSaveable(file.uriOrPath) { mutableStateOf(false) }
+    var isAudioOnlyMode by rememberSaveable { mutableStateOf(false) }
 
     // Aspect ratio modes: Fit, Zoom, Stretch
     val resizeModes = remember {
@@ -3635,14 +3760,14 @@ fun VideoPlayerPreview(
     var aspectToastMessage by remember { mutableStateOf<String?>(null) }
 
     // Gesture HUD overlay states
-    var activeGestureHud by remember(file.uriOrPath) { mutableStateOf<GestureHudType?>(null) }
+    var activeGestureHud by remember { mutableStateOf<GestureHudType?>(null) }
     var hudValue by remember { mutableFloatStateOf(0f) }
     var seekDeltaMs by remember { mutableLongStateOf(0L) }
     var seekTargetMs by remember { mutableLongStateOf(0L) }
-    var doubleTapFeedback by remember(file.uriOrPath) { mutableStateOf<DoubleTapFeedbackType?>(null) }
-    var doubleTapAccumulatedSec by remember(file.uriOrPath) { mutableIntStateOf(10) }
-    var lastDoubleTapTimeMs by remember(file.uriOrPath) { mutableLongStateOf(0L) }
-    var lastDoubleTapSide by remember(file.uriOrPath) { mutableStateOf<DoubleTapFeedbackType?>(null) }
+    var doubleTapFeedback by remember { mutableStateOf<DoubleTapFeedbackType?>(null) }
+    var doubleTapAccumulatedSec by remember { mutableIntStateOf(10) }
+    var lastDoubleTapTimeMs by remember { mutableLongStateOf(0L) }
+    var lastDoubleTapSide by remember { mutableStateOf<DoubleTapFeedbackType?>(null) }
 
     // Sheets & Dialogs
     var showPlaylistSheet by remember { mutableStateOf(false) }
@@ -3652,7 +3777,7 @@ fun VideoPlayerPreview(
     val playerViewRef = remember { mutableStateOf<PlayerView?>(null) }
 
     // Decoder Mode: HW, HW+, SW
-    var decoderMode by rememberSaveable(file.uriOrPath) { mutableStateOf(DecoderMode.HW) }
+    var decoderMode by rememberSaveable { mutableStateOf(DecoderMode.HW) }
 
     // Single active ExoPlayer instance managed strictly via DisposableEffect(decoderMode)
     // so the previous MediaCodec instance is always released BEFORE creating a new one.
@@ -3704,6 +3829,7 @@ fun VideoPlayerPreview(
                     Player.STATE_ENDED -> {
                         isVideoBuffering = false
                         pendingRestorePositionMs = 0L
+                        VideoResumeStore.clearProgress(context, currentFileState.uriOrPath)
                         when (currentPlayModeState) {
                             VideoPlayMode.REPEAT_ONE -> {
                                 player.seekTo(0L)
@@ -3773,6 +3899,12 @@ fun VideoPlayerPreview(
                 isPlaying = playing
                 if (playing) {
                     wasPlaying = true
+                } else if (player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE) {
+                    val pos = player.currentPosition.coerceAtLeast(0L)
+                    val dur = player.duration.coerceAtLeast(durationMs)
+                    if (dur > 0L) {
+                        VideoResumeStore.recordProgress(context, currentFileState.uriOrPath, pos, dur)
+                    }
                 }
             }
 
@@ -3850,11 +3982,18 @@ fun VideoPlayerPreview(
                 if (playerViewRef.value?.player === player) {
                     playerViewRef.value?.player = null
                 }
-                if (player.playbackState != Player.STATE_ENDED && player.playbackState != Player.STATE_IDLE) {
+                if (loadedFileKey == currentFileState.uriOrPath &&
+                    player.playbackState != Player.STATE_ENDED &&
+                    player.playbackState != Player.STATE_IDLE
+                ) {
                     val savedPos = player.currentPosition.coerceAtLeast(0L)
+                    val savedDur = player.duration.coerceAtLeast(durationMs)
                     currentPositionMs = savedPos
                     pendingRestorePositionMs = savedPos
                     wasPlaying = player.playWhenReady || player.isPlaying
+                    if (savedDur > 0L) {
+                        VideoResumeStore.recordProgress(context, currentFileState.uriOrPath, savedPos, savedDur)
+                    }
                 }
                 player.removeListener(listener)
                 player.stop()
@@ -3870,13 +4009,52 @@ fun VideoPlayerPreview(
     // Load or switch media item when file or exoPlayer changes (reusing ExoPlayer when decoderMode is unchanged)
     LaunchedEffect(exoPlayer, file.uriOrPath) {
         val player = exoPlayer ?: return@LaunchedEffect
-        errorMessage = null
-        isPrepared = false
-        isUserSeeking = false
-        seekFraction = 0f
-        bufferedPositionMs = 0L
-        pendingSubtitleAttach = false
-        currentTracksSnapshot = Tracks.EMPTY
+        val isSwitchingFile = loadedFileKey != file.uriOrPath
+        if (isSwitchingFile) {
+            currentPositionMs = 0L
+            pendingRestorePositionMs = 0L
+            bufferedPositionMs = 0L
+            durationMs = 0L
+            wasPlaying = true
+            pendingAutoPlayOnReady = true
+            isPrepared = false
+            isPlaying = false
+            isVideoBuffering = false
+            lastSeekTriggeredAtMs = 0L
+            seekWatchdogRetried = false
+            isSpeedBoosting = false
+            errorMessage = null
+            hasRetriedAudioWithFfmpeg = false
+            isUserSeeking = false
+            seekFraction = 0f
+            currentTracksSnapshot = Tracks.EMPTY
+            baseMediaItemWithoutSubtitle = null
+            pendingSubtitleAttach = false
+            triedDecoderModes = emptySet()
+            isAudioErrorState = false
+            isAudioOnlyMode = false
+            activeGestureHud = null
+            doubleTapFeedback = null
+            doubleTapAccumulatedSec = 10
+            lastDoubleTapTimeMs = 0L
+            lastDoubleTapSide = null
+            if (decoderMode != DecoderMode.HW) {
+                // Reset decoder tier for the new file; DisposableEffect(decoderMode) will rebuild
+                // the player without saving the previous file's position (loadedFileKey still differs).
+                decoderMode = DecoderMode.HW
+                return@LaunchedEffect
+            }
+            loadedFileKey = file.uriOrPath
+        } else {
+            errorMessage = null
+            isPrepared = false
+            isVideoBuffering = false
+            isUserSeeking = false
+            seekFraction = 0f
+            bufferedPositionMs = 0L
+            pendingSubtitleAttach = false
+            currentTracksSnapshot = Tracks.EMPTY
+        }
 
         if (isUnplayableRemoteMedia(file)) {
             runCatching {
@@ -3910,7 +4088,13 @@ fun VideoPlayerPreview(
         withContext(Dispatchers.Main.immediate) {
             val mediaItem = MediaItem.fromUri(targetUri)
             baseMediaItemWithoutSubtitle = mediaItem
-            val restorePos = if (pendingRestorePositionMs > 0L) pendingRestorePositionMs else currentPositionMs
+            val savedResumePos = VideoResumeStore.getProgress(context, file.uriOrPath)?.positionMs ?: 0L
+            val restorePos = when {
+                pendingRestorePositionMs > 0L -> pendingRestorePositionMs
+                currentPositionMs > 0L -> currentPositionMs
+                savedResumePos > 0L -> savedResumePos
+                else -> 0L
+            }
             pendingRestorePositionMs = restorePos
             wasPlaying = true
             pendingAutoPlayOnReady = true
@@ -5386,6 +5570,7 @@ fun VideoPlayerPreview(
             playlist = if (playlist.isNotEmpty()) playlist else listOf(file),
             currentFile = file,
             playMode = playMode,
+            translucent = translucentQueueSheets,
             onTogglePlayMode = { newMode ->
                 playMode = newMode
                 exoPlayer?.repeatMode = if (newMode == VideoPlayMode.REPEAT_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -5790,14 +5975,18 @@ private fun VideoPlaylistSheet(
     playlist: List<FileReference>,
     currentFile: FileReference,
     playMode: VideoPlayMode,
+    translucent: Boolean = true,
     onTogglePlayMode: (VideoPlayMode) -> Unit,
     onSelect: (FileReference) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val sheetContainerColor = if (translucent) Color(0xD91A1A22) else Color(0xFF1E1E24)
+    val sheetScrimColor = if (translucent) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.65f)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF1E1E24)
+        containerColor = sheetContainerColor,
+        scrimColor = sheetScrimColor
     ) {
         Column(
             modifier = Modifier
@@ -5860,19 +6049,45 @@ private fun VideoPlaylistSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = if (isCurrent) VideoCoral else Color.White.copy(alpha = 0.1f),
-                                modifier = Modifier.size(36.dp)
+                            // Issue #12: Compact video thumbnail preview with preserved queue index badge
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(8.dp)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                VideoThumbnailBadge(
+                                    file = item,
+                                    size = 56.dp,
+                                    fallbackTint = if (isCurrent) VideoCoral else VideoCoral.copy(alpha = 0.8f),
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = if (isCurrent) VideoCoral else Color.Black.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(2.dp)
+                                ) {
                                     if (isCurrent) {
-                                        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                        Icon(
+                                            imageVector = Icons.Filled.PlayArrow,
+                                            contentDescription = null,
+                                            tint = Color.White,
+                                            modifier = Modifier.padding(1.dp).size(12.dp)
+                                        )
                                     } else {
-                                        Text("${idx + 1}", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
+                                        Text(
+                                            text = "${idx + 1}",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                        )
                                     }
                                 }
                             }

@@ -4570,8 +4570,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             _isScanningLan.value = true
             _discoveredLanHosts.value = emptyList()
             val mergedByKey = java.util.concurrent.ConcurrentHashMap<String, DiscoveredLanHost>()
+            val ownDeviceIps = withContext(Dispatchers.IO) {
+                FtpServerEngine.resolveAllDeviceIpv4Addresses()
+            }
 
             fun publishHost(host: DiscoveredLanHost) {
+                if (RemoteNetworkClients.isLoopbackOrExcludedIp(host.ipAddress, ownDeviceIps)) return
                 synchronized(mergedByKey) {
                     val key = "${host.ipAddress}:${host.port}"
                     val existing = mergedByKey[key]
@@ -4594,13 +4598,15 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     val mdnsJob = launch {
                         LanMdnsDiscovery.discoverServices(
                             context = context,
-                            durationMs = 3_000L,
+                            durationMs = 4_000L,
+                            excludedLocalIps = ownDeviceIps,
                             onHostFound = ::publishHost
                         )
                     }
                     val subnetJob = launch {
                         RemoteNetworkClients.scanLocalNetworkForFileServers(
                             localIps = lanIps,
+                            excludedLocalIps = ownDeviceIps,
                             onHostFound = ::publishHost
                         )
                     }
@@ -4702,6 +4708,26 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun setShowThumbnails(enabled: Boolean) {
         _settings.value = _settings.value.copy(showThumbnails = enabled)
         viewModelScope.launch { settingsStore.setShowThumbnails(enabled) }
+    }
+
+    fun setRichVideoCards(enabled: Boolean) {
+        _settings.value = _settings.value.copy(richVideoCards = enabled)
+        viewModelScope.launch { settingsStore.setRichVideoCards(enabled) }
+    }
+
+    fun setFolderCollagePreviews(enabled: Boolean) {
+        _settings.value = _settings.value.copy(folderCollagePreviews = enabled)
+        viewModelScope.launch { settingsStore.setFolderCollagePreviews(enabled) }
+    }
+
+    fun setAnimatedVideoThumbnails(enabled: Boolean) {
+        _settings.value = _settings.value.copy(animatedVideoThumbnails = enabled)
+        viewModelScope.launch { settingsStore.setAnimatedVideoThumbnails(enabled) }
+    }
+
+    fun setTranslucentQueueSheets(enabled: Boolean) {
+        _settings.value = _settings.value.copy(translucentQueueSheets = enabled)
+        viewModelScope.launch { settingsStore.setTranslucentQueueSheets(enabled) }
     }
 
     fun setConfirmBeforeDelete(enabled: Boolean) {

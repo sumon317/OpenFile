@@ -1,0 +1,93 @@
+package com.example
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import androidx.test.core.app.ApplicationProvider
+import com.example.core.datastore.AppSettingsState
+import com.example.core.datastore.MusicPlayerCustomSettings
+import com.example.core.media.CoverArtThemeEngine
+import com.example.core.media.VideoMetadataCache
+import com.example.core.media.VideoResumeStore
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class MediaEnhancementsTest {
+
+    @Test
+    fun videoMetadataCache_formatsDurationsAndResolutionBadges() {
+        assertEquals("00:05", VideoMetadataCache.formatDuration(5_000L))
+        assertEquals("12:34", VideoMetadataCache.formatDuration((12 * 60 + 34) * 1000L))
+        assertEquals("11:01:57", VideoMetadataCache.formatDuration(((11 * 3600) + 60 + 57) * 1000L))
+
+        assertEquals("4K", VideoMetadataCache.resolutionBadgeForDimensions(3840, 2160))
+        assertEquals("1440p", VideoMetadataCache.resolutionBadgeForDimensions(2560, 1440))
+        assertEquals("1080p", VideoMetadataCache.resolutionBadgeForDimensions(1920, 1080))
+        assertEquals("720p", VideoMetadataCache.resolutionBadgeForDimensions(1280, 720))
+        assertEquals("720p", VideoMetadataCache.resolutionBadgeForDimensions(720, 1280))
+        assertEquals("480p", VideoMetadataCache.resolutionBadgeForDimensions(854, 480))
+        assertEquals("360p", VideoMetadataCache.resolutionBadgeForDimensions(640, 360))
+        assertNull(VideoMetadataCache.resolutionBadgeForDimensions(0, 0))
+    }
+
+    @Test
+    fun videoResumeStore_persistsMidVideoProgressAndClearsNearStartOrEnd() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val path = "/storage/emulated/0/Movies/sample_resume_test.mp4"
+        VideoResumeStore.clearProgress(app, path)
+
+        // Too early (< 3s) should not store a Resume badge
+        VideoResumeStore.recordProgress(app, path, 1_500L, 60_000L)
+        assertNull(VideoResumeStore.getProgress(app, path))
+
+        // Mid-video progress is stored accurately
+        VideoResumeStore.recordProgress(app, path, 24_000L, 60_000L)
+        val saved = VideoResumeStore.getProgress(app, path)
+        assertNotNull(saved)
+        assertEquals(24_000L, saved!!.positionMs)
+        assertEquals(60_000L, saved.durationMs)
+        assertEquals(0.4f, saved.fraction, 0.01f)
+
+        // Completing >= 95% automatically clears Resume state
+        VideoResumeStore.recordProgress(app, path, 58_000L, 60_000L)
+        assertNull(VideoResumeStore.getProgress(app, path))
+    }
+
+    @Test
+    fun coverArtThemeEngine_extractsReadableAccentAndBlursSafely() {
+        val warmGold = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(AndroidColor.rgb(240, 175, 70))
+        }
+        try {
+            val palette = CoverArtThemeEngine.extractPalette(warmGold)
+            assertTrue("Accent should be bright enough for dark backdrops", palette.accent.red > 0.6f)
+            assertNotNull(palette.onAccent)
+
+            val blurred = CoverArtThemeEngine.createBlurredBackdrop(warmGold, targetSize = 48, radius = 4)
+            assertEquals(48, blurred.width)
+            assertEquals(48, blurred.height)
+            blurred.recycle()
+        } finally {
+            warmGold.recycle()
+        }
+    }
+
+    @Test
+    fun settingsDefaults_matchExpectedFeatureToggleDefaults() {
+        val defaults = AppSettingsState()
+        assertTrue(defaults.richVideoCards)
+        assertTrue(defaults.folderCollagePreviews)
+        assertFalse("Animated video thumbnails should default off for battery safety", defaults.animatedVideoThumbnails)
+        assertTrue(defaults.translucentQueueSheets)
+        assertTrue(MusicPlayerCustomSettings().blurredCoverBackdrop)
+    }
+}
