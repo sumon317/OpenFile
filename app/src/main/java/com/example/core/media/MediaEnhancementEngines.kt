@@ -252,10 +252,13 @@ object FolderCollageCache {
     private const val MAX_COLLAGE_ITEMS = 4
     private const val MAX_SCAN_ENTRIES = 64
 
-    fun keyFor(folder: FileReference): String =
-        "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}"
+    fun keyFor(folder: FileReference, customPhotoPaths: List<String> = emptyList()): String {
+        val customSuffix = if (customPhotoPaths.isEmpty()) "" else ":custom=${customPhotoPaths.joinToString("|")}"
+        return "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}$customSuffix"
+    }
 
-    fun getSummary(folder: FileReference): FolderCollageSummary? = summaryCache.get(keyFor(folder))
+    fun getSummary(folder: FileReference, customPhotoPaths: List<String> = emptyList()): FolderCollageSummary? =
+        summaryCache.get(keyFor(folder, customPhotoPaths))
 
     fun get(folder: FileReference): List<ImageBitmap>? =
         summaryCache.get(keyFor(folder))?.tiles?.mapNotNull { (it as? FolderCollageTile.Thumbnail)?.bitmap }
@@ -264,6 +267,35 @@ object FolderCollageCache {
 
     fun clear() {
         summaryCache.evictAll()
+    }
+
+    fun invalidate(folderPath: String) {
+        val normalized = folderPath.trimEnd('/')
+        val snapshot = summaryCache.snapshot()
+        for (k in snapshot.keys) {
+            if (k.contains(normalized)) {
+                summaryCache.remove(k)
+            }
+        }
+    }
+
+    /**
+     * Lists selectable images and videos inside a folder for the "Customize Folder" photo picker.
+     */
+    fun listSelectableMediaInFolder(folderPath: String, maxItems: Int = 60): List<File> {
+        val dir = File(folderPath)
+        if (!dir.exists() || !dir.isDirectory || !dir.canRead()) return emptyList()
+        return runCatching { dir.listFiles() }.getOrNull().orEmpty()
+            .asSequence()
+            .filter { f ->
+                f.isFile && f.canRead() && !f.name.startsWith(".") && run {
+                    val ext = f.extension.lowercase()
+                    ext in FileCategory.IMAGES.extensions || ext in FileCategory.VIDEOS.extensions
+                }
+            }
+            .sortedByDescending { it.lastModified() }
+            .take(maxItems)
+            .toList()
     }
 
     /**
@@ -291,10 +323,47 @@ object FolderCollageCache {
         context: Context,
         folder: FileReference,
         showHiddenFiles: Boolean = false,
-        targetPx: Int = 160
+        targetPx: Int = 160,
+        customPhotoPaths: List<String> = emptyList()
     ): FolderCollageSummary {
-        val key = keyFor(folder)
+        val key = keyFor(folder, customPhotoPaths)
         summaryCache.get(key)?.let { return it }
+
+        if (customPhotoPaths.isNotEmpty()) {
+            val customTiles = mutableListOf<FolderCollageTile>()
+            for (rawPath in customPhotoPaths.take(MAX_COLLAGE_ITEMS)) {
+                val thumb: ImageBitmap? = if (rawPath.startsWith("content://")) {
+                    decodeContentUriThumbnail(context, rawPath, targetPx)
+                } else {
+                    val f = File(rawPath)
+                    if (!f.exists() || !f.canRead()) {
+                        null
+                    } else {
+                        val ext = f.extension.lowercase()
+                        when {
+                            ext in FileCategory.IMAGES.extensions -> decodeImageThumbnail(f, targetPx)
+                            ext in FileCategory.VIDEOS.extensions -> {
+                                val ref = childToRef(f, f.parent ?: folder.uriOrPath)
+                                MediaThumbnailCache.loadVideoThumbnail(context, ref, targetPx = targetPx)
+                            }
+                            else -> decodeImageThumbnail(f, targetPx)
+                        }
+                    }
+                }
+                if (thumb != null) {
+                    customTiles.add(FolderCollageTile.Thumbnail(thumb))
+                }
+            }
+            if (customTiles.isNotEmpty()) {
+                val summary = FolderCollageSummary(
+                    tiles = customTiles,
+                    looseFileCount = customTiles.size,
+                    subfolderCount = 0
+                )
+                summaryCache.put(key, summary)
+                return summary
+            }
+        }
 
         if (!folder.isDirectory || folder.providerType != ProviderType.LOCAL) {
             val empty = FolderCollageSummary(emptyList(), 0, 0)
@@ -418,6 +487,21 @@ object FolderCollageCache {
             inPreferredConfig = Bitmap.Config.RGB_565
         }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+        MediaThumbnailCache.centerCropToSquare(decoded, targetPx).asImageBitmap()
+    }.getOrNull()
+
+    private fun decodeContentUriThumbnail(context: Context, uriString: String, targetPx: Int): ImageBitmap? = runCatching {
+        val uri = android.net.Uri.parse(uriString)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+        val sample = MediaThumbnailCache.calculateInSampleSize(bounds, targetPx, targetPx)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            ?: return@runCatching null
         MediaThumbnailCache.centerCropToSquare(decoded, targetPx).asImageBitmap()
     }.getOrNull()
 }

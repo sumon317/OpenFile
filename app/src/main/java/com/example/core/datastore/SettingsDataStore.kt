@@ -57,10 +57,13 @@ data class AppSettingsState(
     val pdfPageWiseZoom: Boolean = true,
     val richVideoCards: Boolean = true,
     val folderCollagePreviews: Boolean = true,
+    val folderCollageStyle: FolderCollageStyle = FolderCollageStyle.POLAROID_FOLDER,
+    val folderCustomizations: Map<String, FolderCustomization> = emptyMap(),
     val animatedVideoThumbnails: Boolean = false,
     val translucentQueueSheets: Boolean = true,
     val playerSheetTransparency: Float = 0.22f,
     val animationSpeed: Float = 1.0f,
+    val keepSystemStatusBarUntouched: Boolean = true,
     val musicPlayerSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 )
 
@@ -69,6 +72,94 @@ data class AppSettingsState(
  * Shared math and human-readable labels for player sheet/menu transparency
  * and configurable UI animation speed across Settings, Mini Player, and Full Players.
  */
+/**
+ * Visual style for folder collage previews in Grid / Boxed mode (Issue #11).
+ */
+enum class FolderCollageStyle(val label: String, val subtitle: String) {
+    POLAROID_FOLDER(
+        "Scrapbook Folder",
+        "Classic folder silhouette with tilted white-bordered photo prints on the front"
+    ),
+    GRID(
+        "Clean Grid",
+        "Edge-to-edge 2x2 tile collage inside the card"
+    ),
+    PEEKING_FOLDER(
+        "Peeking Pocket",
+        "Fanned photos peeking out from inside the folder sleeve"
+    )
+}
+
+/**
+ * Per-folder visual customization persisted in DataStore.
+ * - colorHex: ARGB Long (e.g., 0xFFB85A17) overriding the default folder amber tint
+ * - iconKey: Symbolic icon identifier (e.g., "star", "heart", "music", "camera", etc.)
+ * - customPhotoPaths: Up to 4 user-selected image/video paths or content URIs pinned on the folder cover
+ */
+data class FolderCustomization(
+    val colorHex: Long? = null,
+    val iconKey: String? = null,
+    val customPhotoPaths: List<String> = emptyList()
+) {
+    val isCustomized: Boolean
+        get() = colorHex != null || !iconKey.isNullOrBlank() || customPhotoPaths.isNotEmpty()
+}
+
+object FolderCustomizationCodec {
+    fun normalizeKey(folderPath: String): String =
+        folderPath.trim().trimEnd('/').ifEmpty { "/" }
+
+    fun encode(map: Map<String, FolderCustomization>): String {
+        val root = org.json.JSONObject()
+        for ((rawKey, value) in map) {
+            if (!value.isCustomized) continue
+            val key = normalizeKey(rawKey)
+            val obj = org.json.JSONObject()
+            if (value.colorHex != null) obj.put("c", value.colorHex)
+            if (!value.iconKey.isNullOrBlank()) obj.put("i", value.iconKey)
+            if (value.customPhotoPaths.isNotEmpty()) {
+                val arr = org.json.JSONArray()
+                value.customPhotoPaths.take(4).forEach { arr.put(it) }
+                obj.put("p", arr)
+            }
+            root.put(key, obj)
+        }
+        return root.toString()
+    }
+
+    fun decode(raw: String?): Map<String, FolderCustomization> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = org.json.JSONObject(raw)
+            val out = LinkedHashMap<String, FolderCustomization>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val obj = root.optJSONObject(key) ?: continue
+                val colorHex = if (obj.has("c") && !obj.isNull("c")) obj.optLong("c") else null
+                val iconKey = obj.optString("i", "").takeIf { it.isNotBlank() }
+                val photos = mutableListOf<String>()
+                val arr = obj.optJSONArray("p")
+                if (arr != null) {
+                    for (idx in 0 until arr.length()) {
+                        val p = arr.optString(idx, "").trim()
+                        if (p.isNotEmpty() && photos.size < 4) photos.add(p)
+                    }
+                }
+                val item = FolderCustomization(
+                    colorHex = colorHex,
+                    iconKey = iconKey,
+                    customPhotoPaths = photos
+                )
+                if (item.isCustomized) {
+                    out[normalizeKey(key)] = item
+                }
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+}
+
 object PlayerUiTuning {
     const val MIN_TRANSPARENCY: Float = 0.0f
     const val MAX_TRANSPARENCY: Float = 0.85f
@@ -315,10 +406,13 @@ class SettingsDataStore(private val context: Context) {
         val PDF_PAGE_WISE_ZOOM = booleanPreferencesKey("pdf_page_wise_zoom")
         val RICH_VIDEO_CARDS = booleanPreferencesKey("rich_video_cards")
         val FOLDER_COLLAGE_PREVIEWS = booleanPreferencesKey("folder_collage_previews")
+        val FOLDER_COLLAGE_STYLE = stringPreferencesKey("folder_collage_style")
+        val FOLDER_CUSTOMIZATIONS_JSON = stringPreferencesKey("folder_customizations_json")
         val ANIMATED_VIDEO_THUMBNAILS = booleanPreferencesKey("animated_video_thumbnails")
         val TRANSLUCENT_QUEUE_SHEETS = booleanPreferencesKey("translucent_queue_sheets")
         val PLAYER_SHEET_TRANSPARENCY = floatPreferencesKey("player_sheet_transparency")
         val ANIMATION_SPEED = floatPreferencesKey("animation_speed")
+        val KEEP_SYSTEM_STATUS_BAR_UNTOUCHED = booleanPreferencesKey("keep_system_status_bar_untouched")
 
         // Custom Music Player & Audio Studio Preferences
         val MUSIC_ART_RADIUS = intPreferencesKey("music_art_radius")
@@ -432,6 +526,10 @@ class SettingsDataStore(private val context: Context) {
             pdfPageWiseZoom = prefs[Keys.PDF_PAGE_WISE_ZOOM] ?: true,
             richVideoCards = prefs[Keys.RICH_VIDEO_CARDS] ?: true,
             folderCollagePreviews = prefs[Keys.FOLDER_COLLAGE_PREVIEWS] ?: true,
+            folderCollageStyle = runCatching {
+                FolderCollageStyle.valueOf(prefs[Keys.FOLDER_COLLAGE_STYLE] ?: FolderCollageStyle.POLAROID_FOLDER.name)
+            }.getOrDefault(FolderCollageStyle.POLAROID_FOLDER),
+            folderCustomizations = FolderCustomizationCodec.decode(prefs[Keys.FOLDER_CUSTOMIZATIONS_JSON]),
             animatedVideoThumbnails = prefs[Keys.ANIMATED_VIDEO_THUMBNAILS] ?: false,
             translucentQueueSheets = prefs[Keys.TRANSLUCENT_QUEUE_SHEETS] ?: true,
             playerSheetTransparency = PlayerUiTuning.clampTransparency(
@@ -440,6 +538,7 @@ class SettingsDataStore(private val context: Context) {
             animationSpeed = PlayerUiTuning.clampAnimationSpeed(
                 prefs[Keys.ANIMATION_SPEED] ?: PlayerUiTuning.DEFAULT_ANIMATION_SPEED
             ),
+            keepSystemStatusBarUntouched = prefs[Keys.KEEP_SYSTEM_STATUS_BAR_UNTOUCHED] ?: true,
             musicPlayerSettings = musicSettings
         )
     }
@@ -563,6 +662,29 @@ class SettingsDataStore(private val context: Context) {
         context.openFileDataStore.edit { it[Keys.FOLDER_COLLAGE_PREVIEWS] = enabled }
     }
 
+    suspend fun setFolderCollageStyle(style: FolderCollageStyle) {
+        context.openFileDataStore.edit { it[Keys.FOLDER_COLLAGE_STYLE] = style.name }
+    }
+
+    suspend fun setFolderCustomization(folderPath: String, customization: FolderCustomization?) {
+        val key = FolderCustomizationCodec.normalizeKey(folderPath)
+        context.openFileDataStore.edit { prefs ->
+            val current = FolderCustomizationCodec.decode(prefs[Keys.FOLDER_CUSTOMIZATIONS_JSON]).toMutableMap()
+            if (customization == null || !customization.isCustomized) {
+                current.remove(key)
+            } else {
+                current[key] = customization.copy(
+                    customPhotoPaths = customization.customPhotoPaths.distinct().take(4)
+                )
+            }
+            if (current.isEmpty()) {
+                prefs.remove(Keys.FOLDER_CUSTOMIZATIONS_JSON)
+            } else {
+                prefs[Keys.FOLDER_CUSTOMIZATIONS_JSON] = FolderCustomizationCodec.encode(current)
+            }
+        }
+    }
+
     suspend fun setAnimatedVideoThumbnails(enabled: Boolean) {
         context.openFileDataStore.edit { it[Keys.ANIMATED_VIDEO_THUMBNAILS] = enabled }
     }
@@ -582,6 +704,10 @@ class SettingsDataStore(private val context: Context) {
     suspend fun setAnimationSpeed(speed: Float) {
         val clamped = PlayerUiTuning.clampAnimationSpeed(speed)
         context.openFileDataStore.edit { it[Keys.ANIMATION_SPEED] = clamped }
+    }
+
+    suspend fun setKeepSystemStatusBarUntouched(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.KEEP_SYSTEM_STATUS_BAR_UNTOUCHED] = enabled }
     }
 
     suspend fun updateMusicPlayerSettings(transform: (MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) {

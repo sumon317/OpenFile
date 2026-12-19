@@ -24,10 +24,14 @@ import com.example.core.database.SearchQueryEntity
 import com.example.core.database.TransferJobEntity
 import com.example.core.database.TrashItemEntity
 import com.example.core.datastore.AppSettingsState
+import com.example.core.datastore.FolderCollageStyle
+import com.example.core.datastore.FolderCustomization
+import com.example.core.datastore.FolderCustomizationCodec
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.datastore.FileOpenAction
 import com.example.core.datastore.MusicPlayerCustomSettings
 import com.example.core.datastore.SettingsDataStore
+import com.example.core.media.FolderCollageCache
 import com.example.core.filesystem.ChecksumAndDuplicateEngine
 import com.example.core.filesystem.ArchiveProgressTracker
 import com.example.core.filesystem.BatchRenameEngine
@@ -4749,9 +4753,43 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsStore.setRichVideoCards(enabled) }
     }
 
+    private val _folderToCustomize = MutableStateFlow<FileReference?>(null)
+    val folderToCustomize: StateFlow<FileReference?> = _folderToCustomize.asStateFlow()
+
+    fun openCustomizeFolderSheet(folder: FileReference) {
+        if (!folder.isDirectory) return
+        _folderToCustomize.value = folder
+    }
+
+    fun dismissCustomizeFolderSheet() {
+        _folderToCustomize.value = null
+    }
+
     fun setFolderCollagePreviews(enabled: Boolean) {
         _settings.value = _settings.value.copy(folderCollagePreviews = enabled)
         viewModelScope.launch { settingsStore.setFolderCollagePreviews(enabled) }
+    }
+
+    fun setFolderCollageStyle(style: FolderCollageStyle) {
+        _settings.value = _settings.value.copy(folderCollageStyle = style)
+        viewModelScope.launch { settingsStore.setFolderCollageStyle(style) }
+    }
+
+    fun saveFolderCustomization(folderPath: String, customization: FolderCustomization?) {
+        val key = FolderCustomizationCodec.normalizeKey(folderPath)
+        val updated = _settings.value.folderCustomizations.toMutableMap()
+        if (customization == null || !customization.isCustomized) {
+            updated.remove(key)
+        } else {
+            updated[key] = customization.copy(
+                customPhotoPaths = customization.customPhotoPaths.distinct().take(4)
+            )
+        }
+        _settings.value = _settings.value.copy(folderCustomizations = updated)
+        FolderCollageCache.invalidate(folderPath)
+        viewModelScope.launch {
+            settingsStore.setFolderCustomization(folderPath, customization)
+        }
     }
 
     fun setAnimatedVideoThumbnails(enabled: Boolean) {
@@ -4777,6 +4815,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         val clamped = com.example.core.datastore.PlayerUiTuning.clampAnimationSpeed(speed)
         _settings.value = _settings.value.copy(animationSpeed = clamped)
         viewModelScope.launch { settingsStore.setAnimationSpeed(clamped) }
+    }
+
+    fun setKeepSystemStatusBarUntouched(enabled: Boolean) {
+        _settings.value = _settings.value.copy(keepSystemStatusBarUntouched = enabled)
+        viewModelScope.launch { settingsStore.setKeepSystemStatusBarUntouched(enabled) }
     }
 
     fun setConfirmBeforeDelete(enabled: Boolean) {

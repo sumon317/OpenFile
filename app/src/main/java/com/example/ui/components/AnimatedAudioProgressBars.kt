@@ -89,18 +89,27 @@ fun StyledAudioProgressBar(
         ),
         label = "progress_phase"
     )
+    val slowWavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "progress_slow_wave_phase"
+    )
     val slowPhase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "progress_slow_phase"
     )
 
     val motionStrength by animateFloatAsState(
-        targetValue = if (isPlaying || isDragging) 1f else 0.15f,
+        targetValue = if (isPlaying || isDragging) 1f else 0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "motion_strength"
     )
@@ -179,6 +188,7 @@ fun StyledAudioProgressBar(
                 progress = clamped,
                 accentColor = accentColor,
                 phase = phase,
+                slowWavePhase = slowWavePhase,
                 slowPhase = slowPhase,
                 motionStrength = motionStrength,
                 thumbScale = thumbScale,
@@ -210,6 +220,15 @@ fun MiniProgressBarPreview(
         ),
         label = "mini_phase"
     )
+    val slowWavePhase by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2.0 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "mini_slow_wave_phase"
+    )
     val slowPhase by infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -230,6 +249,7 @@ fun MiniProgressBarPreview(
             progress = sampleProgress,
             accentColor = accent,
             phase = phase,
+            slowWavePhase = slowWavePhase,
             slowPhase = slowPhase,
             motionStrength = 0.85f,
             thumbScale = 1f,
@@ -244,6 +264,7 @@ private fun DrawScope.drawStyledProgressBar(
     progress: Float,
     accentColor: Color,
     phase: Float,
+    slowWavePhase: Float,
     slowPhase: Float,
     motionStrength: Float,
     thumbScale: Float,
@@ -368,7 +389,7 @@ private fun DrawScope.drawStyledProgressBar(
             }
 
             // Bouncing Kawaii Kitty Head at playhead
-            val bounceY = -abs(sin(phase * 1.5f)) * (3.2f * scale).dp.toPx() * motionStrength
+            val bounceY = -abs(sin(phase)) * (3.2f * scale).dp.toPx() * motionStrength
             val headR = (8.8f * scale * thumbScale).dp.toPx()
             val ky = cy + bounceY
             val earWiggle = sin(phase * 2f) * (1.2f * scale).dp.toPx() * motionStrength
@@ -494,12 +515,13 @@ private fun DrawScope.drawStyledProgressBar(
                     cornerRadius = railR
                 )
             }
-            // Twinkling trailing mini stars behind playhead
+            // Twinkling trailing mini stars behind playhead (strictly integer harmonics for seamless motion)
             for (s in 1..4) {
                 val sx = headX - s * (16f * scale).dp.toPx()
                 if (sx > startX + 4f) {
-                    val sy = cy + sin(phase * 1.4f + s * 1.8f) * (6.5f * scale).dp.toPx() * motionStrength
-                    val twinkle = (0.45f + 0.55f * abs(sin(phase + s * 1.1f)))
+                    val waveY = 0.7f * sin(phase + s * 1.5f) + 0.3f * sin(slowWavePhase + s * 2.1f)
+                    val sy = cy + waveY * (6.2f * scale).dp.toPx() * motionStrength
+                    val twinkle = (0.48f + 0.52f * abs(sin(phase + s * 1.1f)))
                     val miniR = (2.6f * scale).dp.toPx() * twinkle
                     drawFourPointSparkle(
                         center = Offset(sx, sy),
@@ -508,12 +530,12 @@ private fun DrawScope.drawStyledProgressBar(
                     )
                 }
             }
-            // Elastic bouncing 5-point kawaii star at playhead
-            val hopY = -abs(sin(phase * 1.7f)) * (4.5f * scale).dp.toPx() * motionStrength
+            // Elastic bouncing 5-point kawaii star at playhead (integer harmonic -> zero loop snap)
+            val hopY = -abs(sin(phase)) * (4.5f * scale).dp.toPx() * motionStrength
             val starCenter = Offset(headX, cy + hopY)
             val starOuterR = (10.5f * scale * thumbScale).dp.toPx()
             val starInnerR = starOuterR * 0.48f
-            val spinOffset = sin(phase) * 0.22f * motionStrength
+            val spinOffset = sin(slowWavePhase) * 0.24f * motionStrength
             // Halo glow
             drawCircle(
                 color = Color(0xFFFFE57F).copy(alpha = 0.32f),
@@ -552,7 +574,8 @@ private fun DrawScope.drawStyledProgressBar(
                 val baseW = EQ_BASE_WEIGHTS[i % EQ_BASE_WEIGHTS.size]
                 val distToHead = abs(barFrac - progress)
                 val proximityBoost = exp((-distToHead * distToHead) / 0.025f)
-                val liveDance = (0.72f + 0.28f * sin(phase * 1.6f - i * 0.55f)) * motionStrength + (1f - motionStrength) * 0.82f
+                val harmonicWave = 0.65f * sin(phase - i * 0.55f) + 0.35f * sin(slowWavePhase * 2f + i * 1.15f)
+                val liveDance = (0.72f + 0.28f * harmonicWave) * motionStrength + (1f - motionStrength) * 0.82f
                 val barH = (maxH * (baseW * 0.72f + proximityBoost * 0.42f) * liveDance)
                     .coerceIn((4f * scale).dp.toPx(), maxH)
                 val isFilled = barFrac <= progress
@@ -695,7 +718,7 @@ private fun DrawScope.drawStyledProgressBar(
                 val filled = frac <= progress
                 val dist = abs(frac - progress)
                 val swell = exp((-dist * dist) / 0.015f)
-                val jellyPulse = 1f + 0.16f * sin(phase * 1.4f - i * 0.6f) * motionStrength
+                val jellyPulse = 1f + (0.11f * sin(phase - i * 0.6f) + 0.06f * sin(slowWavePhase + i * 0.9f)) * motionStrength
                 val baseR = if (filled) (4.2f * scale).dp.toPx() else (2.4f * scale).dp.toPx()
                 val r = baseR * (1f + swell * 0.55f) * (if (filled) jellyPulse else 1f)
                 val c = if (filled) accentColor else inactiveColor
@@ -755,7 +778,7 @@ private fun DrawScope.drawStyledProgressBar(
                     )
                     // Scrolling animated diagonal stripes
                     val stripeSpacing = (14f * scale).dp.toPx()
-                    val offsetPx = (slowPhase * stripeSpacing * motionStrength)
+                    val offsetPx = if (motionStrength > 0.35f) (slowPhase * stripeSpacing) else 0f
                     var sx = startX - barH - stripeSpacing + offsetPx
                     while (sx < headX + barH + stripeSpacing) {
                         val stripePath = Path().apply {
@@ -857,7 +880,7 @@ private fun DrawScope.drawStyledProgressBar(
                 for (i in 0..3) {
                     val t = ((slowPhase + i * 0.25f) % 1f)
                     val sx = headX - t * (26f * scale).dp.toPx()
-                    val sy = cy + cos(phase * 1.5f + i * 1.7f) * (5.5f * scale).dp.toPx() * t * motionStrength
+                    val sy = cy + cos(phase * 2f + i * 1.7f) * (5.5f * scale).dp.toPx() * t * motionStrength
                     val alpha = (1f - t) * 0.9f * motionStrength
                     if (sx > startX && alpha > 0.05f) {
                         drawFourPointSparkle(
@@ -879,15 +902,19 @@ private fun DrawScope.drawStyledProgressBar(
             val h = (2.4f * scale).dp.toPx()
             drawLine(inactiveColor, Offset(startX, cy), Offset(endX, cy), strokeWidth = h, cap = StrokeCap.Round)
             if (activeW > 1f) {
-                val pulseCenterX = startX + ((slowPhase * activeW).coerceIn(0f, activeW))
                 val pulseSpan = (18f * scale).dp.toPx()
+                val sweepStart = startX - pulseSpan
+                val sweepEnd = headX + pulseSpan
+                val pulseCenterX = sweepStart + slowPhase * (sweepEnd - sweepStart)
+                // Smooth fade-in at track start and fade-out into playhead so the pulse never snaps on wrap
+                val sweepEnvelope = sin(PI * slowPhase.toDouble()).toFloat().coerceIn(0f, 1f)
                 val path = Path()
                 var x = startX
                 var first = true
                 while (x <= headX) {
                     val d = (x - pulseCenterX) / (pulseSpan * 0.35f)
-                    val ecg = if (abs(x - pulseCenterX) < pulseSpan && motionStrength > 0.2f) {
-                        (sin(d * 2.4f) * exp(-d * d * 0.7f)) * (7.5f * scale).dp.toPx() * motionStrength
+                    val ecg = if (abs(x - pulseCenterX) < pulseSpan && motionStrength > 0.05f) {
+                        (sin(d * 2.4f) * exp(-d * d * 0.7f)) * (7.5f * scale).dp.toPx() * motionStrength * sweepEnvelope
                     } else 0f
                     val y = cy - ecg
                     if (first) {
@@ -915,7 +942,7 @@ private fun DrawScope.drawStyledProgressBar(
                 )
             }
             val dotR = (5.2f * scale * thumbScale).dp.toPx()
-            val ringR = dotR * (1.25f + 0.35f * sin(phase * 1.5f) * motionStrength)
+            val ringR = dotR * (1.25f + 0.35f * sin(phase) * motionStrength)
             drawCircle(accentColor.copy(alpha = 0.32f), radius = ringR, center = Offset(headX, cy))
             drawCircle(Color.White, radius = dotR, center = Offset(headX, cy))
         }
@@ -961,4 +988,23 @@ private fun buildStarPath(
     }
     path.close()
     return path
+}
+
+/**
+ * Evaluates the normalized periodic wave displacement for styles that animate continuously.
+ * All phase multipliers are strictly integer harmonics of 2*PI so f(0) == f(2*PI) with zero loop snap.
+ */
+internal fun seamlessProgressWaveSample(
+    preset: ProgressBarPreset,
+    phase: Float,
+    slowWavePhase: Float,
+    elementIndex: Int = 0
+): Float = when (preset) {
+    ProgressBarPreset.STAR_HOPPER -> -abs(sin(phase))
+    ProgressBarPreset.AUDIO_WAVEFORM ->
+        0.65f * sin(phase - elementIndex * 0.55f) + 0.35f * sin(slowWavePhase * 2f + elementIndex * 1.15f)
+    ProgressBarPreset.DOTTED_BEADS ->
+        0.11f * sin(phase - elementIndex * 0.6f) + 0.06f * sin(slowWavePhase + elementIndex * 0.9f)
+    ProgressBarPreset.MINIMAL_THIN -> sin(phase)
+    else -> sin(phase)
 }

@@ -91,6 +91,8 @@ import com.example.ui.components.ConflictResolutionDialog
 import com.example.ui.components.FilePreviewDialog
 import com.example.ui.components.FilePreviewScreen
 import com.example.ui.components.FilePropertiesModalSheet
+import com.example.ui.components.CustomizeFolderBottomSheet
+import com.example.core.datastore.FolderCustomizationCodec
 import com.example.ui.components.MiniPlayer
 import com.example.ui.components.MultiPhotoToolsBottomSheet
 import com.example.ui.components.OpenWithBottomSheet
@@ -553,6 +555,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 playerSheetTransparency = settings.playerSheetTransparency,
                 onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
                 animationSpeed = settings.animationSpeed,
+                keepSystemStatusBarUntouched = settings.keepSystemStatusBarUntouched,
                 onDismiss = { viewModel.closePreviewDialog() },
                 onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) },
                 onSaveTextContent = { item, newText -> viewModel.saveEditedTextFile(item, newText) },
@@ -651,6 +654,22 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 { viewModel.switchUnlockToManagePassword() }
             } else null,
             onDismiss = { viewModel.dismissUnlockDialog() }
+        )
+    }
+
+    // Customize Folder Bottom Sheet (Color, Icon, Cover Photos)
+    val folderToCustomize by viewModel.folderToCustomize.collectAsStateWithLifecycle()
+    if (folderToCustomize != null) {
+        val targetFolder = folderToCustomize!!
+        val folderKey = FolderCustomizationCodec.normalizeKey(targetFolder.uriOrPath)
+        CustomizeFolderBottomSheet(
+            folder = targetFolder,
+            collageStyle = settings.folderCollageStyle,
+            currentCustomization = settings.folderCustomizations[folderKey],
+            onDismiss = { viewModel.dismissCustomizeFolderSheet() },
+            onSave = { updated ->
+                viewModel.saveFolderCustomization(targetFolder.uriOrPath, updated)
+            }
         )
     }
 
@@ -1169,6 +1188,7 @@ private fun DestinationRouter(
                 },
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
                 onToggleNoMedia = { viewModel.toggleFolderMediaVisibility(it) },
+                onCustomizeFolder = { viewModel.openCustomizeFolderSheet(it) },
                 onExtractArchive = { archiveRef, entries -> viewModel.extractArchiveToFolder(archiveRef, entries) },
                 onCloseArchiveInspector = { viewModel.navigateUpInBrowser() },
                 onDownloadRemoteItem = { viewModel.downloadRemoteItemToDownloads(it) },
@@ -1445,10 +1465,12 @@ private fun DestinationRouter(
                 onShowThumbnailsChange = { viewModel.setShowThumbnails(it) },
                 onRichVideoCardsChange = { viewModel.setRichVideoCards(it) },
                 onFolderCollagePreviewsChange = { viewModel.setFolderCollagePreviews(it) },
+                onFolderCollageStyleChange = { viewModel.setFolderCollageStyle(it) },
                 onAnimatedVideoThumbnailsChange = { viewModel.setAnimatedVideoThumbnails(it) },
                 onTranslucentQueueSheetsChange = { viewModel.setTranslucentQueueSheets(it) },
                 onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
                 onAnimationSpeedChange = { viewModel.setAnimationSpeed(it) },
+                onKeepSystemStatusBarUntouchedChange = { viewModel.setKeepSystemStatusBarUntouched(it) },
                 onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
                 onAutoClearCacheChange = { viewModel.setAutoClearCacheOnExit(it) },
                 onClearCache = { viewModel.clearAppCache() },

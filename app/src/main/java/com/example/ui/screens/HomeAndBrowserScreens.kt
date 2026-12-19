@@ -153,6 +153,7 @@ import com.example.core.database.RecentFileEntity
 import com.example.core.database.SearchHistoryHelper
 import com.example.core.database.SearchQueryEntity
 import com.example.core.datastore.AppSettingsState
+import com.example.core.datastore.FolderCustomizationCodec
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.filesystem.ClipboardMode
 import com.example.core.filesystem.ClipboardState
@@ -1017,6 +1018,7 @@ fun FileBrowserScreen(
     onBatchRenameSelected: ((String, Int, Int, Boolean, String?, Boolean) -> Unit)? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
     onToggleNoMedia: ((FileReference) -> Unit)? = null,
+    onCustomizeFolder: ((FileReference) -> Unit)? = null,
     onExtractArchive: (FileReference, Set<String>?) -> Unit,
     onCloseArchiveInspector: () -> Unit,
     onDownloadRemoteItem: (FileReference) -> Unit,
@@ -2337,6 +2339,9 @@ fun FileBrowserScreen(
                                         showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
                                         richVideoCards = settings.richVideoCards,
                                         folderCollagePreviews = settings.folderCollagePreviews,
+                                        folderCollageStyle = settings.folderCollageStyle,
+                                        folderCustomization = if (item.isDirectory) settings.folderCustomizations[FolderCustomizationCodec.normalizeKey(item.uriOrPath)] else null,
+                                        onCustomizeFolder = if (onCustomizeFolder != null && item.isDirectory && !isRemoteGrid) ({ onCustomizeFolder(item) }) else null,
                                         showHiddenFiles = settings.showHiddenFiles,
                                         isAnimatingVideoPreview = settings.animatedVideoThumbnails && activeAnimatedVideoUri == item.uriOrPath,
                                         onVideoPreviewCycleComplete = {
@@ -2410,6 +2415,8 @@ fun FileBrowserScreen(
                                         onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
                                         onPasswordProtect = if (onPasswordProtect != null && !isRemote && item.providerType == ProviderType.LOCAL) ({ onPasswordProtect(item) }) else null,
                                         onToggleNoMedia = if (onToggleNoMedia != null && !isRemote && item.providerType == ProviderType.LOCAL) ({ onToggleNoMedia(item) }) else null,
+                                        folderCustomization = if (item.isDirectory) settings.folderCustomizations[FolderCustomizationCodec.normalizeKey(item.uriOrPath)] else null,
+                                        onCustomizeFolder = if (onCustomizeFolder != null && item.isDirectory && !isRemote) ({ onCustomizeFolder(item) }) else null,
                                         showParentPath = browserState.currentDirectory == null || isRecursiveSearchActive,
                                         highlightQuery = browserState.searchQuery,
                                         context = context

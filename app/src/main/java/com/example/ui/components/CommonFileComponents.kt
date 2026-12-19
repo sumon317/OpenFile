@@ -27,6 +27,8 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.example.core.datastore.MusicPlayerCustomSettings
+import com.example.core.datastore.FolderCollageStyle
+import com.example.core.datastore.FolderCustomization
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -102,6 +104,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
@@ -262,6 +265,7 @@ fun FileIconBadge(
     isSelected: Boolean,
     modifier: Modifier = Modifier,
     badgeSize: Dp = 42.dp,
+    folderCustomization: FolderCustomization? = null,
     context: android.content.Context = LocalContext.current
 ) {
     if (isSelected) {
@@ -285,18 +289,26 @@ fun FileIconBadge(
 
     // 0. Smart Folder Collage Preview (List View & Category Folder Mode)
     if (file.isDirectory) {
+        val folderTint = FolderCustomizationCatalog.resolveColor(folderCustomization)
+        val folderBadgeIcon = FolderCustomizationCatalog.resolveIcon(folderCustomization?.iconKey)
+        val customPhotos = folderCustomization?.customPhotoPaths.orEmpty()
         val shouldLoadCollage = showThumbnails &&
-            file.providerType == ProviderType.LOCAL &&
-            !file.uriOrPath.startsWith("content://")
-        var folderSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage) {
+            ((file.providerType == ProviderType.LOCAL && !file.uriOrPath.startsWith("content://")) || customPhotos.isNotEmpty())
+        var folderSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage, customPhotos) {
             mutableStateOf(
-                if (shouldLoadCollage) FolderCollageCache.getSummary(file) else null
+                if (shouldLoadCollage) FolderCollageCache.getSummary(file, customPhotos) else null
             )
         }
-        LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage) {
+        LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadCollage, customPhotos) {
             if (shouldLoadCollage && folderSummary == null) {
                 folderSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    FolderCollageCache.loadSummary(context, file, showHiddenFiles = false, targetPx = 112)
+                    FolderCollageCache.loadSummary(
+                        context = context,
+                        folder = file,
+                        showHiddenFiles = false,
+                        targetPx = 112,
+                        customPhotoPaths = customPhotos
+                    )
                 }
             }
         }
@@ -307,7 +319,7 @@ fun FileIconBadge(
                 modifier = modifier
                     .size(badgeSize)
                     .clip(FileIconBadgeShape)
-                    .background(FolderAmber.copy(alpha = 0.14f))
+                    .background(folderTint.copy(alpha = 0.14f))
             ) {
                 FolderCollageGrid(
                     tiles = summary.tiles,
@@ -319,15 +331,15 @@ fun FileIconBadge(
                 )
                 Surface(
                     shape = RoundedCornerShape(4.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(1.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Folder,
+                        imageVector = folderBadgeIcon,
                         contentDescription = null,
-                        tint = FolderAmber,
+                        tint = folderTint,
                         modifier = Modifier.size(11.dp).padding(1.dp)
                     )
                 }
@@ -382,15 +394,23 @@ fun FileIconBadge(
         Box(
             modifier = modifier
                 .size(badgeSize)
-                .background(FolderAmber.copy(alpha = 0.14f), FileIconBadgeShape),
+                .background(folderTint.copy(alpha = 0.14f), FileIconBadgeShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Filled.Folder,
                 contentDescription = file.displayName,
-                tint = FolderAmber,
+                tint = folderTint,
                 modifier = Modifier.size(badgeSize * 0.82f)
             )
+            if (!folderCustomization?.iconKey.isNullOrBlank()) {
+                Icon(
+                    imageVector = folderBadgeIcon,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.92f),
+                    modifier = Modifier.size(badgeSize * 0.36f)
+                )
+            }
         }
         return
     }
@@ -614,6 +634,8 @@ fun FileItemRow(
     onCompress: (() -> Unit)? = null,
     onPasswordProtect: (() -> Unit)? = null,
     onToggleNoMedia: (() -> Unit)? = null,
+    folderCustomization: FolderCustomization? = null,
+    onCustomizeFolder: (() -> Unit)? = null,
     onDrillDownAnalyze: (() -> Unit)? = null,
     showParentPath: Boolean = false,
     highlightQuery: String = "",
@@ -711,6 +733,7 @@ fun FileItemRow(
                 file = file,
                 showThumbnails = showThumbnails,
                 isSelected = isSelected,
+                folderCustomization = folderCustomization,
                 context = context
             )
             Spacer(modifier = Modifier.width(12.dp))
@@ -819,6 +842,16 @@ fun FileItemRow(
                                 onClick = {
                                     menuExpanded = false
                                     onDrillDownAnalyze()
+                                }
+                            )
+                        }
+                        if (onCustomizeFolder != null && file.isDirectory) {
+                            DropdownMenuItem(
+                                text = { Text("Customize Folder") },
+                                leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onCustomizeFolder()
                                 }
                             )
                         }
@@ -995,6 +1028,9 @@ fun FileItemGridCard(
     showParentPath: Boolean = false,
     richVideoCards: Boolean = true,
     folderCollagePreviews: Boolean = true,
+    folderCollageStyle: FolderCollageStyle = FolderCollageStyle.POLAROID_FOLDER,
+    folderCustomization: FolderCustomization? = null,
+    onCustomizeFolder: (() -> Unit)? = null,
     showHiddenFiles: Boolean = false,
     isAnimatingVideoPreview: Boolean = false,
     onVideoPreviewCycleComplete: (() -> Unit)? = null,
@@ -1063,16 +1099,23 @@ fun FileItemGridCard(
     var showMoreOverflowOptions by remember(file.uriOrPath) { mutableStateOf(false) }
 
     // Smart folder collage previews (loose files, mixed files+subfolders, 1..4 subfolders, or big empty folder)
-    val shouldLoadFolderCollage = file.isDirectory && folderCollagePreviews && !isSelected
-    var folderCollageSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage) {
+    val customFolderPhotos = folderCustomization?.customPhotoPaths.orEmpty()
+    val shouldLoadFolderCollage = file.isDirectory && (folderCollagePreviews || customFolderPhotos.isNotEmpty()) && !isSelected
+    var folderCollageSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, customFolderPhotos) {
         mutableStateOf(
-            if (shouldLoadFolderCollage) FolderCollageCache.getSummary(file) else null
+            if (shouldLoadFolderCollage) FolderCollageCache.getSummary(file, customFolderPhotos) else null
         )
     }
-    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, showHiddenFiles) {
+    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, showHiddenFiles, customFolderPhotos) {
         if (shouldLoadFolderCollage && folderCollageSummary == null) {
             folderCollageSummary = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                FolderCollageCache.loadSummary(context, file, showHiddenFiles = showHiddenFiles, targetPx = 160)
+                FolderCollageCache.loadSummary(
+                    context = context,
+                    folder = file,
+                    showHiddenFiles = showHiddenFiles,
+                    targetPx = 160,
+                    customPhotoPaths = customFolderPhotos
+                )
             }
         }
     }
@@ -1218,42 +1261,14 @@ fun FileItemGridCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    !isSelected && file.isDirectory && folderTiles.isNotEmpty() -> {
-                        // Folder backdrop with loose-file / mixed / subfolder collage layered on top
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(FolderAmber.copy(alpha = 0.14f))
-                                .padding(5.dp)
-                        ) {
-                            FolderCollageGrid(
-                                tiles = folderTiles,
-                                contentDescription = file.displayName,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(10.dp))
-                            )
-                        }
-                    }
                     !isSelected && file.isDirectory -> {
-                        // Empty folder: large full-frame folder icon taking all available space
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(6.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(FolderAmber.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Folder,
-                                contentDescription = file.displayName,
-                                tint = FolderAmber,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(10.dp)
-                            )
-                        }
+                        StyledFolderCollageView(
+                            style = folderCollageStyle,
+                            tiles = if (folderCollagePreviews || customFolderPhotos.isNotEmpty()) folderTiles else emptyList(),
+                            folderName = file.displayName,
+                            customization = folderCustomization,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                     !isSelected && imageThumbPath != null -> {
                         val model: Any = if (imageThumbPath.startsWith("content://")) Uri.parse(imageThumbPath) else File(imageThumbPath)
@@ -1392,6 +1407,16 @@ fun FileItemGridCard(
                                 showMoreOverflowOptions = false
                             }
                         ) {
+                            if (file.isDirectory && onCustomizeFolder != null) {
+                                DropdownMenuItem(
+                                    text = { Text("Customize Folder") },
+                                    leadingIcon = { Icon(Icons.Filled.Palette, contentDescription = null) },
+                                    onClick = {
+                                        showCardOverflowMenu = false
+                                        onCustomizeFolder()
+                                    }
+                                )
+                            }
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -1688,7 +1713,7 @@ fun FileItemGridCard(
  * and 1..4 nested subfolder icons (#11).
  */
 @Composable
-private fun FolderCollageGrid(
+internal fun FolderCollageGrid(
     tiles: List<FolderCollageTile>,
     contentDescription: String,
     modifier: Modifier = Modifier,
@@ -2191,6 +2216,7 @@ fun FilePreviewScreen(
     playerSheetTransparency: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
+    keepSystemStatusBarUntouched: Boolean = true,
     onDismiss: () -> Unit,
     onOpenExternal: (FileReference) -> Unit,
     onSaveTextContent: ((FileReference, String) -> Unit)? = null,
@@ -2660,6 +2686,7 @@ fun FilePreviewScreen(
                             playerSheetTransparency = playerSheetTransparency,
                             onPlayerSheetTransparencyChange = onPlayerSheetTransparencyChange,
                             animationSpeed = animationSpeed,
+                            keepSystemStatusBarUntouched = keepSystemStatusBarUntouched,
                             onSelectMedia = onSelectMedia,
                             onOpenExternal = { onOpenExternal(file) },
                             onPrevious = onPreviousMedia,

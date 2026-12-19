@@ -129,6 +129,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.apps.AppIconOption
 import com.example.core.datastore.AppSettingsState
+import com.example.core.datastore.FolderCollageStyle
 import com.example.core.datastore.PlayerUiTuning
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.datastore.FileOpenAction
@@ -144,6 +145,7 @@ import com.example.core.model.formatByteSize
 import com.example.core.update.AppUpdateUiState
 import com.example.ui.components.AppIconPickerSection
 import com.example.ui.components.MiniProgressBarPreview
+import com.example.ui.components.FolderStyleMiniPreview
 import com.example.ui.components.OfflineDictionaryDownloadCard
 import com.example.ui.theme.ApkGreen
 import com.example.ui.theme.AppThemeCategory
@@ -183,10 +185,12 @@ fun SettingsScreen(
     onShowThumbnailsChange: (Boolean) -> Unit,
     onRichVideoCardsChange: (Boolean) -> Unit = {},
     onFolderCollagePreviewsChange: (Boolean) -> Unit = {},
+    onFolderCollageStyleChange: (FolderCollageStyle) -> Unit = {},
     onAnimatedVideoThumbnailsChange: (Boolean) -> Unit = {},
     onTranslucentQueueSheetsChange: (Boolean) -> Unit = {},
     onPlayerSheetTransparencyChange: (Float) -> Unit = {},
     onAnimationSpeedChange: (Float) -> Unit = {},
+    onKeepSystemStatusBarUntouchedChange: (Boolean) -> Unit = {},
     onShowHiddenChange: (Boolean) -> Unit,
     onAutoClearCacheChange: (Boolean) -> Unit = {},
     onClearCache: () -> Unit = {},
@@ -656,6 +660,68 @@ fun SettingsScreen(
                         onCheckedChange = onFolderCollagePreviewsChange
                     )
 
+                    if (settings.folderCollagePreviews) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Folder Collage Style",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FolderCollageStyle.entries.forEach { style ->
+                                    val selected = settings.folderCollageStyle == style
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerLow
+                                        },
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clickable { onFolderCollageStyleChange(style) }
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            FolderStyleMiniPreview(
+                                                style = style,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(64.dp)
+                                            )
+                                            Text(
+                                                text = style.label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     SettingsCardDivider()
 
                     SettingsSwitchTile(
@@ -665,6 +731,17 @@ fun SettingsScreen(
                         subtitle = "Animate visible video previews one-by-one from top to bottom (pauses while scrolling)",
                         checked = settings.animatedVideoThumbnails,
                         onCheckedChange = onAnimatedVideoThumbnailsChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Visibility,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Keep Device Status Bar Untouched",
+                        subtitle = "Prevent player dynamic background and blur from affecting the phone/tablet top status bar (turn off for edge-to-edge blur)",
+                        checked = settings.keepSystemStatusBarUntouched,
+                        onCheckedChange = onKeepSystemStatusBarUntouchedChange
                     )
 
                     SettingsCardDivider()

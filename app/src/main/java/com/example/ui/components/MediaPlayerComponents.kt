@@ -85,6 +85,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -205,6 +208,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -554,6 +558,7 @@ fun AudioPlayerPreview(
     playerSheetTransparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
+    keepSystemStatusBarUntouched: Boolean = true,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -567,6 +572,26 @@ fun AudioPlayerPreview(
     onDismiss: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+
+    // When edge-to-edge player backdrop is allowed (keepSystemStatusBarUntouched == false),
+    // force crisp light/white status bar icons over the dark player backdrop and restore cleanly on exit.
+    // When keepSystemStatusBarUntouched == true (default), never touch the device's system status bar.
+    DisposableEffect(keepSystemStatusBarUntouched) {
+        val window = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+            ?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val previousLightStatusBars = controller?.isAppearanceLightStatusBars
+        if (!keepSystemStatusBarUntouched && controller != null) {
+            runCatching { controller.isAppearanceLightStatusBars = false }
+        }
+        onDispose {
+            if (!keepSystemStatusBarUntouched && controller != null && previousLightStatusBars != null) {
+                runCatching { controller.isAppearanceLightStatusBars = previousLightStatusBars }
+            }
+        }
+    }
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -1252,26 +1277,52 @@ fun AudioPlayerPreview(
                 Spacer(modifier = Modifier.width(48.dp))
             }
 
-            Column(
+            val headerTextShadow = remember {
+                Shadow(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    offset = Offset(0f, 1.5f),
+                    blurRadius = 5f
+                )
+            }
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(horizontal = 8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(horizontal = 6.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = "PLAYING FROM",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF8E8E93),
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 1.2.sp
-                )
-                Text(
-                    text = file.uriOrPath.substringBeforeLast('/').substringAfterLast('/').ifBlank { "Music" },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.LightGray,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (musicSettings.blurredCoverBackdrop) {
+                        Color.Black.copy(alpha = 0.34f)
+                    } else {
+                        Color.Transparent
+                    }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(
+                            horizontal = if (musicSettings.blurredCoverBackdrop) 12.dp else 4.dp,
+                            vertical = if (musicSettings.blurredCoverBackdrop) 4.dp else 0.dp
+                        ),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "PLAYING FROM",
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = headerTextShadow),
+                            color = Color.White.copy(alpha = 0.82f),
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.2.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = file.uriOrPath.substringBeforeLast('/').substringAfterLast('/').ifBlank { "Music" },
+                            style = MaterialTheme.typography.labelMedium.copy(shadow = headerTextShadow),
+                            color = Color.White,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1954,13 +2005,41 @@ fun AudioPlayerPreview(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.42f),
-                                scrimTint.copy(alpha = 0.56f),
-                                Color.Black.copy(alpha = 0.78f)
+                            colorStops = arrayOf(
+                                0.0f to Color.Black.copy(alpha = 0.68f),
+                                0.18f to Color.Black.copy(alpha = 0.46f),
+                                0.55f to scrimTint.copy(alpha = 0.58f),
+                                1.0f to Color.Black.copy(alpha = 0.84f)
                             )
                         )
                     )
+            )
+        }
+        if (keepSystemStatusBarUntouched) {
+            // Keep the device's top status bar untouched in the app's native surface color
+            // so dynamic cover art & blur never wash out or black out system clock/battery icons.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(MaterialTheme.colorScheme.surface)
+                    .align(Alignment.TopCenter)
+            )
+        } else {
+            // Edge-to-edge mode: subtle dark vignette under status bar so white system icons stay readable
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.62f),
+                                Color.Black.copy(alpha = 0.25f)
+                            )
+                        )
+                    )
+                    .align(Alignment.TopCenter)
             )
         }
         if (isLandscape) {
