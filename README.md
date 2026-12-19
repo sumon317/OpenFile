@@ -11,7 +11,7 @@
   <a href="https://sumon317.github.io/OpenFile/">
     <img src="docs/assets/website.svg" alt="Visit the Official OpenFile Website" height="56" />
   </a>
-  <a href="https://orionstore.pages.dev/">
+  <a href="https://rookieenough.github.io/Orion-Data/app/?id=openfile">
     <img src="docs/assets/orion-store.svg" alt="Get OpenFile on Orion Store" height="56" />
   </a>
   <a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sumon317/OpenFile">
@@ -22,7 +22,7 @@
 
 **OpenFile** (`com.openfile.manager`) is a fast, lightweight (under 18 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**.
 
-> **Official Website:** [sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/) · **Latest APK:** [GitHub Releases](https://github.com/sumon317/OpenFile/releases) · **Orion Store:** [orionstore.pages.dev](https://orionstore.pages.dev/) · **Issues:** [GitHub Issues](https://github.com/sumon317/OpenFile/issues)
+> **Official Website:** [sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/) · **Latest APK:** [GitHub Releases](https://github.com/sumon317/OpenFile/releases) · **Orion Store:** [Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile) · **Issues:** [GitHub Issues](https://github.com/sumon317/OpenFile/issues)
 
 ### Table of Contents
 - [Why Choose OpenFile?](#-why-choose-openfile)
@@ -57,7 +57,7 @@
 Choose whichever install method fits your setup:
 
 - **GitHub Releases (Direct APK):** Download the latest signed production APK from **[GitHub Releases](https://github.com/sumon317/OpenFile/releases)**—pick `arm64-v8a` for most modern Android phones, `armeabi-v7a` for older 32-bit devices, or `universal` if unsure.
-- **Orion Store:** OpenFile is available on **[Orion Store](https://orionstore.pages.dev/)** ([GitHub](https://github.com/RookieEnough/Orion-Store)). Search for **OpenFile** inside Orion Store for one-tap installation, automatic CPU architecture matching, and update tracking.
+- **Orion Store:** OpenFile is available on **[Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile)** ([GitHub](https://github.com/RookieEnough/Orion-Store)). Search for **OpenFile** inside Orion Store for one-tap installation, automatic CPU architecture matching, and update tracking.
 - **Obtainium:** Tap the **Get it on Obtainium** badge above to track and install releases straight from GitHub.
 
 ### Native In-App Auto-Updater (No Store Required)
