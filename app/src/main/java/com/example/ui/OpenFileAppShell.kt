@@ -96,6 +96,10 @@ import com.example.core.datastore.FolderCustomizationCodec
 import com.example.ui.components.MiniPlayer
 import com.example.ui.components.MultiPhotoToolsBottomSheet
 import com.example.ui.components.OpenWithBottomSheet
+import com.example.core.security.BatchCryptoProgressSnapshot
+import com.example.ui.components.BatchPasswordProgressBanner
+import com.example.ui.components.BatchPasswordProgressDetailsDialog
+import com.example.ui.components.BatchPasswordProtectionDialog
 import com.example.ui.components.PasswordManagementDialog
 import com.example.ui.components.PhotoCollageStudioScreen
 import com.example.ui.components.TransferQueueBottomSheet
@@ -128,6 +132,9 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     val propertiesFile by viewModel.propertiesFile.collectAsStateWithLifecycle()
     val passwordDialogState by viewModel.passwordDialogState.collectAsStateWithLifecycle()
     val unlockDialogState by viewModel.unlockDialogState.collectAsStateWithLifecycle()
+    val batchPasswordDialogState by viewModel.batchPasswordDialogState.collectAsStateWithLifecycle()
+    val batchPasswordProgressState by viewModel.batchPasswordProgressState.collectAsStateWithLifecycle()
+    var showBatchPasswordDetailsDialog by remember { mutableStateOf(false) }
     val showAppUpdateDialog by viewModel.showAppUpdateDialog.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -328,6 +335,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                         onRefresh = { viewModel.refreshCurrentDirectory() },
                         onTriggerUndo = { undoAction?.let { viewModel.performUndo(it) } },
                         onDismissUndo = { viewModel.transferEngine.dismissUndoBanner() },
+                        batchPasswordProgress = batchPasswordProgressState,
+                        onCancelBatchPassword = { viewModel.cancelBatchPasswordOperation() },
+                        onDismissBatchPasswordProgress = { viewModel.dismissBatchPasswordProgress() },
+                        onOpenBatchPasswordDetails = { showBatchPasswordDetailsDialog = true },
                         mediaPlaybackController = viewModel.mediaPlaybackController,
                         musicPlayerSettings = settings.musicPlayerSettings,
                     animationSpeed = settings.animationSpeed,
@@ -630,6 +641,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             isPdfFile = pwdState.isPdfFile,
             isBusy = pwdState.isBusy,
             errorMessage = pwdState.errorMessage,
+            progressFraction = pwdState.progressFraction,
+            progressDetail = pwdState.progressDetail,
             onAddPassword = { newPwd, deleteOrig ->
                 viewModel.addPasswordToTarget(newPwd, deleteOrig)
             },
@@ -640,6 +653,32 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 viewModel.removePasswordFromTarget(curPwd)
             },
             onDismiss = { viewModel.dismissPasswordManagementDialog() }
+        )
+    }
+
+    // Batch Password Protection Dialog (Multi-Select Lock / Unlock)
+    batchPasswordDialogState?.let { batchState ->
+        BatchPasswordProtectionDialog(
+            classification = batchState.classification,
+            unsupportedCount = batchState.unsupportedCount,
+            onConfirm = { mode, password, deleteSource ->
+                viewModel.startBatchPasswordOperation(
+                    mode = mode,
+                    password = password,
+                    deleteSourceAfterSuccess = deleteSource
+                )
+            },
+            onDismiss = { viewModel.dismissBatchPasswordDialog() }
+        )
+    }
+
+    // Batch Password Progress Details Dialog (Per-file summary, errors & skips)
+    if (showBatchPasswordDetailsDialog && batchPasswordProgressState != null) {
+        BatchPasswordProgressDetailsDialog(
+            snapshot = batchPasswordProgressState!!,
+            onCancel = { viewModel.cancelBatchPasswordOperation() },
+            onDismiss = { showBatchPasswordDetailsDialog = false },
+            onClearBanner = { viewModel.dismissBatchPasswordProgress() }
         )
     }
 
@@ -854,6 +893,10 @@ private fun MainScaffoldContent(
     onRefresh: () -> Unit,
     onTriggerUndo: () -> Unit,
     onDismissUndo: () -> Unit,
+    batchPasswordProgress: BatchCryptoProgressSnapshot? = null,
+    onCancelBatchPassword: () -> Unit = {},
+    onDismissBatchPasswordProgress: () -> Unit = {},
+    onOpenBatchPasswordDetails: () -> Unit = {},
     mediaPlaybackController: com.example.core.media.MediaPlaybackController,
     musicPlayerSettings: com.example.core.datastore.MusicPlayerCustomSettings = com.example.core.datastore.MusicPlayerCustomSettings(),
     animationSpeed: Float = 1.0f,
@@ -966,6 +1009,14 @@ private fun MainScaffoldContent(
         },
         bottomBar = {
             Column(modifier = Modifier.fillMaxWidth()) {
+                if (batchPasswordProgress != null) {
+                    BatchPasswordProgressBanner(
+                        snapshot = batchPasswordProgress,
+                        onCancel = onCancelBatchPassword,
+                        onDismiss = onDismissBatchPasswordProgress,
+                        onOpenDetails = onOpenBatchPasswordDetails
+                    )
+                }
                 if (activeRunningJob != null) {
                     val frac = if (activeRunningJob.totalBytes > 0L) {
                         (activeRunningJob.transferredBytes.toFloat() / activeRunningJob.totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -1192,6 +1243,7 @@ private fun DestinationRouter(
                     viewModel.batchRenameSelected(base, start, pad, keepExt, newExt, replaceOriginal)
                 },
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
+                onBatchPasswordProtect = { viewModel.openBatchPasswordDialog(it) },
                 onToggleNoMedia = { viewModel.toggleFolderMediaVisibility(it) },
                 onCustomizeFolder = { viewModel.openCustomizeFolderSheet(it) },
                 onExtractArchive = { archiveRef, entries -> viewModel.extractArchiveToFolder(archiveRef, entries) },

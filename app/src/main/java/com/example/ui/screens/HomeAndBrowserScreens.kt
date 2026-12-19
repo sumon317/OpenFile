@@ -54,6 +54,8 @@ import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.Bookmark
@@ -1017,6 +1019,7 @@ fun FileBrowserScreen(
     onExtractArchives: ((List<FileReference>, String?) -> Unit)? = null,
     onBatchRenameSelected: ((String, Int, Int, Boolean, String?, Boolean) -> Unit)? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
+    onBatchPasswordProtect: ((List<FileReference>) -> Unit)? = null,
     onToggleNoMedia: ((FileReference) -> Unit)? = null,
     onCustomizeFolder: ((FileReference) -> Unit)? = null,
     onExtractArchive: (FileReference, Set<String>?) -> Unit,
@@ -2587,6 +2590,32 @@ fun FileBrowserScreen(
                             testTag = "multiselect_extract",
                             tint = MaterialTheme.colorScheme.tertiary,
                             onClick = { showExtractDialog = true }
+                        )
+                    }
+                    val localPasswordTargets = selectedItemsList.filter { item ->
+                        item.providerType == ProviderType.LOCAL ||
+                            !item.metadata["localBackingPath"].isNullOrBlank()
+                    }
+                    if (localPasswordTargets.isNotEmpty() && onBatchPasswordProtect != null) {
+                        val lockedCount = localPasswordTargets.count { item ->
+                            !item.isDirectory &&
+                                item.extension.equals(
+                                    com.example.core.security.FilePasswordEngine.LOCKED_EXTENSION,
+                                    ignoreCase = true
+                                )
+                        }
+                        val unlockedCount = localPasswordTargets.size - lockedCount
+                        val (pwdIcon, pwdLabel) = when {
+                            lockedCount > 0 && unlockedCount == 0 -> Icons.Filled.LockOpen to "Unlock"
+                            lockedCount > 0 && unlockedCount > 0 -> Icons.Filled.Lock to "Lock / Unlock"
+                            else -> Icons.Filled.Lock to "Lock"
+                        }
+                        BottomActionBarItem(
+                            icon = pwdIcon,
+                            label = pwdLabel,
+                            testTag = "multiselect_password_protect",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = { onBatchPasswordProtect(localPasswordTargets) }
                         )
                     }
                 }
