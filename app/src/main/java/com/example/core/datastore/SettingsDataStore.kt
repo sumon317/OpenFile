@@ -17,6 +17,7 @@ import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
 import kotlin.math.abs
 
 private val Context.openFileDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -58,8 +59,84 @@ data class AppSettingsState(
     val folderCollagePreviews: Boolean = true,
     val animatedVideoThumbnails: Boolean = false,
     val translucentQueueSheets: Boolean = true,
+    val playerSheetTransparency: Float = 0.22f,
+    val animationSpeed: Float = 1.0f,
     val musicPlayerSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 )
+
+
+/**
+ * Shared math and human-readable labels for player sheet/menu transparency
+ * and configurable UI animation speed across Settings, Mini Player, and Full Players.
+ */
+object PlayerUiTuning {
+    const val MIN_TRANSPARENCY: Float = 0.0f
+    const val MAX_TRANSPARENCY: Float = 0.85f
+    const val DEFAULT_TRANSPARENCY: Float = 0.22f
+
+    const val MIN_ANIMATION_SPEED: Float = 0.0f
+    const val MAX_ANIMATION_SPEED: Float = 2.0f
+    const val DEFAULT_ANIMATION_SPEED: Float = 1.0f
+
+    fun clampTransparency(value: Float): Float =
+        if (value.isNaN()) DEFAULT_TRANSPARENCY else value.coerceIn(MIN_TRANSPARENCY, MAX_TRANSPARENCY)
+
+    fun effectiveTransparency(enabled: Boolean, transparency: Float): Float =
+        if (!enabled) 0.0f else clampTransparency(transparency)
+
+    fun surfaceAlpha(enabled: Boolean, transparency: Float): Float =
+        (1.0f - effectiveTransparency(enabled, transparency)).coerceIn(0.15f, 1.0f)
+
+    fun scrimAlpha(enabled: Boolean, transparency: Float): Float {
+        val t = effectiveTransparency(enabled, transparency)
+        return (0.65f - (t * 0.44f)).coerceIn(0.24f, 0.65f)
+    }
+
+    fun transparencyPercent(enabled: Boolean, transparency: Float): Int =
+        (effectiveTransparency(enabled, transparency) * 100f).roundToInt().coerceIn(0, 85)
+
+    fun transparencyLabel(enabled: Boolean, transparency: Float): String {
+        val t = effectiveTransparency(enabled, transparency)
+        val pct = transparencyPercent(enabled, transparency)
+        return when {
+            !enabled || t < 0.03f -> "Solid (0%)"
+            t < 0.28f -> "Subtle ($pct%)"
+            t < 0.56f -> "Frosted ($pct%)"
+            else -> "Glass ($pct%)"
+        }
+    }
+
+    fun nextTransparencyPreset(enabled: Boolean, transparency: Float): Float {
+        val current = effectiveTransparency(enabled, transparency)
+        return when {
+            current < 0.10f -> 0.22f
+            current < 0.35f -> 0.45f
+            current < 0.60f -> 0.70f
+            else -> 0.0f
+        }
+    }
+
+    fun clampAnimationSpeed(speed: Float): Float =
+        if (speed.isNaN()) DEFAULT_ANIMATION_SPEED else speed.coerceIn(MIN_ANIMATION_SPEED, MAX_ANIMATION_SPEED)
+
+    fun scaledDurationMs(baseMs: Int, speed: Float): Int {
+        if (baseMs <= 0) return 0
+        val clamped = clampAnimationSpeed(speed)
+        if (clamped <= 0.05f) return 0
+        return (baseMs / clamped).roundToInt().coerceIn(16, 1_500)
+    }
+
+    fun animationSpeedLabel(speed: Float): String {
+        val s = clampAnimationSpeed(speed)
+        return when {
+            s <= 0.05f -> "Instant (Off)"
+            s < 0.80f -> "Smooth (${"%.1f".format(s)}x)"
+            s < 1.20f -> "Normal (1.0x)"
+            s < 1.70f -> "Fast (${"%.1f".format(s)}x)"
+            else -> "Snappy (${"%.1f".format(s)}x)"
+        }
+    }
+}
 
 enum class CategoryFolderViewMode(val label: String) {
     ALL_FILES("All Files"),
@@ -240,6 +317,8 @@ class SettingsDataStore(private val context: Context) {
         val FOLDER_COLLAGE_PREVIEWS = booleanPreferencesKey("folder_collage_previews")
         val ANIMATED_VIDEO_THUMBNAILS = booleanPreferencesKey("animated_video_thumbnails")
         val TRANSLUCENT_QUEUE_SHEETS = booleanPreferencesKey("translucent_queue_sheets")
+        val PLAYER_SHEET_TRANSPARENCY = floatPreferencesKey("player_sheet_transparency")
+        val ANIMATION_SPEED = floatPreferencesKey("animation_speed")
 
         // Custom Music Player & Audio Studio Preferences
         val MUSIC_ART_RADIUS = intPreferencesKey("music_art_radius")
@@ -355,6 +434,12 @@ class SettingsDataStore(private val context: Context) {
             folderCollagePreviews = prefs[Keys.FOLDER_COLLAGE_PREVIEWS] ?: true,
             animatedVideoThumbnails = prefs[Keys.ANIMATED_VIDEO_THUMBNAILS] ?: false,
             translucentQueueSheets = prefs[Keys.TRANSLUCENT_QUEUE_SHEETS] ?: true,
+            playerSheetTransparency = PlayerUiTuning.clampTransparency(
+                prefs[Keys.PLAYER_SHEET_TRANSPARENCY] ?: PlayerUiTuning.DEFAULT_TRANSPARENCY
+            ),
+            animationSpeed = PlayerUiTuning.clampAnimationSpeed(
+                prefs[Keys.ANIMATION_SPEED] ?: PlayerUiTuning.DEFAULT_ANIMATION_SPEED
+            ),
             musicPlayerSettings = musicSettings
         )
     }
@@ -484,6 +569,19 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setTranslucentQueueSheets(enabled: Boolean) {
         context.openFileDataStore.edit { it[Keys.TRANSLUCENT_QUEUE_SHEETS] = enabled }
+    }
+
+    suspend fun setPlayerSheetTransparency(transparency: Float) {
+        val clamped = PlayerUiTuning.clampTransparency(transparency)
+        context.openFileDataStore.edit {
+            it[Keys.PLAYER_SHEET_TRANSPARENCY] = clamped
+            it[Keys.TRANSLUCENT_QUEUE_SHEETS] = clamped > 0.01f
+        }
+    }
+
+    suspend fun setAnimationSpeed(speed: Float) {
+        val clamped = PlayerUiTuning.clampAnimationSpeed(speed)
+        context.openFileDataStore.edit { it[Keys.ANIMATION_SPEED] = clamped }
     }
 
     suspend fun updateMusicPlayerSettings(transform: (MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) {

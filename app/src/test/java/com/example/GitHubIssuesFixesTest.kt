@@ -81,6 +81,6 @@ class GitHubIssuesFixesTest {
         assertTrue(CastController.isAudioMedia(song))
         assertEquals("audio/flac", CastController.resolveCastMimeType(song))
         assertFalse(CastController.isAudioMedia(clip))
-        assertEquals("video/mp4", CastController.resolveCastMimeType(clip))
+        assertEquals("video/x-matroska", CastController.resolveCastMimeType(clip))
     }
 }

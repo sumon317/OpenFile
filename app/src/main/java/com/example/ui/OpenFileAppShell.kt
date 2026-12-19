@@ -5,6 +5,16 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import com.example.core.datastore.PlayerUiTuning
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -318,6 +328,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                         onDismissUndo = { viewModel.transferEngine.dismissUndoBanner() },
                         mediaPlaybackController = viewModel.mediaPlaybackController,
                         musicPlayerSettings = settings.musicPlayerSettings,
+                    animationSpeed = settings.animationSpeed,
                         onExpandMedia = {
                             val cur = viewModel.mediaCurrentFile.value
                             if (cur != null) {
@@ -500,41 +511,73 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         )
     }
 
-    // Full-Window File Preview (File Manager + style)
+    // Full-Window File Preview (smooth slide + fade + scale transition scaled by Animation Speed)
+    var lastRenderedPreviewState by remember { mutableStateOf<com.example.ui.FilePreviewState?>(null) }
     if (previewState != null) {
-        val currentBookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
-        val activePreviewFile = previewState!!.currentFile
-        val isPreviewBookmarked = remember(currentBookmarks, activePreviewFile.uriOrPath) {
-            currentBookmarks.any { it.uriOrPath == activePreviewFile.uriOrPath }
-        }
-        FilePreviewScreen(
-            state = previewState!!,
-            musicSettings = settings.musicPlayerSettings,
-            translucentQueueSheets = settings.translucentQueueSheets,
-            onDismiss = { viewModel.closePreviewDialog() },
-            onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) },
-            onSaveTextContent = { item, newText -> viewModel.saveEditedTextFile(item, newText) },
-            onLoadArchiveImage = { entry ->
-                previewState?.archiveContext?.let { ctx ->
-                    viewModel.getOrExtractArchiveEntry(ctx.archiveRef, entry)
-                }
-            },
-            onPreviousMedia = { viewModel.previewPreviousMedia() },
-            onNextMedia = { viewModel.previewNextMedia() },
-            onSelectMedia = { viewModel.previewMediaAt(it) },
-            isFavorite = isPreviewBookmarked,
-            onToggleFavorite = { item -> viewModel.toggleBookmark(item) },
-            onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) },
-            onNavigateToSettings = {
-                viewModel.closePreviewDialog()
-                viewModel.navigateToDestination(OpenFileDestination.SETTINGS)
-            },
-            pdfPageWiseZoom = settings.pdfPageWiseZoom,
-            onTogglePdfPageWiseZoom = { viewModel.setPdfPageWiseZoom(it) },
-            dictionaryEngine = viewModel.dictionaryEngine,
-            onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
-            onImageEdited = { savedFile, overwrote -> viewModel.onEditedImageSaved(savedFile, overwrote) }
+        lastRenderedPreviewState = previewState
+    }
+    val previewEnterMs = PlayerUiTuning.scaledDurationMs(320, settings.animationSpeed)
+    val previewExitMs = PlayerUiTuning.scaledDurationMs(260, settings.animationSpeed)
+    AnimatedVisibility(
+        visible = previewState != null,
+        enter = slideInVertically(
+            animationSpec = tween(durationMillis = previewEnterMs, easing = FastOutSlowInEasing),
+            initialOffsetY = { fullHeight -> (fullHeight * 0.28f).toInt() }
+        ) + fadeIn(
+            animationSpec = tween(durationMillis = previewEnterMs, easing = FastOutSlowInEasing)
+        ) + scaleIn(
+            initialScale = 0.94f,
+            animationSpec = tween(durationMillis = previewEnterMs, easing = FastOutSlowInEasing)
+        ),
+        exit = slideOutVertically(
+            animationSpec = tween(durationMillis = previewExitMs, easing = FastOutSlowInEasing),
+            targetOffsetY = { fullHeight -> (fullHeight * 0.35f).toInt() }
+        ) + fadeOut(
+            animationSpec = tween(durationMillis = previewExitMs, easing = FastOutSlowInEasing)
+        ) + scaleOut(
+            targetScale = 0.94f,
+            animationSpec = tween(durationMillis = previewExitMs, easing = FastOutSlowInEasing)
         )
+    ) {
+        val activeState = previewState ?: lastRenderedPreviewState
+        if (activeState != null) {
+            val currentBookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+            val activePreviewFile = activeState.currentFile
+            val isPreviewBookmarked = remember(currentBookmarks, activePreviewFile.uriOrPath) {
+                currentBookmarks.any { it.uriOrPath == activePreviewFile.uriOrPath }
+            }
+            FilePreviewScreen(
+                state = activeState,
+                musicSettings = settings.musicPlayerSettings,
+                translucentQueueSheets = settings.translucentQueueSheets,
+                playerSheetTransparency = settings.playerSheetTransparency,
+                onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
+                animationSpeed = settings.animationSpeed,
+                onDismiss = { viewModel.closePreviewDialog() },
+                onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) },
+                onSaveTextContent = { item, newText -> viewModel.saveEditedTextFile(item, newText) },
+                onLoadArchiveImage = { entry ->
+                    activeState.archiveContext?.let { ctx ->
+                        viewModel.getOrExtractArchiveEntry(ctx.archiveRef, entry)
+                    }
+                },
+                onPreviousMedia = { viewModel.previewPreviousMedia() },
+                onNextMedia = { viewModel.previewNextMedia() },
+                onSelectMedia = { viewModel.previewMediaAt(it) },
+                isFavorite = isPreviewBookmarked,
+                onToggleFavorite = { item -> viewModel.toggleBookmark(item) },
+                onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) },
+                onNavigateToSettings = {
+                    viewModel.closePreviewDialog()
+                    viewModel.navigateToDestination(OpenFileDestination.SETTINGS)
+                },
+                pdfPageWiseZoom = settings.pdfPageWiseZoom,
+                onTogglePdfPageWiseZoom = { viewModel.setPdfPageWiseZoom(it) },
+                dictionaryEngine = viewModel.dictionaryEngine,
+                onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
+                onImageEdited = { savedFile, overwrote -> viewModel.onEditedImageSaved(savedFile, overwrote) }
+            )
+        }
     }
 
     // Multi-Photo Studio Sheet (Convert to PDF, Collage, Stitch, Contact Sheet, Convert, Rotate, Filter, Watermark)
@@ -786,6 +829,7 @@ private fun MainScaffoldContent(
     onDismissUndo: () -> Unit,
     mediaPlaybackController: com.example.core.media.MediaPlaybackController,
     musicPlayerSettings: com.example.core.datastore.MusicPlayerCustomSettings = com.example.core.datastore.MusicPlayerCustomSettings(),
+    animationSpeed: Float = 1.0f,
     onExpandMedia: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -996,7 +1040,8 @@ private fun MainScaffoldContent(
                         onDismiss = {
                             mediaPlaybackController.stop()
                         },
-                        musicSettings = musicPlayerSettings
+                        musicSettings = musicPlayerSettings,
+                        animationSpeed = animationSpeed
                     )
                 }
             }
@@ -1399,6 +1444,8 @@ private fun DestinationRouter(
                 onFolderCollagePreviewsChange = { viewModel.setFolderCollagePreviews(it) },
                 onAnimatedVideoThumbnailsChange = { viewModel.setAnimatedVideoThumbnails(it) },
                 onTranslucentQueueSheetsChange = { viewModel.setTranslucentQueueSheets(it) },
+                onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
+                onAnimationSpeedChange = { viewModel.setAnimationSpeed(it) },
                 onShowHiddenChange = { viewModel.setShowHiddenFiles(it) },
                 onAutoClearCacheChange = { viewModel.setAutoClearCacheOnExit(it) },
                 onClearCache = { viewModel.clearAppCache() },

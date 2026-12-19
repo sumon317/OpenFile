@@ -9,6 +9,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.graphicsLayer
+import com.example.core.datastore.PlayerUiTuning
+import kotlinx.coroutines.launch
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -78,7 +85,8 @@ fun MiniPlayer(
     controller: MediaPlaybackController,
     onExpand: () -> Unit,
     onDismiss: () -> Unit,
-    musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
+    musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings(),
+    animationSpeed: Float = PlayerUiTuning.DEFAULT_ANIMATION_SPEED
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -121,6 +129,11 @@ fun MiniPlayer(
         MusicSwipePhysics.horizontalThresholdDp(musicSettings.horizontalSwipeSensitivity).dp.toPx()
     }
 
+    val coroutineScope = rememberCoroutineScope()
+    val dragOffsetY = remember { Animatable(0f) }
+    val dragOffsetX = remember { Animatable(0f) }
+    val animDurationMs = PlayerUiTuning.scaledDurationMs(260, animationSpeed)
+
     val swipeModifier = if (musicSettings.swipeGesturesEnabled &&
         (musicSettings.swipeVerticalEnabled || musicSettings.swipeHorizontalEnabled)
     ) {
@@ -129,7 +142,8 @@ fun MiniPlayer(
             musicSettings.swipeVerticalEnabled,
             musicSettings.swipeHorizontalEnabled,
             verticalThresholdPx,
-            horizontalThresholdPx
+            horizontalThresholdPx,
+            animDurationMs
         ) {
             var totalDragX = 0f
             var totalDragY = 0f
@@ -141,6 +155,12 @@ fun MiniPlayer(
                 onDragCancel = {
                     totalDragX = 0f
                     totalDragY = 0f
+                    coroutineScope.launch {
+                        dragOffsetY.animateTo(0f, tween(animDurationMs.coerceAtLeast(16), easing = FastOutSlowInEasing))
+                    }
+                    coroutineScope.launch {
+                        dragOffsetX.animateTo(0f, tween(animDurationMs.coerceAtLeast(16), easing = FastOutSlowInEasing))
+                    }
                 },
                 onDragEnd = {
                     val s = currentSettings
@@ -160,10 +180,36 @@ fun MiniPlayer(
                     }
                     totalDragX = 0f
                     totalDragY = 0f
+                    coroutineScope.launch {
+                        dragOffsetY.animateTo(
+                            0f,
+                            if (animDurationMs == 0) tween(0) else spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
+                    coroutineScope.launch {
+                        dragOffsetX.animateTo(
+                            0f,
+                            if (animDurationMs == 0) tween(0) else spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
                 },
                 onDrag = { _, dragAmount ->
                     totalDragX += dragAmount.x
                     totalDragY += dragAmount.y
+                    val s = currentSettings
+                    if (s.swipeVerticalEnabled && kotlin.math.abs(totalDragY) >= kotlin.math.abs(totalDragX)) {
+                        val dampedY = (totalDragY * 0.45f).coerceIn(-96f, 48f)
+                        coroutineScope.launch { dragOffsetY.snapTo(dampedY) }
+                    } else if (s.swipeHorizontalEnabled) {
+                        val dampedX = (totalDragX * 0.35f).coerceIn(-72f, 72f)
+                        coroutineScope.launch { dragOffsetX.snapTo(dampedX) }
+                    }
                 }
             )
         }
@@ -173,16 +219,28 @@ fun MiniPlayer(
 
     AnimatedVisibility(
         visible = showMiniPlayer,
-        enter = expandVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-        exit = shrinkVertically(animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeOut(),
+        enter = expandVertically(
+            animationSpec = tween(durationMillis = animDurationMs, easing = FastOutSlowInEasing)
+        ) + fadeIn(animationSpec = tween(durationMillis = animDurationMs)),
+        exit = shrinkVertically(
+            animationSpec = tween(durationMillis = animDurationMs, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = animDurationMs)),
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize()
+            .animateContentSize(animationSpec = tween(durationMillis = animDurationMs, easing = FastOutSlowInEasing))
     ) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 4.dp)
+                .graphicsLayer {
+                    translationY = dragOffsetY.value
+                    translationX = dragOffsetX.value
+                    val liftProgress = (-dragOffsetY.value / 96f).coerceIn(0f, 1f)
+                    val s = 1f + (liftProgress * 0.03f)
+                    scaleX = s
+                    scaleY = s
+                }
                 .then(swipeModifier)
                 .clickable(onClick = onExpand)
                 .height(72.dp)

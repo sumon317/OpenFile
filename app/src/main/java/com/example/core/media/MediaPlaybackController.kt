@@ -549,6 +549,9 @@ object MediaPlaybackStateHolder {
     private val _isServiceRunning = MutableStateFlow(false)
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
     private val _shuffleMode = MutableStateFlow(0)
+    private val _shuffleOrder = MutableStateFlow<List<Int>>(emptyList())
+    @Volatile
+    private var shufflePlaylistSignature: String = ""
     private val _playbackSpeed = MutableStateFlow(1.0f)
     private val _playbackError = MutableStateFlow<String?>(null)
     private val _sleepTimerMinutes = MutableStateFlow(0)
@@ -563,6 +566,7 @@ object MediaPlaybackStateHolder {
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
     val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
     val shuffleMode: StateFlow<Int> = _shuffleMode.asStateFlow()
+    val shuffleOrder: StateFlow<List<Int>> = _shuffleOrder.asStateFlow()
     val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
     val sleepTimerMinutes: StateFlow<Int> = _sleepTimerMinutes.asStateFlow()
@@ -681,12 +685,131 @@ object MediaPlaybackStateHolder {
         }
     }
 
+    private fun playlistSignatureOf(pl: List<FileReference>): String =
+        if (pl.isEmpty()) "" else "${pl.size}:${pl.first().uriOrPath}|${pl.last().uriOrPath}|${pl.hashCode()}"
+
+    private fun isValidShuffleOrder(order: List<Int>, playlistSize: Int): Boolean {
+        if (order.size != playlistSize) return false
+        val seen = BooleanArray(playlistSize)
+        for (idx in order) {
+            if (idx !in 0 until playlistSize || seen[idx]) return false
+            seen[idx] = true
+        }
+        return true
+    }
+
+    /**
+     * Ensures a persistent shuffled permutation exists for [playlist] when shuffle is active.
+     * The first time shuffle is enabled (or when the playlist changes), builds a Fisher-Yates
+     * permutation anchored with [currentIndex] at position 0 so Next and Previous traverse a
+     * stable, reversible playback history rather than picking a new random track every skip.
+     */
+    fun ensureShuffleOrder(
+        playlist: List<FileReference>,
+        currentIndex: Int,
+        forceRebuild: Boolean = false,
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): List<Int> {
+        if (playlist.isEmpty()) {
+            _shuffleOrder.value = emptyList()
+            shufflePlaylistSignature = ""
+            return emptyList()
+        }
+        val sig = playlistSignatureOf(playlist)
+        val existing = _shuffleOrder.value
+        if (!forceRebuild && sig == shufflePlaylistSignature && isValidShuffleOrder(existing, playlist.size)) {
+            return existing
+        }
+        val safeCurrent = currentIndex.coerceIn(0, playlist.lastIndex)
+        val remaining = (0 until playlist.size).filter { it != safeCurrent }.shuffled(random)
+        val generated = buildList(playlist.size) {
+            add(safeCurrent)
+            addAll(remaining)
+        }
+        shufflePlaylistSignature = sig
+        _shuffleOrder.value = generated
+        return generated
+    }
+
+    /**
+     * Returns playlist indices in the active playback order: persisted shuffle order when
+     * shuffle is ON, or sequential `0..lastIndex` when shuffle is OFF.
+     */
+    fun orderedIndicesForDisplay(playlist: List<FileReference>, currentIndex: Int): List<Int> {
+        if (playlist.isEmpty()) return emptyList()
+        return if (_shuffleMode.value == 1 && playlist.size > 1) {
+            ensureShuffleOrder(playlist, currentIndex)
+        } else {
+            playlist.indices.toList()
+        }
+    }
+
+    /**
+     * Resolves the next playlist index using the persisted shuffle order when shuffle is ON.
+     * Returns -1 when playback should stop at the end of the queue.
+     */
+    fun computeNextIndexInSession(
+        playlist: List<FileReference>,
+        currentIndex: Int,
+        repeatModeVal: Int = _repeatMode.value,
+        shuffleModeVal: Int = _shuffleMode.value,
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): Int {
+        if (playlist.isEmpty()) return -1
+        val safeCur = currentIndex.coerceIn(0, playlist.lastIndex)
+        if (shuffleModeVal == 1 && playlist.size > 1) {
+            val order = ensureShuffleOrder(playlist, safeCur, random = random)
+            val pos = order.indexOf(safeCur).coerceAtLeast(0)
+            return when {
+                pos + 1 < order.size -> order[pos + 1]
+                repeatModeVal == Player.REPEAT_MODE_ALL -> order.first()
+                else -> -1
+            }
+        }
+        val next = safeCur + 1
+        return when {
+            next < playlist.size -> next
+            repeatModeVal == Player.REPEAT_MODE_ALL -> 0
+            else -> -1
+        }
+    }
+
+    /**
+     * Resolves the previous playlist index using the persisted shuffle order when shuffle is ON,
+     * so pressing Previous after Next returns to the exact track that was just played.
+     */
+    fun computePreviousIndexInSession(
+        playlist: List<FileReference>,
+        currentIndex: Int,
+        repeatModeVal: Int = _repeatMode.value,
+        shuffleModeVal: Int = _shuffleMode.value,
+        random: kotlin.random.Random = kotlin.random.Random.Default
+    ): Int {
+        if (playlist.isEmpty()) return -1
+        val safeCur = currentIndex.coerceIn(0, playlist.lastIndex)
+        if (shuffleModeVal == 1 && playlist.size > 1) {
+            val order = ensureShuffleOrder(playlist, safeCur, random = random)
+            val pos = order.indexOf(safeCur).coerceAtLeast(0)
+            return when {
+                pos > 0 -> order[pos - 1]
+                repeatModeVal == Player.REPEAT_MODE_ALL -> order.last()
+                else -> -1
+            }
+        }
+        val prev = safeCur - 1
+        return when {
+            prev >= 0 -> prev
+            repeatModeVal == Player.REPEAT_MODE_ALL -> playlist.lastIndex
+            else -> -1
+        }
+    }
+
     fun skipNext(context: Context? = _appContext): Boolean {
         val pl = _playlist.value
         if (pl.isEmpty()) return false
         val curIdx = resolveCurrentPlaylistIndex(pl)
-        val nextIndex = computeNextIndex(
-            playlistSize = pl.size,
+        val nextIndex = computeNextIndexInSession(
+            playlist = pl,
             currentIndex = curIdx,
             repeatModeVal = _repeatMode.value,
             shuffleModeVal = _shuffleMode.value
@@ -720,17 +843,17 @@ object MediaPlaybackStateHolder {
             return true
         }
         val curIdx = resolveCurrentPlaylistIndex(pl)
-        var prevIndex = curIdx - 1
-        if (prevIndex < 0) {
-            if (_repeatMode.value == Player.REPEAT_MODE_ALL) {
-                prevIndex = pl.size - 1
-            } else {
-                updateCurrentPosition(0L)
-                runOnMain { runCatching { _exoPlayer?.seekTo(0L) } }
-                return false
-            }
+        val prevIndex = computePreviousIndexInSession(
+            playlist = pl,
+            currentIndex = curIdx,
+            repeatModeVal = _repeatMode.value,
+            shuffleModeVal = _shuffleMode.value
+        )
+        if (prevIndex !in pl.indices) {
+            updateCurrentPosition(0L)
+            runOnMain { runCatching { _exoPlayer?.seekTo(0L) } }
+            return false
         }
-        if (prevIndex !in pl.indices) return false
         val prevFile = pl[prevIndex]
         loadAndPlayTrack(context, prevFile, pl, prevIndex)
         return true
@@ -765,10 +888,13 @@ object MediaPlaybackStateHolder {
 
         val pl = _playlist.value
         val curIdx = resolveCurrentPlaylistIndex(pl)
-        val hasNext = repeatVal == Player.REPEAT_MODE_ALL ||
-            (_shuffleMode.value == 1 && pl.size > 1) ||
-            (curIdx in 0 until pl.size - 1)
-        return if (hasNext) {
+        val nextIdx = computeNextIndexInSession(
+            playlist = pl,
+            currentIndex = curIdx,
+            repeatModeVal = repeatVal,
+            shuffleModeVal = _shuffleMode.value
+        )
+        return if (nextIdx in pl.indices) {
             skipNext(context)
         } else {
             updateIsPlaying(false)
@@ -809,12 +935,33 @@ object MediaPlaybackStateHolder {
     fun updateDuration(value: Long) { _duration.value = value }
     fun updateCurrentFile(value: FileReference?) { _currentFile.value = value }
     fun updatePlaylist(items: List<FileReference>, index: Int) {
+        val safeIdx = index.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        val newSig = playlistSignatureOf(items)
+        val changed = newSig != shufflePlaylistSignature
         _playlist.value = items
-        _playlistIndex.value = index.coerceIn(0, (items.size - 1).coerceAtLeast(0))
+        _playlistIndex.value = safeIdx
+        if (changed) {
+            if (_shuffleMode.value == 1 && items.size > 1) {
+                ensureShuffleOrder(items, safeIdx, forceRebuild = true)
+            } else {
+                _shuffleOrder.value = emptyList()
+                shufflePlaylistSignature = newSig
+            }
+        }
     }
     fun updateServiceRunning(running: Boolean) { _isServiceRunning.value = running }
     fun updateRepeatMode(value: Int) { _repeatMode.value = value }
-    fun updateShuffleMode(value: Int) { _shuffleMode.value = value }
+    fun updateShuffleMode(value: Int) {
+        val previous = _shuffleMode.value
+        _shuffleMode.value = value
+        val pl = _playlist.value
+        if (value == 1 && pl.size > 1) {
+            val curIdx = resolveCurrentPlaylistIndex(pl)
+            ensureShuffleOrder(pl, curIdx, forceRebuild = (previous != 1 || _shuffleOrder.value.size != pl.size))
+        } else if (value == 0) {
+            _shuffleOrder.value = emptyList()
+        }
+    }
     fun updatePlaybackSpeed(value: Float) { _playbackSpeed.value = value }
     fun updatePlaybackError(value: String?) { _playbackError.value = value }
     fun setSleepTimer(minutes: Int) {

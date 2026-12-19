@@ -86,6 +86,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import com.example.core.media.EqualizerBand
+import com.example.core.datastore.PlayerUiTuning
 import com.example.core.media.EqualizerEngine
 import com.example.core.media.EqualizerPreset
 import com.example.core.media.EqualizerUiState
@@ -96,15 +97,20 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EqualizerStudioSheet(
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY
 ) {
     val eqState by EqualizerEngine.state.collectAsState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val surfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
+    val scrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF14161B),
+        containerColor = Color(0xFF14161B).copy(alpha = surfaceAlpha),
+        scrimColor = Color.Black.copy(alpha = scrimAlpha),
         contentColor = Color.White
     ) {
         Column(
@@ -511,9 +517,13 @@ fun SynchronizedLyricsSheet(
     lyrics: List<LrcLine>,
     currentPositionMs: Long,
     onSeekTo: (Long) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val surfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
+    val scrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
@@ -534,7 +544,8 @@ fun SynchronizedLyricsSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121418),
+        containerColor = Color(0xFF121418).copy(alpha = surfaceAlpha),
+        scrimColor = Color.Black.copy(alpha = scrimAlpha),
         contentColor = Color.White
     ) {
         Column(

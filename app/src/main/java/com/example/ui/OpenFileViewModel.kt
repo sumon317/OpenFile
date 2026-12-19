@@ -4730,6 +4730,21 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsStore.setTranslucentQueueSheets(enabled) }
     }
 
+    fun setPlayerSheetTransparency(transparency: Float) {
+        val clamped = com.example.core.datastore.PlayerUiTuning.clampTransparency(transparency)
+        _settings.value = _settings.value.copy(
+            playerSheetTransparency = clamped,
+            translucentQueueSheets = clamped > 0.01f
+        )
+        viewModelScope.launch { settingsStore.setPlayerSheetTransparency(clamped) }
+    }
+
+    fun setAnimationSpeed(speed: Float) {
+        val clamped = com.example.core.datastore.PlayerUiTuning.clampAnimationSpeed(speed)
+        _settings.value = _settings.value.copy(animationSpeed = clamped)
+        viewModelScope.launch { settingsStore.setAnimationSpeed(clamped) }
+    }
+
     fun setConfirmBeforeDelete(enabled: Boolean) {
         _settings.value = _settings.value.copy(confirmBeforeDelete = enabled)
         viewModelScope.launch { settingsStore.setConfirmBeforeDelete(enabled) }

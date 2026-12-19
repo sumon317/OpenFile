@@ -71,7 +71,7 @@ object CastController {
     /** True when a Cast device is connected. Must be called from the main thread. */
     fun isConnected(context: Context): Boolean =
         runCatching {
-            val castContext = CastContext.getSharedInstance(context)
+            val castContext = CastContext.getSharedInstance(context.applicationContext)
             ensureSessionCleanupListener(castContext)
             castContext.sessionManager.currentCastSession?.isConnected == true
         }.getOrDefault(false)
@@ -84,17 +84,39 @@ object CastController {
         return fileRef.extension.lowercase() in AUDIO_EXTENSIONS
     }
 
+    private val CAST_EXTENSION_MIME_MAP = mapOf(
+        "mp4" to "video/mp4",
+        "m4v" to "video/mp4",
+        "mkv" to "video/x-matroska",
+        "webm" to "video/webm",
+        "mov" to "video/quicktime",
+        "avi" to "video/x-msvideo",
+        "ts" to "video/mp2t",
+        "3gp" to "video/3gpp",
+        "mp3" to "audio/mpeg",
+        "m4a" to "audio/mp4",
+        "aac" to "audio/aac",
+        "flac" to "audio/flac",
+        "wav" to "audio/wav",
+        "ogg" to "audio/ogg",
+        "opus" to "audio/ogg"
+    )
+
     /** Resolves an appropriate MIME type for casting [fileRef]. */
     fun resolveCastMimeType(fileRef: FileReference): String {
-        if (fileRef.mimeType.isNotBlank() && fileRef.mimeType != "*/*") {
-            return fileRef.mimeType
+        val declared = fileRef.mimeType.trim()
+        if (declared.isNotBlank() && declared != "*/*" && declared != "application/octet-stream") {
+            return declared
         }
+        val ext = fileRef.extension.lowercase().trimStart('.')
+            .ifBlank { fileRef.displayName.substringAfterLast('.', "").lowercase() }
+        CAST_EXTENSION_MIME_MAP[ext]?.let { return it }
         return if (isAudioMedia(fileRef)) "audio/mpeg" else "video/mp4"
     }
 
     /** Reads the current Cast session and remote playback status (call on main thread). */
     fun queryRemoteState(context: Context): CastRemoteState = runCatching {
-        val castContext = CastContext.getSharedInstance(context)
+        val castContext = CastContext.getSharedInstance(context.applicationContext)
         ensureSessionCleanupListener(castContext)
         val session = castContext.sessionManager.currentCastSession
         if (session == null || !session.isConnected) {
@@ -120,7 +142,7 @@ object CastController {
 
     fun togglePlayPause(context: Context) {
         runCatching {
-            val client = CastContext.getSharedInstance(context)
+            val client = CastContext.getSharedInstance(context.applicationContext)
                 .sessionManager.currentCastSession?.remoteMediaClient ?: return
             if (client.isPlaying) client.pause() else client.play()
         }
@@ -128,7 +150,7 @@ object CastController {
 
     fun seekTo(context: Context, positionMs: Long) {
         runCatching {
-            val client = CastContext.getSharedInstance(context)
+            val client = CastContext.getSharedInstance(context.applicationContext)
                 .sessionManager.currentCastSession?.remoteMediaClient ?: return
             val opts = MediaSeekOptions.Builder()
                 .setPosition(positionMs.coerceAtLeast(0L))
@@ -139,7 +161,7 @@ object CastController {
 
     fun seekBy(context: Context, deltaMs: Long) {
         runCatching {
-            val client = CastContext.getSharedInstance(context)
+            val client = CastContext.getSharedInstance(context.applicationContext)
                 .sessionManager.currentCastSession?.remoteMediaClient ?: return
             val duration = (client.mediaInfo?.streamDuration ?: Long.MAX_VALUE).coerceAtLeast(0L)
             val target = (client.approximateStreamPosition + deltaMs).coerceIn(0L, duration)
@@ -150,7 +172,7 @@ object CastController {
 
     fun stopPlayback(context: Context) {
         runCatching {
-            CastContext.getSharedInstance(context)
+            CastContext.getSharedInstance(context.applicationContext)
                 .sessionManager.currentCastSession?.remoteMediaClient?.stop()
         }
         stopServer()
@@ -158,7 +180,7 @@ object CastController {
 
     fun disconnect(context: Context) {
         runCatching {
-            CastContext.getSharedInstance(context)
+            CastContext.getSharedInstance(context.applicationContext)
                 .sessionManager.endCurrentSession(true)
         }
         stopServer()
@@ -167,7 +189,7 @@ object CastController {
     private val excludedInterfacePrefixes = listOf(
         "tun", "tap", "ppp", "rmnet", "ccmni", "v4-rmnet", "dummy", "docker", "br-"
     )
-    private val preferredInterfacePrefixes = listOf("wlan", "eth", "en", "ap")
+    private val preferredInterfacePrefixes = listOf("wlan", "swlan", "softap", "eth", "en", "ap")
 
     /** This device's LAN IPv4 address that the TV can reach (preferring Wi-Fi/Ethernet). */
     fun localIpv4Address(): String? = runCatching {

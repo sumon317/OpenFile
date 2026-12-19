@@ -38,6 +38,12 @@ import com.example.core.media.CoverArtPalette
 import com.example.core.media.CoverArtThemeEngine
 import com.example.core.media.VideoResumeStore
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.datastore.PlayerUiTuning
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -142,6 +148,7 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.VolumeOff
@@ -544,6 +551,9 @@ fun AudioPlayerPreview(
     playlist: List<FileReference> = emptyList(),
     musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings(),
     translucentQueueSheets: Boolean = true,
+    playerSheetTransparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
+    onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
+    animationSpeed: Float = PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -560,6 +570,10 @@ fun AudioPlayerPreview(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val audioSurfaceAlpha = PlayerUiTuning.surfaceAlpha(translucentQueueSheets, playerSheetTransparency)
+    val audioScrimAlpha = PlayerUiTuning.scrimAlpha(translucentQueueSheets, playerSheetTransparency)
+    val audioAnimDurationMs = PlayerUiTuning.scaledDurationMs(260, animationSpeed)
+    val persistedShuffleOrder by MediaPlaybackStateHolder.shuffleOrder.collectAsStateWithLifecycle()
 
     val themePreset = musicSettings.playerTheme
     val baseThemeAccent = Color(themePreset.accentColor)
@@ -951,19 +965,24 @@ fun AudioPlayerPreview(
         }
     }
 
-    // Skip Navigation Handlers
+    // Skip Navigation Handlers (uses persisted shuffle sequence so Next -> Prev returns to the exact previous song)
     val handleSkipNext: () -> Unit = {
         currentPositionMs = 0L
-        if (isShuffleEnabled && effectivePlaylist.size > 1) {
-            val candidates = effectivePlaylist.filter { !it.matchesMedia(file) }
-            val nextRandom = candidates.randomOrNull()
-            if (nextRandom != null) {
-                onSelectMedia?.invoke(nextRandom)
-            }
-        } else if (currentIdx < effectivePlaylist.size - 1) {
-            if (onNext != null) onNext() else onSelectMedia?.invoke(effectivePlaylist[currentIdx + 1])
-        } else if (audioRepeatMode == AudioRepeatMode.ALL && effectivePlaylist.isNotEmpty()) {
-            onSelectMedia?.invoke(effectivePlaylist.first())
+        val repeatVal = when (audioRepeatMode) {
+            AudioRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            AudioRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            AudioRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        }
+        val nextIdx = MediaPlaybackStateHolder.computeNextIndexInSession(
+            playlist = effectivePlaylist,
+            currentIndex = currentIdx,
+            repeatModeVal = repeatVal,
+            shuffleModeVal = if (isShuffleEnabled) 1 else 0
+        )
+        if (nextIdx in effectivePlaylist.indices && onSelectMedia != null) {
+            onSelectMedia.invoke(effectivePlaylist[nextIdx])
+        } else if (!isShuffleEnabled && currentIdx < effectivePlaylist.size - 1 && onNext != null) {
+            onNext()
         } else {
             exoPlayer.seekTo(0L)
             currentPositionMs = 0L
@@ -974,15 +993,26 @@ fun AudioPlayerPreview(
 
     val handleSkipPrevious: () -> Unit = {
         val curPos = exoPlayer.currentPosition
-        if (curPos > 3000L || (!canGoPrevious && onPrevious == null)) {
+        val repeatVal = when (audioRepeatMode) {
+            AudioRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            AudioRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            AudioRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        }
+        val prevIdx = MediaPlaybackStateHolder.computePreviousIndexInSession(
+            playlist = effectivePlaylist,
+            currentIndex = currentIdx,
+            repeatModeVal = repeatVal,
+            shuffleModeVal = if (isShuffleEnabled) 1 else 0
+        )
+        if (curPos > 3000L) {
             exoPlayer.seekTo(0L)
             currentPositionMs = 0L
             MediaPlaybackStateHolder.updateCurrentPosition(0L)
             exoPlayer.play()
-        } else if (currentIdx > 0) {
+        } else if (prevIdx in effectivePlaylist.indices && onSelectMedia != null) {
             currentPositionMs = 0L
-            if (onPrevious != null) onPrevious() else onSelectMedia?.invoke(effectivePlaylist[currentIdx - 1])
-        } else if (hasPrevious && onPrevious != null) {
+            onSelectMedia.invoke(effectivePlaylist[prevIdx])
+        } else if (!isShuffleEnabled && hasPrevious && onPrevious != null) {
             currentPositionMs = 0L
             onPrevious()
         } else {
@@ -1170,12 +1200,24 @@ fun AudioPlayerPreview(
         )
     }
 
-    // Next Track label text
-    val nextTrackTitle = when {
-        isShuffleEnabled && effectivePlaylist.size > 1 -> "Next • Shuffle Queue"
-        currentIdx + 1 in effectivePlaylist.indices -> "Next • " + effectivePlaylist[currentIdx + 1].displayName.substringBeforeLast('.')
-        audioRepeatMode == AudioRepeatMode.ALL && effectivePlaylist.isNotEmpty() -> "Next • " + effectivePlaylist.first().displayName.substringBeforeLast('.')
-        else -> null
+    // Next Track label text (reflects persisted shuffle order when Shuffle is ON)
+    val nextTrackTitle = remember(effectivePlaylist, currentIdx, isShuffleEnabled, audioRepeatMode, persistedShuffleOrder) {
+        val repeatVal = when (audioRepeatMode) {
+            AudioRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            AudioRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+            AudioRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        }
+        val nextIdx = MediaPlaybackStateHolder.computeNextIndexInSession(
+            playlist = effectivePlaylist,
+            currentIndex = currentIdx,
+            repeatModeVal = repeatVal,
+            shuffleModeVal = if (isShuffleEnabled) 1 else 0
+        )
+        if (nextIdx in effectivePlaylist.indices) {
+            "Next • " + effectivePlaylist[nextIdx].displayName.substringBeforeLast('.')
+        } else {
+            null
+        }
     }
 
     // Seek Bar Progress
@@ -1253,7 +1295,7 @@ fun AudioPlayerPreview(
                         )
                     }
                 }
-                CastToTvButton(file = file, tint = Color.White)
+                CastToTvButton(file = file, tint = Color.White, containerColor = Color(0xFF1E1F28).copy(alpha = audioSurfaceAlpha))
                 Box {
                     IconButton(
                         onClick = { showMoreMenu = true },
@@ -1269,7 +1311,7 @@ fun AudioPlayerPreview(
                     DropdownMenu(
                         expanded = showMoreMenu,
                         onDismissRequest = { showMoreMenu = false },
-                        containerColor = themeSurface
+                        containerColor = themeSurface.copy(alpha = audioSurfaceAlpha)
                     ) {
                         DropdownMenuItem(
                             text = { Text("Volume", color = Color.White) },
@@ -1789,8 +1831,11 @@ fun AudioPlayerPreview(
     val currentHandleSkipPrevious by rememberUpdatedState(handleSkipPrevious)
     val currentOnDismiss by rememberUpdatedState(onDismiss)
 
+    val playerSwipeScope = rememberCoroutineScope()
+    val dragDismissOffsetY = remember { Animatable(0f) }
+
     val verticalPlayerSwipeModifier = if (musicSettings.swipeGesturesEnabled && musicSettings.swipeVerticalEnabled) {
-        Modifier.pointerInput(verticalSwipeThresholdPx) {
+        Modifier.pointerInput(verticalSwipeThresholdPx, audioAnimDurationMs) {
             var totalDragY = 0f
             var handled = false
             detectVerticalDragGestures(
@@ -1808,14 +1853,33 @@ fun AudioPlayerPreview(
                     }
                     totalDragY = 0f
                     handled = false
+                    playerSwipeScope.launch {
+                        dragDismissOffsetY.animateTo(
+                            0f,
+                            if (audioAnimDurationMs == 0) tween(0) else spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            )
+                        )
+                    }
                 },
                 onDragCancel = {
                     totalDragY = 0f
                     handled = false
+                    playerSwipeScope.launch {
+                        dragDismissOffsetY.animateTo(
+                            0f,
+                            tween(audioAnimDurationMs.coerceAtLeast(16), easing = FastOutSlowInEasing)
+                        )
+                    }
                 },
                 onVerticalDrag = { _, dragAmount ->
                     totalDragY += dragAmount
-                    if (!handled && kotlin.math.abs(totalDragY) >= verticalSwipeThresholdPx * 1.15f) {
+                    if (totalDragY > 0f && !handled) {
+                        val damped = (totalDragY * 0.65f).coerceIn(0f, 420f)
+                        playerSwipeScope.launch { dragDismissOffsetY.snapTo(damped) }
+                    }
+                    if (!handled && kotlin.math.abs(totalDragY) >= verticalSwipeThresholdPx * 1.35f) {
                         handled = true
                         if (totalDragY < 0f) {
                             showQueueSheet = true
@@ -1856,6 +1920,15 @@ fun AudioPlayerPreview(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                val offsetY = dragDismissOffsetY.value.coerceAtLeast(0f)
+                translationY = offsetY
+                val dismissProgress = (offsetY / 680f).coerceIn(0f, 1f)
+                val s = 1f - (dismissProgress * 0.06f)
+                scaleX = s
+                scaleY = s
+                alpha = 1f - (dismissProgress * 0.22f)
+            }
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
@@ -2370,10 +2443,24 @@ fun AudioPlayerPreview(
         }
     }
 
-    // --- ModalBottomSheet: Interactive Queue (#12 thumbnails + #13 translucent styling) ---
+    // --- ModalBottomSheet: Interactive Queue (persisted shuffle order, auto-scroll to active track, configurable transparency) ---
     if (showQueueSheet) {
-        val queueContainerColor = if (translucentQueueSheets) Color(0xD916171E) else Color(0xFF16171B)
-        val queueScrimColor = if (translucentQueueSheets) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.65f)
+        val queueContainerColor = Color(0xFF16171E).copy(alpha = audioSurfaceAlpha)
+        val queueScrimColor = Color.Black.copy(alpha = audioScrimAlpha)
+        val displayPlaylist = remember(effectivePlaylist, currentIdx, isShuffleEnabled, persistedShuffleOrder) {
+            val orderedIndices = MediaPlaybackStateHolder.orderedIndicesForDisplay(effectivePlaylist, currentIdx)
+            orderedIndices.mapNotNull { idx -> effectivePlaylist.getOrNull(idx) }
+        }
+        val activeDisplayIdx = remember(displayPlaylist, file.uriOrPath) {
+            displayPlaylist.indexOfFirst { it.matchesMedia(file) }.coerceAtLeast(0)
+        }
+        val queueListState = rememberLazyListState()
+        LaunchedEffect(showQueueSheet, activeDisplayIdx, isShuffleEnabled, displayPlaylist.size) {
+            if (showQueueSheet && displayPlaylist.isNotEmpty() && activeDisplayIdx in displayPlaylist.indices) {
+                val targetIndex = (activeDisplayIdx - 1).coerceAtLeast(0)
+                runCatching { queueListState.scrollToItem(targetIndex) }
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = { showQueueSheet = false },
             containerColor = queueContainerColor,
@@ -2401,7 +2488,7 @@ fun AudioPlayerPreview(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "Now Playing & Queue",
                             style = MaterialTheme.typography.titleMedium,
@@ -2409,10 +2496,33 @@ fun AudioPlayerPreview(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "${effectivePlaylist.size} tracks",
+                            text = buildString {
+                                append("${displayPlaylist.size} tracks")
+                                if (isShuffleEnabled) append(" • Shuffled (#${activeDisplayIdx + 1})")
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = Color(0xFFB4B8C8)
                         )
+                    }
+                    if (onPlayerSheetTransparencyChange != null) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .clickable {
+                                    onPlayerSheetTransparencyChange(
+                                        PlayerUiTuning.nextTransparencyPreset(translucentQueueSheets, playerSheetTransparency)
+                                    )
+                                }
+                        ) {
+                            Text(
+                                text = PlayerUiTuning.transparencyLabel(translucentQueueSheets, playerSheetTransparency),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                     IconButton(onClick = { showQueueSheet = false }) {
                         Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.LightGray)
@@ -2421,11 +2531,14 @@ fun AudioPlayerPreview(
 
                 HorizontalDivider(color = Color.White.copy(alpha = if (translucentQueueSheets) 0.14f else 0.10f))
 
-                LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-                    itemsIndexed(effectivePlaylist, key = { idx, it -> "${idx}_${it.uriOrPath}" }) { index, item ->
+                LazyColumn(
+                    state = queueListState,
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+                ) {
+                    itemsIndexed(displayPlaylist, key = { idx, it -> "${idx}_${it.uriOrPath}" }) { index, item ->
                         val isCurrent = item.matchesMedia(file)
                         Surface(
-                            color = if (isCurrent) themeAccent.copy(alpha = 0.20f) else Color.Transparent,
+                            color = if (isCurrent) themeAccent.copy(alpha = 0.22f) else Color.Transparent,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
@@ -2439,7 +2552,6 @@ fun AudioPlayerPreview(
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // Issue #12: Compact cover art preview with subtle index/playing indicator
                                 Box(
                                     modifier = Modifier.size(44.dp),
                                     contentAlignment = Alignment.Center
@@ -2494,6 +2606,19 @@ fun AudioPlayerPreview(
                                     )
                                 }
                                 if (isCurrent) {
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = themeAccent.copy(alpha = 0.24f),
+                                        modifier = Modifier.padding(end = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isPlaying) "Playing" else "Paused",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = themeAccent,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
                                     Icon(
                                         Icons.Filled.Check,
                                         contentDescription = null,
@@ -2562,7 +2687,7 @@ fun AudioPlayerPreview(
                     Text("Done", color = AudioPurple)
                 }
             },
-            containerColor = Color(0xFF222228)
+            containerColor = Color(0xFF222228).copy(alpha = audioSurfaceAlpha)
         )
     }
 
@@ -2629,7 +2754,7 @@ fun AudioPlayerPreview(
                     Text("Cancel", color = AudioPurple)
                 }
             },
-            containerColor = Color(0xFF222228)
+            containerColor = Color(0xFF222228).copy(alpha = audioSurfaceAlpha)
         )
     }
 
@@ -2677,7 +2802,7 @@ fun AudioPlayerPreview(
                     Text("Cancel", color = AudioPurple)
                 }
             },
-            containerColor = Color(0xFF222228)
+            containerColor = Color(0xFF222228).copy(alpha = audioSurfaceAlpha)
         )
     }
 
@@ -2723,14 +2848,16 @@ fun AudioPlayerPreview(
                     Text("Close", color = AudioPurple)
                 }
             },
-            containerColor = Color(0xFF222228)
+            containerColor = Color(0xFF222228).copy(alpha = audioSurfaceAlpha)
         )
     }
 
     // Studio Equalizer Bottom Sheet
     if (showEqualizerSheet) {
         EqualizerStudioSheet(
-            onDismiss = { showEqualizerSheet = false }
+            onDismiss = { showEqualizerSheet = false },
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency
         )
     }
 
@@ -2747,7 +2874,9 @@ fun AudioPlayerPreview(
                     putExtra(MediaPlaybackForegroundService.EXTRA_POSITION, targetMs)
                 }
             },
-            onDismiss = { showLyricsSheet = false }
+            onDismiss = { showLyricsSheet = false },
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency
         )
     }
 
@@ -2755,6 +2884,9 @@ fun AudioPlayerPreview(
     if (showPlayerSettingsSheet) {
         InPlayerMusicSettingsSheet(
             musicSettings = musicSettings.copy(isVinylMode = isVinylMode),
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency,
+            onTransparencyChange = onPlayerSheetTransparencyChange,
             onSettingsChange = { transform ->
                 val updated = transform(musicSettings.copy(isVinylMode = isVinylMode))
                 isVinylMode = updated.isVinylMode
@@ -2770,6 +2902,9 @@ fun AudioPlayerPreview(
 @Composable
 private fun InPlayerMusicSettingsSheet(
     musicSettings: MusicPlayerCustomSettings,
+    translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
+    onTransparencyChange: ((Float) -> Unit)? = null,
     onSettingsChange: ((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit,
     onNavigateToSettings: (() -> Unit)? = null,
     onDismiss: () -> Unit
@@ -2795,10 +2930,13 @@ private fun InPlayerMusicSettingsSheet(
         inactiveTrackColor = Color.White.copy(alpha = 0.18f)
     )
 
+    val sheetAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
+    val sheetScrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF181A22),
+        containerColor = Color(0xFF181A22).copy(alpha = sheetAlpha),
+        scrimColor = Color.Black.copy(alpha = sheetScrimAlpha),
         contentColor = Color.White
     ) {
         Column(
@@ -2826,6 +2964,37 @@ private fun InPlayerMusicSettingsSheet(
                 }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.LightGray)
+                }
+            }
+
+            if (onTransparencyChange != null) {
+                val effectiveT = PlayerUiTuning.effectiveTransparency(translucent, transparency)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Sheet & Menu Transparency",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White
+                        )
+                        Text(
+                            PlayerUiTuning.transparencyLabel(translucent, transparency),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
+                        )
+                    }
+                    Slider(
+                        value = effectiveT,
+                        onValueChange = onTransparencyChange,
+                        valueRange = PlayerUiTuning.MIN_TRANSPARENCY..PlayerUiTuning.MAX_TRANSPARENCY,
+                        colors = sliderColors,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -3663,6 +3832,9 @@ fun VideoPlayerPreview(
     file: FileReference,
     playlist: List<FileReference> = emptyList(),
     translucentQueueSheets: Boolean = true,
+    playerSheetTransparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
+    onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
+    animationSpeed: Float = PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
@@ -3697,6 +3869,11 @@ fun VideoPlayerPreview(
     var lastSeekTriggeredAtMs by remember { mutableLongStateOf(0L) }
     var seekWatchdogRetried by remember { mutableStateOf(false) }
     var showSpeedMenu by remember { mutableStateOf(false) }
+    var showVideoMoreMenu by remember { mutableStateOf(false) }
+    var isCastDialogOpen by remember { mutableStateOf(false) }
+    val videoSurfaceAlpha = PlayerUiTuning.surfaceAlpha(translucentQueueSheets, playerSheetTransparency)
+    val videoScrimAlpha = PlayerUiTuning.scrimAlpha(translucentQueueSheets, playerSheetTransparency)
+    val videoAnimDurationMs = PlayerUiTuning.scaledDurationMs(220, animationSpeed)
     var showEqualizerSheet by remember { mutableStateOf(false) }
     var isSpeedBoosting by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
@@ -4238,9 +4415,11 @@ fun VideoPlayerPreview(
         onDispose { }
     }
 
-    // Auto-hide controls after 4 seconds of inactivity while playing
-    LaunchedEffect(showControls, isPlaying, isUserSeeking, isControlsLocked, isInPipMode) {
-        if (showControls && isPlaying && !isUserSeeking && !isControlsLocked && !isInPipMode) {
+    // Auto-hide controls after 4 seconds of inactivity while playing (paused while Cast or any player sheet/menu is open)
+    val anyVideoOverlayOpen = isCastDialogOpen || showSubtitleSheet || showPlaylistSheet ||
+        showAudioTrackDialog || showHwInfoDialog || showEqualizerSheet || showSpeedMenu || showVideoMoreMenu
+    LaunchedEffect(showControls, isPlaying, isUserSeeking, isControlsLocked, isInPipMode, anyVideoOverlayOpen) {
+        if (showControls && isPlaying && !isUserSeeking && !isControlsLocked && !isInPipMode && !anyVideoOverlayOpen) {
             delay(4000)
             showControls = false
         }
@@ -4964,7 +5143,14 @@ fun VideoPlayerPreview(
                         }
 
                         // Cast the current video to a TV (opens a device picker when none is connected)
-                        CastToTvButton(file = file)
+                        CastToTvButton(
+                            file = file,
+                            containerColor = Color(0xFF1E1E24).copy(alpha = videoSurfaceAlpha),
+                            onDialogVisibilityChange = { open ->
+                                isCastDialogOpen = open
+                                if (open) showControls = true
+                            }
+                        )
                     }
                 }
 
@@ -5141,7 +5327,8 @@ fun VideoPlayerPreview(
 
                                 DropdownMenu(
                                     expanded = showSpeedMenu,
-                                    onDismissRequest = { showSpeedMenu = false }
+                                    onDismissRequest = { showSpeedMenu = false },
+                                    containerColor = Color(0xFF1E1E24).copy(alpha = videoSurfaceAlpha)
                                 ) {
                                     listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
                                         DropdownMenuItem(
@@ -5332,7 +5519,6 @@ fun VideoPlayerPreview(
 
                         // 6. More Options (3-dots menu containing Open With)
                         if (onOpenExternal != null) {
-                            var showVideoMoreMenu by remember { mutableStateOf(false) }
                             Box {
                                 IconButton(
                                     onClick = { showVideoMoreMenu = true },
@@ -5347,14 +5533,38 @@ fun VideoPlayerPreview(
                                 }
                                 DropdownMenu(
                                     expanded = showVideoMoreMenu,
-                                    onDismissRequest = { showVideoMoreMenu = false }
+                                    onDismissRequest = { showVideoMoreMenu = false },
+                                    containerColor = Color(0xFF1E1E24).copy(alpha = videoSurfaceAlpha)
                                 ) {
+                                    if (onPlayerSheetTransparencyChange != null) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    "Sheet Transparency: ${PlayerUiTuning.transparencyLabel(translucentQueueSheets, playerSheetTransparency)}",
+                                                    color = Color.White
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Tune,
+                                                    contentDescription = null,
+                                                    tint = VideoCoral
+                                                )
+                                            },
+                                            onClick = {
+                                                onPlayerSheetTransparencyChange(
+                                                    PlayerUiTuning.nextTransparencyPreset(translucentQueueSheets, playerSheetTransparency)
+                                                )
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
-                                        text = { Text("Open With...") },
+                                        text = { Text("Open With...", color = Color.White) },
                                         leadingIcon = {
                                             Icon(
                                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                                                contentDescription = null
+                                                contentDescription = null,
+                                                tint = Color.White
                                             )
                                         },
                                         onClick = {
@@ -5556,6 +5766,9 @@ fun VideoPlayerPreview(
             file = file,
             exoPlayer = activePlayer,
             currentTracks = currentTracksSnapshot,
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency,
+            onTransparencyChange = onPlayerSheetTransparencyChange,
             onAttachingSubtitle = { pendingSubtitleAttach = true },
             onPickSubtitleFile = {
                 subtitleFilePicker.launch(arrayOf("*/*"))
@@ -5571,6 +5784,7 @@ fun VideoPlayerPreview(
             currentFile = file,
             playMode = playMode,
             translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency,
             onTogglePlayMode = { newMode ->
                 playMode = newMode
                 exoPlayer?.repeatMode = if (newMode == VideoPlayMode.REPEAT_ONE) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
@@ -5588,6 +5802,8 @@ fun VideoPlayerPreview(
         AudioTrackSelectorDialog(
             exoPlayer = activePlayer,
             currentTracks = currentTracksSnapshot,
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency,
             onDismiss = { showAudioTrackDialog = false }
         )
     }
@@ -5611,6 +5827,8 @@ fun VideoPlayerPreview(
             },
             exoPlayer = activePlayer,
             file = file,
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency,
             onDismiss = { showHwInfoDialog = false }
         )
     }
@@ -5618,7 +5836,9 @@ fun VideoPlayerPreview(
     // --- Studio Equalizer Sheet for Video ---
     if (showEqualizerSheet && !isInPipMode) {
         EqualizerStudioSheet(
-            onDismiss = { showEqualizerSheet = false }
+            onDismiss = { showEqualizerSheet = false },
+            translucent = translucentQueueSheets,
+            transparency = playerSheetTransparency
         )
     }
 }
@@ -5632,6 +5852,9 @@ private fun VideoSubtitleSheet(
     file: FileReference,
     exoPlayer: ExoPlayer,
     currentTracks: Tracks,
+    translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
+    onTransparencyChange: ((Float) -> Unit)? = null,
     onAttachingSubtitle: () -> Unit,
     onPickSubtitleFile: () -> Unit,
     onDismiss: () -> Unit
@@ -5685,10 +5908,13 @@ private fun VideoSubtitleSheet(
     }
     val noTrackSelected = isTextDisabled || embeddedTracks.none { it.second }
 
+    val subSurfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
+    val subScrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF1E1E24)
+        containerColor = Color(0xFF1E1E24).copy(alpha = subSurfaceAlpha),
+        scrimColor = Color.Black.copy(alpha = subScrimAlpha)
     ) {
         Column(
             modifier = Modifier
@@ -5702,12 +5928,30 @@ private fun VideoSubtitleSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Subtitles",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Subtitles",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                    if (onTransparencyChange != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = Color.White.copy(alpha = 0.10f),
+                            modifier = Modifier.clickable {
+                                onTransparencyChange(PlayerUiTuning.nextTransparencyPreset(translucent, transparency))
+                            }
+                        ) {
+                            Text(
+                                text = PlayerUiTuning.transparencyLabel(translucent, transparency),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Filled.Close, contentDescription = "Close", tint = Color.White)
                 }
@@ -5976,12 +6220,22 @@ private fun VideoPlaylistSheet(
     currentFile: FileReference,
     playMode: VideoPlayMode,
     translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onTogglePlayMode: (VideoPlayMode) -> Unit,
     onSelect: (FileReference) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetContainerColor = if (translucent) Color(0xD91A1A22) else Color(0xFF1E1E24)
-    val sheetScrimColor = if (translucent) Color.Black.copy(alpha = 0.42f) else Color.Black.copy(alpha = 0.65f)
+    val sheetContainerColor = Color(0xFF1A1A22).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
+    val sheetScrimColor = Color.Black.copy(alpha = PlayerUiTuning.scrimAlpha(translucent, transparency))
+    val videoListState = rememberLazyListState()
+    val currentVideoIdx = remember(playlist, currentFile.uriOrPath) {
+        playlist.indexOfFirst { it.matchesMedia(currentFile) }.coerceAtLeast(0)
+    }
+    LaunchedEffect(currentVideoIdx, playlist.size) {
+        if (playlist.isNotEmpty() && currentVideoIdx in playlist.indices) {
+            runCatching { videoListState.scrollToItem((currentVideoIdx - 1).coerceAtLeast(0)) }
+        }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -6031,6 +6285,7 @@ private fun VideoPlaylistSheet(
             Spacer(modifier = Modifier.height(12.dp))
 
             LazyColumn(
+                state = videoListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(320.dp)
@@ -6125,6 +6380,8 @@ private fun VideoPlaylistSheet(
 private fun AudioTrackSelectorDialog(
     exoPlayer: ExoPlayer,
     currentTracks: Tracks,
+    translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onDismiss: () -> Unit
 ) {
     val effectiveTracks = if (currentTracks != Tracks.EMPTY) currentTracks else exoPlayer.currentTracks
@@ -6246,7 +6503,7 @@ private fun AudioTrackSelectorDialog(
                 Text("Close", color = VideoCoral)
             }
         },
-        containerColor = Color(0xFF22222A)
+        containerColor = Color(0xFF22222A).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
     )
 }
 
@@ -6260,6 +6517,8 @@ private fun VideoDecoderSelectorDialog(
     onSelectMode: (DecoderMode) -> Unit,
     exoPlayer: ExoPlayer,
     file: FileReference,
+    translucent: Boolean = true,
+    transparency: Float = PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onDismiss: () -> Unit
 ) {
     val videoFormat = exoPlayer.videoFormat
@@ -6383,7 +6642,7 @@ private fun VideoDecoderSelectorDialog(
                 Text("Close", color = VideoCoral)
             }
         },
-        containerColor = Color(0xFF22222A)
+        containerColor = Color(0xFF22222A).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
     )
 }
 

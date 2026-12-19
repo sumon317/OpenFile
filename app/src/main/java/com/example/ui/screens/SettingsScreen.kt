@@ -129,6 +129,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.apps.AppIconOption
 import com.example.core.datastore.AppSettingsState
+import com.example.core.datastore.PlayerUiTuning
 import com.example.core.datastore.CategoryFolderViewMode
 import com.example.core.datastore.FileOpenAction
 import com.example.core.datastore.MusicPlayerCustomSettings
@@ -184,6 +185,8 @@ fun SettingsScreen(
     onFolderCollagePreviewsChange: (Boolean) -> Unit = {},
     onAnimatedVideoThumbnailsChange: (Boolean) -> Unit = {},
     onTranslucentQueueSheetsChange: (Boolean) -> Unit = {},
+    onPlayerSheetTransparencyChange: (Float) -> Unit = {},
+    onAnimationSpeedChange: (Float) -> Unit = {},
     onShowHiddenChange: (Boolean) -> Unit,
     onAutoClearCacheChange: (Boolean) -> Unit = {},
     onClearCache: () -> Unit = {},
@@ -669,11 +672,208 @@ fun SettingsScreen(
                     SettingsSwitchTile(
                         icon = Icons.Filled.Tune,
                         iconTint = MaterialTheme.colorScheme.primary,
-                        title = "Translucent Queue Sheets",
-                        subtitle = "Use subtle translucent dark surfaces for Playlist Queue and Now Playing sheets",
+                        title = "Translucent Player Sheets & Menus",
+                        subtitle = "Apply glass transparency to Now Playing, Queue, Subtitles, Tracks, Equalizer, and all Audio/Video player options",
                         checked = settings.translucentQueueSheets,
-                        onCheckedChange = onTranslucentQueueSheetsChange
+                        onCheckedChange = { enabled ->
+                            onTranslucentQueueSheetsChange(enabled)
+                            if (enabled && settings.playerSheetTransparency <= 0.01f) {
+                                onPlayerSheetTransparencyChange(PlayerUiTuning.DEFAULT_TRANSPARENCY)
+                            }
+                        }
                     )
+
+                    // Player Sheet & Menu Transparency Slider + Label Presets
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val effectiveTransparency = PlayerUiTuning.effectiveTransparency(
+                            enabled = settings.translucentQueueSheets,
+                            transparency = settings.playerSheetTransparency
+                        )
+                        val transparencyLabelText = PlayerUiTuning.transparencyLabel(
+                            enabled = settings.translucentQueueSheets,
+                            transparency = settings.playerSheetTransparency
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Player Sheet & Menu Transparency",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = transparencyLabelText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Slider(
+                            value = effectiveTransparency,
+                            onValueChange = { value ->
+                                onPlayerSheetTransparencyChange(value)
+                            },
+                            valueRange = PlayerUiTuning.MIN_TRANSPARENCY..PlayerUiTuning.MAX_TRANSPARENCY,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                0.0f to "Solid 0%",
+                                0.22f to "Subtle 22%",
+                                0.45f to "Frosted 45%",
+                                0.70f to "Glass 70%"
+                            ).forEach { (presetValue, presetLabel) ->
+                                val isPresetSelected = kotlin.math.abs(effectiveTransparency - presetValue) < 0.05f
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isPresetSelected) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isPresetSelected) 1.25.dp else 1.dp,
+                                        color = if (isPresetSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                        }
+                                    ),
+                                    modifier = Modifier.clickable {
+                                        onPlayerSheetTransparencyChange(presetValue)
+                                    }
+                                ) {
+                                    Text(
+                                        text = presetLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isPresetSelected) {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    SettingsCardDivider()
+
+                    // UI & Player Animation Speed Slider + Presets
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val currentAnimSpeed = PlayerUiTuning.clampAnimationSpeed(settings.animationSpeed)
+                        val animLabel = PlayerUiTuning.animationSpeedLabel(currentAnimSpeed)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Animation Speed",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Controls smoothness and speed of Mini Player ↔ Full Player swipes and UI transitions",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = animLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Slider(
+                            value = currentAnimSpeed,
+                            onValueChange = { value ->
+                                val snapped = if (value < 0.25f) 0.0f else ((value * 10f).toInt() / 10f)
+                                onAnimationSpeedChange(snapped)
+                            },
+                            valueRange = PlayerUiTuning.MIN_ANIMATION_SPEED..PlayerUiTuning.MAX_ANIMATION_SPEED,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                0.0f to "Off",
+                                0.5f to "0.5x Smooth",
+                                1.0f to "1.0x Normal",
+                                1.5f to "1.5x Fast",
+                                2.0f to "2.0x Snappy"
+                            ).forEach { (presetSpeed, presetLabel) ->
+                                val isPresetSelected = kotlin.math.abs(currentAnimSpeed - presetSpeed) < 0.08f
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isPresetSelected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isPresetSelected) 1.25.dp else 1.dp,
+                                        color = if (isPresetSelected) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                        }
+                                    ),
+                                    modifier = Modifier.clickable {
+                                        onAnimationSpeedChange(presetSpeed)
+                                    }
+                                ) {
+                                    Text(
+                                        text = presetLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isPresetSelected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
