@@ -10,6 +10,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import com.example.core.datastore.AppSettingsState
@@ -34,7 +35,7 @@ class SettingsScreenTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun settingsScreen_searchFiltersSectionsAndHandlesEmptyState() {
+    fun settingsScreen_hubListsSeparatePagesAndSearchFiltersCleanly() {
         composeRule.setContent {
             SettingsScreen(
                 settings = AppSettingsState(),
@@ -53,25 +54,31 @@ class SettingsScreenTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_screen").assertIsDisplayed()
-        composeRule.onNodeWithText("Appearance & Display").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_APPEARANCE").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_DISPLAY").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_PLAYER").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_FILES").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_PRIVACY").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_UPDATES_ABOUT").performScrollTo().assertIsDisplayed()
 
-        // Search for vault -> hides Appearance, shows Security & Privacy
+        // Search for vault -> shows Security & Privacy section inline, hides Appearance
+        composeRule.onNodeWithTag("settings_screen").performScrollToIndex(0)
         composeRule.onNodeWithTag("settings_search_input").performTextInput("vault")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("2 encrypted credential(s) in Vault").assertIsDisplayed()
-        composeRule.onNodeWithText("Appearance & Display").assertDoesNotExist()
+        composeRule.onNodeWithTag("settings_hub_APPEARANCE").assertDoesNotExist()
 
-        // Search for non-existent keyword -> empty state + clear button restores
+        // Search for non-existent keyword -> empty state + clear button restores hub
         composeRule.onNodeWithTag("settings_search_input").performTextInput("zzzzzz")
         composeRule.waitForIdle()
         composeRule.onNodeWithText("No matching settings").assertIsDisplayed()
         composeRule.onNodeWithText("Clear Search").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("Appearance & Display").assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_hub_APPEARANCE").assertIsDisplayed()
     }
 
     @Test
-    fun settingsScreen_themeChipsMusicStudioAndVaultConfirmationWorkCleanly() {
+    fun settingsScreen_subPagesNavigateCleanlyForThemePlayerAndPrivacyVault() {
         var currentSettings by mutableStateOf(AppSettingsState())
         var clearedVault: Boolean? = null
 
@@ -98,24 +105,32 @@ class SettingsScreenTest {
         }
         composeRule.waitForIdle()
 
-        // Switch theme to AMOLED
+        // Open Theme & Appearance sub-page and switch to AMOLED
+        composeRule.onNodeWithTag("settings_hub_APPEARANCE").performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("theme_chip_AMOLED").performClick()
         composeRule.waitForIdle()
         assertEquals(ThemeMode.AMOLED, currentSettings.themeMode)
 
-        // Expand Music Studio and toggle Vinyl Mode
-        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_music_studio_toggle"))
-        composeRule.onNodeWithTag("settings_music_studio_toggle").performClick()
+        // Return to Settings Hub
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
+        composeRule.waitForIdle()
+
+        // Open Player & Glass UI sub-page (Music Studio auto-expanded) and toggle Vinyl Mode
+        composeRule.onNodeWithTag("settings_hub_PLAYER").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("view_mode_vinyl_chip"))
         composeRule.onNodeWithTag("view_mode_vinyl_chip").performScrollTo().performClick()
         composeRule.waitForIdle()
         assertTrue(currentSettings.musicPlayerSettings.isVinylMode)
 
-        // Filter to Security category & test Purge Vault confirmation dialog
-        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_search_input"))
-        composeRule.onNodeWithText("Security").performClick()
+        // Return to Hub, open Security & Privacy sub-page & test Purge Vault confirmation dialog
+        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_subpage_back"))
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_hub_PRIVACY").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen").performScrollToIndex(1)
         composeRule.onNodeWithText("Purge Vault").performScrollTo().performClick()
         composeRule.waitForIdle()
 
@@ -132,7 +147,7 @@ class SettingsScreenTest {
     }
 
     @Test
-    fun settingsScreen_updatesSectionShowsAvailableUpdateAndActions() {
+    fun settingsScreen_updatesAndAboutPageShowsAvailableUpdateAndGitHubStarButton() {
         var checkTriggered = false
         var downloadTriggered = false
         val release = GitHubReleaseInfo(
@@ -161,8 +176,8 @@ class SettingsScreenTest {
                 onClearPrivacyData = {},
                 onMountSafFolder = {},
                 appUpdateState = AppUpdateUiState(
-                    currentVersionName = "2.2.11",
-                    currentVersionCode = 26,
+                    currentVersionName = "2.2.16-beta",
+                    currentVersionCode = 31,
                     updateAvailable = true,
                     latestRelease = release
                 ),
@@ -172,17 +187,20 @@ class SettingsScreenTest {
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Updates").performClick()
+        composeRule.onNodeWithTag("settings_hub_UPDATES_ABOUT").performScrollTo().performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen").performScrollToIndex(1)
         composeRule.onNodeWithTag("settings_download_install_update_button").performScrollTo().performClick()
         assertTrue(downloadTriggered)
         composeRule.onNodeWithTag("settings_check_updates_button").performScrollTo().performClick()
         assertTrue(checkTriggered)
+        composeRule.onNodeWithTag("settings_screen").performScrollToIndex(2)
+        composeRule.onNodeWithTag("settings_github_star_button").assertIsDisplayed()
         assertFalse(false)
     }
 
     @Test
-    fun settingsScreen_clearHistoryDialogPreservesVaultAndMusicCategoryAutoExpandsStudio() {
+    fun settingsScreen_clearHistoryDialogPreservesVaultAndPlayerPageAutoExpandsStudio() {
         var currentSettings by mutableStateOf(AppSettingsState())
         var clearedVaultFlag: Boolean? = null
 
@@ -209,8 +227,8 @@ class SettingsScreenTest {
         }
         composeRule.waitForIdle()
 
-        // Selecting Music Studio category auto-expands the live studio controls
-        composeRule.onNodeWithText("Music Studio").performClick()
+        // Opening Player & Glass UI page auto-expands Music Studio controls
+        composeRule.onNodeWithTag("settings_hub_PLAYER").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("theme_preset_CYBERPUNK_NEON"))
         composeRule.onNodeWithTag("theme_preset_CYBERPUNK_NEON").performScrollTo().performClick()
@@ -220,10 +238,13 @@ class SettingsScreenTest {
             currentSettings.musicPlayerSettings.playerTheme
         )
 
-        // Switching to Security and confirming Clear History passes purgeVault = false
-        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_search_input"))
-        composeRule.onNodeWithText("Security").performClick()
+        // Back to Hub -> open Security & Privacy -> confirm Clear History passes purgeVault = false
+        composeRule.onNodeWithTag("settings_screen").performScrollToNode(hasTestTag("settings_subpage_back"))
+        composeRule.onNodeWithTag("settings_subpage_back").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_hub_PRIVACY").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("settings_screen").performScrollToIndex(1)
         composeRule.onNodeWithText("Clear History").performScrollTo().performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Clear Browsing History?").assertIsDisplayed()

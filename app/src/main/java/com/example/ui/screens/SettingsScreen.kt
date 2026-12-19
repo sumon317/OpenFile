@@ -44,6 +44,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Album
@@ -152,16 +159,43 @@ import com.example.ui.theme.AppThemeCategory
 import com.example.ui.theme.AppThemePreset
 import com.example.ui.theme.ThemeMode
 
-private enum class SettingsCategory(
-    val label: String,
+private const val OPENFILE_GITHUB_REPO_URL = "https://github.com/sumon317/OpenFile"
+
+private enum class SettingsPage(
+    val title: String,
+    val description: String,
     val icon: ImageVector
 ) {
-    ALL("All", Icons.Filled.Tune),
-    APPEARANCE("Appearance", Icons.Filled.Palette),
-    FILES("Files & Browser", Icons.Filled.Folder),
-    MUSIC("Music Studio", Icons.Filled.Audiotrack),
-    PRIVACY("Security", Icons.Filled.Shield),
-    UPDATES("Updates", Icons.Filled.SystemUpdate)
+    APPEARANCE(
+        "Theme & Appearance",
+        "Theme mode, color palettes, app icon, status bar & animation speed",
+        Icons.Filled.Palette
+    ),
+    DISPLAY(
+        "Layout & Previews",
+        "List/Grid view, thumbnails, video cards & folder collage styles",
+        Icons.Filled.GridView
+    ),
+    PLAYER(
+        "Player & Glass UI",
+        "Player sheet transparency, Music Studio themes, waveforms & visualizers",
+        Icons.Filled.Audiotrack
+    ),
+    FILES(
+        "Files & Storage",
+        "File opening, hidden files, .nomedia, trash, SAF, Shizuku & cache",
+        Icons.Filled.Folder
+    ),
+    PRIVACY(
+        "Security & Privacy",
+        "Keystore credential vault, browsing history & data wipe",
+        Icons.Filled.Shield
+    ),
+    UPDATES_ABOUT(
+        "Updates & About",
+        "App updates, support OpenFile on GitHub & architecture info",
+        Icons.Filled.SystemUpdate
+    )
 }
 
 private enum class PrivacyConfirmationType {
@@ -216,57 +250,80 @@ fun SettingsScreen(
     shizukuState: com.example.core.shizuku.ShizukuState = com.example.core.shizuku.ShizukuState(),
     onRequestShizukuAccess: () -> Unit = {}
 ) {
+    val context = LocalContext.current
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedCategory by rememberSaveable { mutableStateOf(SettingsCategory.ALL) }
+    var activePage by rememberSaveable { mutableStateOf<SettingsPage?>(null) }
     var selectedThemeFilter by rememberSaveable { mutableStateOf<AppThemeCategory?>(null) }
     var privacyConfirmDialog by rememberSaveable { mutableStateOf<PrivacyConfirmationType?>(null) }
-    var aboutExpanded by rememberSaveable { mutableStateOf(false) }
+    var aboutExpanded by rememberSaveable { mutableStateOf(true) }
+
+    // Hardware / gesture Back from any Settings sub-page returns to the Settings Hub
+    BackHandler(enabled = activePage != null) {
+        activePage = null
+    }
 
     val normalizedQuery = searchQuery.trim().lowercase()
+    val isSearching = normalizedQuery.isNotEmpty()
     fun matches(vararg keywords: String): Boolean {
         if (normalizedQuery.isEmpty()) return true
         return keywords.any { it.contains(normalizedQuery, ignoreCase = true) }
     }
 
-    val showAppearance = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.APPEARANCE) &&
+    val openGitHubRepo: () -> Unit = {
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(OPENFILE_GITHUB_REPO_URL)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+    }
+
+    val showAppearance = (activePage == SettingsPage.APPEARANCE || isSearching) &&
         matches(
-            "appearance", "display", "theme", "palette", "skin", "light", "dark", "amoled", "system",
-            "dynamic", "material", "color", "view", "list", "grid", "thumbnail",
+            "appearance", "theme", "palette", "skin", "light", "dark", "amoled", "system",
+            "dynamic", "material", "color", "status bar", "top bar", "animation", "speed",
             "icon", "app icon", "launcher", "logo", "badge", "cobalt", "aurora", "origami", "classic", "neon", "mono",
             "professional", "obsidian", "gold", "nordic", "frost", "emerald", "monochrome", "ink",
             "cute", "pastel", "cozy", "sakura", "blossom", "pink", "matcha", "latte", "lavender",
             "peach", "milk", "berry", "mochi", "cyber", "synth", "sunset", "ember"
         )
 
-    val showFiles = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.FILES) &&
+    val showDisplay = (activePage == SettingsPage.DISPLAY || isSearching) &&
         matches(
-            "file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum",
-            "sha", "verify", "saf", "shizuku", "obb", "data", "sd", "usb", "folder", "category", "open", "viewer",
-            "external", "pdf", "zoom", "pgz", "page", "dictionary", "english", "ocr", "meaning", "offline"
+            "display", "layout", "view", "list", "grid", "thumbnail", "preview",
+            "video", "card", "badge", "resolution", "folder", "collage", "scrapbook", "polaroid", "peeking", "animated"
         )
 
-    val showMusic = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.MUSIC) &&
+    val showPlayer = (activePage == SettingsPage.PLAYER || isSearching) &&
         matches(
             "music", "audio", "player", "studio", "vinyl", "album", "art", "circle", "marquee",
             "progress", "wave", "squiggle", "waveform", "equalizer", "neon", "lightsaber", "laser",
             "retro", "candy", "barberpole", "beads", "jelly", "gooey", "cat", "kawaii", "star",
             "comet", "heartbeat", "play button", "font", "theme", "preset", "visualizer", "swipe",
-            "gesture", "sensitivity"
+            "gesture", "sensitivity", "glass", "transparent", "transparency", "translucent", "sheet", "queue", "backdrop", "blur"
         )
 
-    val showPrivacy = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.PRIVACY) &&
+    val showFiles = (activePage == SettingsPage.FILES || isSearching) &&
+        matches(
+            "file", "browser", "storage", "hidden", "trash", "delete", "confirm", "checksum",
+            "sha", "verify", "saf", "shizuku", "obb", "data", "sd", "usb", "folder", "category", "open", "viewer",
+            "external", "pdf", "zoom", "pgz", "page", "dictionary", "english", "ocr", "meaning", "offline",
+            "nomedia", "media visibility", "cache"
+        )
+
+    val showPrivacy = (activePage == SettingsPage.PRIVACY || isSearching) &&
         matches("security", "privacy", "vault", "keystore", "credential", "password", "history", "recent", "purge", "clear", "encrypted")
 
-    val showUpdates = (selectedCategory == SettingsCategory.ALL || selectedCategory == SettingsCategory.UPDATES) &&
-        matches("update", "version", "release", "github", "apk", "download", "install", "auto", "check")
+    val showUpdatesAbout = (activePage == SettingsPage.UPDATES_ABOUT || isSearching) &&
+        matches(
+            "update", "version", "release", "github", "star", "like", "support", "apk", "download", "install", "auto", "check",
+            "about", "openfile", "architecture", "media3", "ffmpeg", "engine", "license"
+        )
 
-    val showAbout = selectedCategory == SettingsCategory.ALL &&
-        matches("about", "openfile", "architecture", "media3", "ffmpeg", "engine", "version", "license")
-
-    val hasAnyMatch = showAppearance || showFiles || showMusic || showPrivacy || showUpdates || showAbout
+    val hasAnyMatch = !isSearching || showAppearance || showDisplay || showPlayer || showFiles || showPrivacy || showUpdatesAbout
 
     val listState = rememberLazyListState()
-    LaunchedEffect(searchQuery, selectedCategory) {
+    LaunchedEffect(searchQuery, activePage) {
         listState.scrollToItem(0)
     }
 
@@ -279,109 +336,224 @@ fun SettingsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Compact Command Header + Search + Category Rail
-        item(key = "header_controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SettingsHeroStrip(
-                    themeMode = settings.themeMode,
-                    appThemePreset = settings.appThemePreset,
-                    useDynamicColor = settings.useDynamicColor,
-                    appUpdateState = appUpdateState,
-                    onJumpToUpdates = { selectedCategory = SettingsCategory.UPDATES }
-                )
+        // 1. Top Header: Hub Header + Search Bar OR Focused Sub-Page Back Header
+        if (activePage == null || isSearching) {
+            item(key = "header_controls") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SettingsHeroStrip(
+                        themeMode = settings.themeMode,
+                        appThemePreset = settings.appThemePreset,
+                        useDynamicColor = settings.useDynamicColor,
+                        appUpdateState = appUpdateState,
+                        onJumpToUpdates = {
+                            searchQuery = ""
+                            activePage = SettingsPage.UPDATES_ABOUT
+                        }
+                    )
 
-                // Floating Tonal Pill Search Bar
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = {
-                        Text(
-                            text = "Search settings, themes, vault, player...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    // Floating Tonal Pill Search Bar
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = {
+                            Text(
+                                text = "Search settings, themes, vault, player...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Filled.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { searchQuery = "" }) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Clear search",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_search_input")
+                    )
+                }
+            }
+        } else {
+            val currentPage = activePage!!
+            item(key = "subpage_header_${currentPage.name}") {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = { activePage = null },
+                            modifier = Modifier.testTag("settings_subpage_back")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to Settings",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        SettingsIconBadge(
+                            icon = currentPage.icon,
+                            tint = MaterialTheme.colorScheme.primary
                         )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentPage.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = currentPage.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Settings Hub Page (when no sub-page is open and not searching)
+        if (activePage == null && !isSearching) {
+            item(key = "settings_hub_cards") {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val hubEntries = listOf(
+                            Triple(
+                                SettingsPage.APPEARANCE,
+                                MaterialTheme.colorScheme.primary,
+                                "${settings.themeMode.name.lowercase().replaceFirstChar { it.uppercase() }} • ${settings.appThemePreset.label} • ${PlayerUiTuning.animationSpeedLabel(settings.animationSpeed)}"
+                            ),
+                            Triple(
+                                SettingsPage.DISPLAY,
+                                MaterialTheme.colorScheme.tertiary,
+                                "${if (settings.defaultViewMode == ViewMode.GRID) "Grid" else "List"} • ${settings.folderCollageStyle.label}"
+                            ),
+                            Triple(
+                                SettingsPage.PLAYER,
+                                MaterialTheme.colorScheme.primary,
+                                "${PlayerUiTuning.transparencyLabel(settings.translucentQueueSheets, settings.playerSheetTransparency)} • ${settings.musicPlayerSettings.progressBarStyle.label}"
+                            ),
+                            Triple(
+                                SettingsPage.FILES,
+                                MaterialTheme.colorScheme.secondary,
+                                "${if (settings.moveToTrashByDefault) "Trash On" else "Direct Delete"} • ${if (settings.showHiddenFiles) "Hidden Shown" else "Hidden Off"}"
+                            ),
+                            Triple(
+                                SettingsPage.PRIVACY,
+                                MaterialTheme.colorScheme.error,
+                                "$storedVaultSecretsCount encrypted credential(s) in Vault"
+                            ),
+                            Triple(
+                                SettingsPage.UPDATES_ABOUT,
+                                MaterialTheme.colorScheme.tertiary,
+                                if (appUpdateState.updateAvailable) {
+                                    "Update available: v${appUpdateState.latestRelease?.versionName.orEmpty()}"
+                                } else {
+                                    "v${appUpdateState.currentVersionName} • Support on GitHub"
+                                }
+                            )
                         )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
+
+                        hubEntries.forEachIndexed { idx, (page, tint, liveSummary) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { activePage = page }
+                                    .padding(horizontal = 16.dp, vertical = 14.dp)
+                                    .testTag("settings_hub_${page.name}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                SettingsIconBadge(icon = page.icon, tint = tint)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = page.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        if (page == SettingsPage.UPDATES_ABOUT && appUpdateState.updateAvailable) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    text = "NEW",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = liveSummary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Icon(
-                                    imageVector = Icons.Filled.Close,
-                                    contentDescription = "Clear search",
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "Open ${page.title}",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.65f),
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("settings_search_input")
-                )
-
-                // Wrapped Category Filter Rail (all categories immediately accessible on any screen width)
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    SettingsCategory.entries.forEach { category ->
-                        val isSelected = selectedCategory == category
-                        val bgColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
-                            label = "cat_bg"
-                        )
-                        val contentColor by animateColorAsState(
-                            targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            label = "cat_fg"
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = bgColor,
-                            border = if (isSelected) null else BorderStroke(
-                                1.dp,
-                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                            ),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .clickable { selectedCategory = category }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = category.icon,
-                                    contentDescription = null,
-                                    tint = contentColor,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = category.label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = contentColor
-                                )
+                            if (idx < hubEntries.lastIndex) {
+                                SettingsCardDivider()
                             }
                         }
                     }
                 }
+            }
+
+            item(key = "hub_github_support") {
+                SupportGitHubStarCard(onOpenGitHub = openGitHubRepo)
             }
         }
 
@@ -429,7 +601,7 @@ fun SettingsScreen(
                         FilledTonalButton(
                             onClick = {
                                 searchQuery = ""
-                                selectedCategory = SettingsCategory.ALL
+                                activePage = null
                             },
                             shape = RoundedCornerShape(20.dp)
                         ) {
@@ -440,14 +612,12 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Appearance & Display
+        // 2A. Page: Theme & Appearance
         if (showAppearance) {
             item(key = "appearance_section") {
                 SettingsSectionBlock(
-                    title = "Appearance & Display",
-                    subtitle = "Theme palette, surface contrast, and default browsing layout",
-                    icon = Icons.Filled.Palette,
-                    accentColor = MaterialTheme.colorScheme.primary
+                    title = "Theme & Appearance",
+                    subtitle = "Theme mode, color palettes, app icon, status bar & animation speed"
                 ) {
                     // 4 Visual Mini-Chrome Theme Mode Cards
                     Text(
@@ -589,6 +759,124 @@ fun SettingsScreen(
 
                     SettingsCardDivider()
 
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Visibility,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Keep Device Status Bar Untouched",
+                        subtitle = "Prevent player dynamic background and blur from affecting the phone/tablet top status bar (turn off for edge-to-edge blur)",
+                        checked = settings.keepSystemStatusBarUntouched,
+                        onCheckedChange = onKeepSystemStatusBarUntouchedChange
+                    )
+
+                    SettingsCardDivider()
+
+                    // UI & Player Animation Speed Slider + Presets
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val currentAnimSpeed = PlayerUiTuning.clampAnimationSpeed(settings.animationSpeed)
+                        val animLabel = PlayerUiTuning.animationSpeedLabel(currentAnimSpeed)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Animation Speed",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Controls smoothness and speed of Mini Player ↔ Full Player swipes and UI transitions",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer
+                            ) {
+                                Text(
+                                    text = animLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        Slider(
+                            value = currentAnimSpeed,
+                            onValueChange = { value ->
+                                val snapped = if (value < 0.25f) 0.0f else ((value * 10f).toInt() / 10f)
+                                onAnimationSpeedChange(snapped)
+                            },
+                            valueRange = PlayerUiTuning.MIN_ANIMATION_SPEED..PlayerUiTuning.MAX_ANIMATION_SPEED,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                0.0f to "Off",
+                                0.5f to "0.5x Smooth",
+                                1.0f to "1.0x Normal",
+                                1.5f to "1.5x Fast",
+                                2.0f to "2.0x Snappy"
+                            ).forEach { (presetSpeed, presetLabel) ->
+                                val isPresetSelected = kotlin.math.abs(currentAnimSpeed - presetSpeed) < 0.08f
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isPresetSelected) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerHigh
+                                    },
+                                    border = BorderStroke(
+                                        width = if (isPresetSelected) 1.25.dp else 1.dp,
+                                        color = if (isPresetSelected) {
+                                            MaterialTheme.colorScheme.secondary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                        }
+                                    ),
+                                    modifier = Modifier.clickable {
+                                        onAnimationSpeedChange(presetSpeed)
+                                    }
+                                ) {
+                                    Text(
+                                        text = presetLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isPresetSelected) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2B. Page: Layout & Previews
+        if (showDisplay) {
+            item(key = "display_section") {
+                SettingsSectionBlock(
+                    title = "Layout & Previews",
+                    subtitle = "Default view layout, thumbnails, video cards & folder collage styles"
+                ) {
                     // Default Layout Segmented Control
                     Column(
                         modifier = Modifier
@@ -732,20 +1020,17 @@ fun SettingsScreen(
                         checked = settings.animatedVideoThumbnails,
                         onCheckedChange = onAnimatedVideoThumbnailsChange
                     )
+                }
+            }
+        }
 
-                    SettingsCardDivider()
-
-                    SettingsSwitchTile(
-                        icon = Icons.Filled.Visibility,
-                        iconTint = MaterialTheme.colorScheme.secondary,
-                        title = "Keep Device Status Bar Untouched",
-                        subtitle = "Prevent player dynamic background and blur from affecting the phone/tablet top status bar (turn off for edge-to-edge blur)",
-                        checked = settings.keepSystemStatusBarUntouched,
-                        onCheckedChange = onKeepSystemStatusBarUntouchedChange
-                    )
-
-                    SettingsCardDivider()
-
+        // 2C. Page: Player Glass UI (paired with Music Studio below)
+        if (showPlayer) {
+            item(key = "player_glass_section") {
+                SettingsSectionBlock(
+                    title = "Player Glass & Transparency",
+                    subtitle = "Apply glass transparency to Now Playing, Queue, Subtitles & player menus"
+                ) {
                     SettingsSwitchTile(
                         icon = Icons.Filled.Tune,
                         iconTint = MaterialTheme.colorScheme.primary,
@@ -843,105 +1128,6 @@ fun SettingsScreen(
                                         fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Medium,
                                         color = if (isPresetSelected) {
                                             MaterialTheme.colorScheme.onPrimaryContainer
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    SettingsCardDivider()
-
-                    // UI & Player Animation Speed Slider + Presets
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        val currentAnimSpeed = PlayerUiTuning.clampAnimationSpeed(settings.animationSpeed)
-                        val animLabel = PlayerUiTuning.animationSpeedLabel(currentAnimSpeed)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Animation Speed",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = "Controls smoothness and speed of Mini Player ↔ Full Player swipes and UI transitions",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Text(
-                                    text = animLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        Slider(
-                            value = currentAnimSpeed,
-                            onValueChange = { value ->
-                                val snapped = if (value < 0.25f) 0.0f else ((value * 10f).toInt() / 10f)
-                                onAnimationSpeedChange(snapped)
-                            },
-                            valueRange = PlayerUiTuning.MIN_ANIMATION_SPEED..PlayerUiTuning.MAX_ANIMATION_SPEED,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            listOf(
-                                0.0f to "Off",
-                                0.5f to "0.5x Smooth",
-                                1.0f to "1.0x Normal",
-                                1.5f to "1.5x Fast",
-                                2.0f to "2.0x Snappy"
-                            ).forEach { (presetSpeed, presetLabel) ->
-                                val isPresetSelected = kotlin.math.abs(currentAnimSpeed - presetSpeed) < 0.08f
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (isPresetSelected) {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceContainerHigh
-                                    },
-                                    border = BorderStroke(
-                                        width = if (isPresetSelected) 1.25.dp else 1.dp,
-                                        color = if (isPresetSelected) {
-                                            MaterialTheme.colorScheme.secondary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
-                                        }
-                                    ),
-                                    modifier = Modifier.clickable {
-                                        onAnimationSpeedChange(presetSpeed)
-                                    }
-                                ) {
-                                    Text(
-                                        text = presetLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (isPresetSelected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isPresetSelected) {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         },
@@ -1320,12 +1506,12 @@ fun SettingsScreen(
         }
 
         // 4. Music Player Studio
-        if (showMusic && onMusicPlayerSettingsChange != null) {
+        if (showPlayer && onMusicPlayerSettingsChange != null) {
             item(key = "music_studio_section") {
                 MusicPlayerStudioSection(
                     musicSettings = settings.musicPlayerSettings,
                     onUpdate = onMusicPlayerSettingsChange,
-                    defaultExpanded = selectedCategory == SettingsCategory.MUSIC || normalizedQuery.isNotEmpty()
+                    defaultExpanded = activePage == SettingsPage.PLAYER || isSearching
                 )
             }
         }
@@ -1452,8 +1638,8 @@ fun SettingsScreen(
             }
         }
 
-        // 6. App Updates
-        if (showUpdates) {
+        // 6. Updates, Support & About Page
+        if (showUpdatesAbout) {
             item(key = "updates_section") {
                 AppUpdatesSection(
                     settings = settings,
@@ -1464,10 +1650,14 @@ fun SettingsScreen(
                     onOpenReleasesInBrowser = onOpenReleasesInBrowser
                 )
             }
+
+            item(key = "github_support_section") {
+                SupportGitHubStarCard(onOpenGitHub = openGitHubRepo)
+            }
         }
 
-        // 7. About & Architecture Footer
-        if (showAbout) {
+        // 7. About & Architecture Card (inside Updates & About page)
+        if (showUpdatesAbout) {
             item(key = "about_section") {
                 Surface(
                     shape = RoundedCornerShape(22.dp),
@@ -1589,6 +1779,83 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun SupportGitHubStarCard(
+    onOpenGitHub: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.42f),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Star,
+                            contentDescription = null,
+                            tint = Color(0xFFF59E0B),
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Support OpenFile on GitHub",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Enjoying OpenFile? Please support the app by giving it a star on GitHub — it's free, open source, and helps the project grow!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Button(
+                onClick = onOpenGitHub,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_github_star_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ThumbUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Like & Star on GitHub",
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.Filled.Star,
+                    contentDescription = null,
+                    tint = Color(0xFFFDE047),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SettingsHeroStrip(
     themeMode: ThemeMode,
     appThemePreset: AppThemePreset,
@@ -1696,8 +1963,8 @@ private fun SettingsHeroStrip(
 private fun SettingsSectionBlock(
     title: String,
     subtitle: String,
-    icon: ImageVector,
-    accentColor: Color,
+    icon: ImageVector = Icons.Filled.Tune,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
