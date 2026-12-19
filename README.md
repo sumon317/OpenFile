@@ -40,7 +40,7 @@
 
 <p align="center"><sub>Android APK for arm64-v8a, armeabi-v7a &amp; universal &middot; all on <a href="https://github.com/sumon317/OpenFile/releases">GitHub Releases</a></sub></p>
 
-**OpenFile** (`com.openfile.manager`) is a fast, lightweight (under 18 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**. Learn more at **[sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/)**.
+**OpenFile** (`com.openfile.manager`) is a fast, lightweight (~30 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**. Learn more at **[sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/)**.
 
 > **Official Website:** [sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/) · **Latest APK:** [GitHub Releases](https://github.com/sumon317/OpenFile/releases) · **Orion Store:** [Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile) · **Issues:** [GitHub Issues](https://github.com/sumon317/OpenFile/issues)
 
@@ -62,7 +62,7 @@
 | Capability | OpenFile |
 | :--- | :--- |
 | **Price, Ads & Tracking** | **100% Free, GPLv3 Open Source, Zero Ads, Zero Telemetry** |
-| **App Size** | **Under 18 MB** (per-ABI release APKs for `arm64-v8a` & `armeabi-v7a`) |
+| **App Size** | **~30 MB** (per-ABI release APKs for `arm64-v8a` & `armeabi-v7a`; ~78 MB universal) |
 | **Storage Access** | Internal Storage, SD Card, USB OTG, `/Android/data` & `/Android/obb` (SAF / Shizuku / Root `su`) |
 | **Network & PC Sharing** | **SMB2/3** (Windows/NAS), **SFTP** (SSH key pinning), **FTP/FTPS**, mDNS LAN discovery, **Wi-Fi FTP Server** |
 | **Archives** | Browse, extract & compress **ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ** (Zip-Slip protected) |
