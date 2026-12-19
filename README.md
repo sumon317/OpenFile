@@ -5,7 +5,7 @@
 <h1 align="center">OpenFile</h1>
 
 <p align="center">
-  <strong>Fast, lightweight, ad-free Android file manager, media studio and document suite.</strong>
+  <strong>Fast, lightweight, open-source Android file manager, media player and document suite - no ads, no tracking.</strong>
 </p>
 
 <p align="center">
@@ -13,13 +13,13 @@
   &nbsp;&middot;&nbsp;
   <a href="https://github.com/sumon317/OpenFile/releases/latest"><strong>Download</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#-screenshots"><strong>Screenshots</strong></a>
+  <a href="#screenshots"><strong>Screenshots</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#-key-features"><strong>Features</strong></a>
+  <a href="#key-features"><strong>Features</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#-frequently-asked-questions-faq"><strong>FAQ</strong></a>
+  <a href="#frequently-asked-questions-faq"><strong>FAQ</strong></a>
   &nbsp;&middot;&nbsp;
-  <a href="#-building--running-locally"><strong>Build</strong></a>
+  <a href="#building--running-locally"><strong>Build</strong></a>
 </p>
 
 <p align="center">
@@ -40,24 +40,24 @@
 
 <p align="center"><sub>Android APK for arm64-v8a, armeabi-v7a &amp; universal &middot; all on <a href="https://github.com/sumon317/OpenFile/releases">GitHub Releases</a></sub></p>
 
-**OpenFile** (`com.openfile.manager`) is a fast, lightweight (under 18 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**.
+**OpenFile** (`com.openfile.manager`) is a fast, lightweight (under 18 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**. Learn more at **[sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/)**.
 
 > **Official Website:** [sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/) · **Latest APK:** [GitHub Releases](https://github.com/sumon317/OpenFile/releases) · **Orion Store:** [Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile) · **Issues:** [GitHub Issues](https://github.com/sumon317/OpenFile/issues)
 
 ### Table of Contents
-- [Why Choose OpenFile?](#-why-choose-openfile)
-- [Download & Auto-Updates](#-download--auto-updates)
-- [Screenshots](#-screenshots)
-- [Key Features](#-key-features)
-- [Technology Stack](#-technology-stack)
-- [Building & Running Locally](#-building--running-locally)
-- [Frequently Asked Questions (FAQ)](#-frequently-asked-questions-faq)
-- [Privacy & Security](#-privacy--security)
-- [Contributing & License](#-contributing--license)
+- [Why Choose OpenFile?](#why-choose-openfile)
+- [Download & Auto-Updates](#download--auto-updates)
+- [Screenshots](#screenshots)
+- [Key Features](#key-features)
+- [Technology Stack](#technology-stack)
+- [Building & Running Locally](#building--running-locally)
+- [Frequently Asked Questions (FAQ)](#frequently-asked-questions-faq)
+- [Privacy & Security](#privacy--security)
+- [Contributing & License](#contributing--license)
 
 ---
 
-## ⭐ Why Choose OpenFile?
+## Why Choose OpenFile?
 
 | Capability | OpenFile |
 | :--- | :--- |
@@ -72,7 +72,7 @@
 
 ---
 
-## 📥 Download & Auto-Updates
+## Download & Auto-Updates
 
 Choose whichever install method fits your setup:
 
@@ -88,20 +88,20 @@ OpenFile also ships with a built-in **GitHub Releases Auto-Updater** (`AppUpdate
 
 ---
 
-## 📸 Screenshots
+## Screenshots
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Android file manager home dashboard and storage overview" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-35-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile internal storage file browser with Material 3 interface" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-38-43_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile grid view with photo and media thumbnails" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-26-47-49_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile file categories and quick navigation drawer" width="160"></td>
+    <td><img src="docs/screenshots/openfile-home-dashboard.jpg" alt="OpenFile Android file manager home dashboard and storage overview" width="160"></td>
+    <td><img src="docs/screenshots/openfile-file-browser.jpg" alt="OpenFile internal storage file browser with Material 3 interface" width="160"></td>
+    <td><img src="docs/screenshots/openfile-grid-thumbnails.jpg" alt="OpenFile grid view with photo and media thumbnails" width="160"></td>
+    <td><img src="docs/screenshots/openfile-navigation-drawer.jpg" alt="OpenFile file categories and quick navigation drawer" width="160"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-27-29-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in Android music player with album artwork" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-27-34-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in FFmpeg video player with subtitle controls" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-28-14-00_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in PDF and document viewer with search and zoom" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-28-17-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Wi-Fi FTP server and SMB/SFTP network connections" width="160"></td>
+    <td><img src="docs/screenshots/openfile-music-player.jpg" alt="OpenFile built-in Android music player with album artwork" width="160"></td>
+    <td><img src="docs/screenshots/openfile-video-player.jpg" alt="OpenFile built-in FFmpeg video player with subtitle controls" width="160"></td>
+    <td><img src="docs/screenshots/openfile-pdf-viewer.jpg" alt="OpenFile built-in PDF and document viewer with search and zoom" width="160"></td>
+    <td><img src="docs/screenshots/openfile-network-ftp-smb.jpg" alt="OpenFile Wi-Fi FTP server and SMB/SFTP network connections" width="160"></td>
   </tr>
 </table>
 
@@ -110,44 +110,44 @@ OpenFile also ships with a built-in **GitHub Releases Auto-Updater** (`AppUpdate
 <br />
 <table>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-28-55-56_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile storage analyzer and category breakdown chart" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-02-51_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile duplicate file finder with SHA-256 verification" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-05-64_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile archive browser for ZIP, 7Z, and TAR files" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-13-54_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile app manager and APK installer" width="160"></td>
+    <td><img src="docs/screenshots/openfile-storage-analyzer.jpg" alt="OpenFile storage analyzer and category breakdown chart" width="160"></td>
+    <td><img src="docs/screenshots/openfile-duplicate-finder.jpg" alt="OpenFile duplicate file finder with SHA-256 verification" width="160"></td>
+    <td><img src="docs/screenshots/openfile-archive-browser.jpg" alt="OpenFile archive browser for ZIP, 7Z, and TAR files" width="160"></td>
+    <td><img src="docs/screenshots/openfile-app-manager.jpg" alt="OpenFile app manager and APK installer" width="160"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-32-92_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile photo editor with filters and drawing tools" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile ML Kit background remover tool" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-53-08_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile multi-photo collage studio" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-29-59-38_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile batch photo tools and PDF converter" width="160"></td>
+    <td><img src="docs/screenshots/openfile-photo-editor.jpg" alt="OpenFile photo editor with filters and drawing tools" width="160"></td>
+    <td><img src="docs/screenshots/openfile-background-remover.jpg" alt="OpenFile ML Kit background remover tool" width="160"></td>
+    <td><img src="docs/screenshots/openfile-collage-studio.jpg" alt="OpenFile multi-photo collage studio" width="160"></td>
+    <td><img src="docs/screenshots/openfile-batch-photo-tools.jpg" alt="OpenFile batch photo tools and PDF converter" width="160"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-30-06-03_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile code and text editor with line numbers" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-30-09-25_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Office document viewer for DOCX, XLSX, and PPTX" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-30-16-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in OCR text extraction and dictionary popup" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile password-protected .oflock encrypted container" width="160"></td>
+    <td><img src="docs/screenshots/openfile-code-editor.jpg" alt="OpenFile code and text editor with line numbers" width="160"></td>
+    <td><img src="docs/screenshots/openfile-office-viewer.jpg" alt="OpenFile Office document viewer for DOCX, XLSX, and PPTX" width="160"></td>
+    <td><img src="docs/screenshots/openfile-ocr-dictionary.jpg" alt="OpenFile built-in OCR text extraction and dictionary popup" width="160"></td>
+    <td><img src="docs/screenshots/openfile-password-container.jpg" alt="OpenFile password-protected .oflock encrypted container" width="160"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-32-19-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile music player studio customization settings" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-32-58-62_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile audio equalizer and DSP controls" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-33-18-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile Material 3 theme palettes and AMOLED dark mode" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-33-38-84_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile 10 custom adaptive launcher icon styles" width="160"></td>
+    <td><img src="docs/screenshots/openfile-music-settings.jpg" alt="OpenFile music player studio customization settings" width="160"></td>
+    <td><img src="docs/screenshots/openfile-equalizer.jpg" alt="OpenFile audio equalizer and DSP controls" width="160"></td>
+    <td><img src="docs/screenshots/openfile-theme-palettes.jpg" alt="OpenFile Material 3 theme palettes and AMOLED dark mode" width="160"></td>
+    <td><img src="docs/screenshots/openfile-launcher-icons.jpg" alt="OpenFile 10 custom adaptive launcher icon styles" width="160"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile recursive search with highlighted matches" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-34-54-58_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile trash bin and one-tap restore" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-34-58-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile MD5 and SHA-256 file checksum calculator" width="160"></td>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-35-05-37_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile settings and privacy controls" width="160"></td>
+    <td><img src="docs/screenshots/openfile-search.jpg" alt="OpenFile recursive search with highlighted matches" width="160"></td>
+    <td><img src="docs/screenshots/openfile-trash-bin.jpg" alt="OpenFile trash bin and one-tap restore" width="160"></td>
+    <td><img src="docs/screenshots/openfile-checksums.jpg" alt="OpenFile MD5 and SHA-256 file checksum calculator" width="160"></td>
+    <td><img src="docs/screenshots/openfile-settings.jpg" alt="OpenFile settings and privacy controls" width="160"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/Screenshot_2026-12-09-17-35-09-67_d3c34f2b26ab8e22bd7a0843629353fb.jpg" alt="OpenFile built-in GitHub Releases auto-updater" width="160"></td>
+    <td><img src="docs/screenshots/openfile-auto-updater.jpg" alt="OpenFile built-in GitHub Releases auto-updater" width="160"></td>
   </tr>
 </table>
 </details>
 
 ---
 
-## ✨ Key Features
+## Key Features
 
 ### 1. Local, Removable & Restricted Android Storage Explorer
 - **Internal Storage, SD Cards & USB OTG:** Browse `/storage/emulated/0`, physical SD cards, and USB OTG drives via `StorageManager` and `MANAGE_EXTERNAL_STORAGE` (*All Files Access* on Android 11–16).
@@ -197,7 +197,7 @@ OpenFile also ships with a built-in **GitHub Releases Auto-Updater** (`AppUpdate
 
 ---
 
-## 🛠️ Technology Stack
+## Technology Stack
 
 | Layer | Technology |
 | :--- | :--- |
@@ -215,7 +215,7 @@ OpenFile also ships with a built-in **GitHub Releases Auto-Updater** (`AppUpdate
 
 ---
 
-## 🚀 Building & Running Locally
+## Building & Running Locally
 
 ### Prerequisites
 - **Android Studio** (Meerkat / Ladybug or newer)
@@ -245,7 +245,10 @@ cd OpenFile
 
 ---
 
-## ❓ Frequently Asked Questions (FAQ)
+## Frequently Asked Questions (FAQ)
+
+**What is OpenFile?**
+OpenFile is a free, open-source, ad-free Android file manager and file explorer that also works offline as a media player, document suite and photo studio. It is built with Kotlin and Jetpack Compose, supports SAF, Shizuku and root storage access, and includes a built-in FTP/FTPS server plus SMB, SFTP and FTP clients.
 
 **Is OpenFile completely free and ad-free?**
 Yes. OpenFile is licensed under **GPLv3** with zero ads, zero trackers, zero telemetry, and no paid pro tier.
@@ -264,7 +267,7 @@ OpenFile checks GitHub Releases automatically and downloads/installs signed upda
 
 ---
 
-## 🔒 Privacy & Security
+## Privacy & Security
 - **Zero Telemetry:** No analytics, no crash-reporting SDKs, and no advertising libraries.
 - **Hardware-Backed Secrets:** All FTP, SFTP, and SMB credentials are encrypted using `AES-256-GCM` keys in the Android Keystore (`KeystoreCredentialVault`).
 - **100% On-Device Processing:** OCR, subject segmentation, duplicate hashing, and document parsing run locally—your files never leave your device.
@@ -272,7 +275,7 @@ OpenFile checks GitHub Releases automatically and downloads/installs signed upda
 
 ---
 
-## 🤝 Contributing & License
+## Contributing & License
 
 Contributions, bug reports, and feature ideas are welcome—see [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md).
 

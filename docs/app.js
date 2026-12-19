@@ -15,7 +15,7 @@
   const SCREENSHOTS = [
     {
       id: 1,
-      file: 'screenshots/Screenshot_2026-12-09-17-26-13-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-home-dashboard.jpg',
       title: 'Home Storage Dashboard',
       category: 'Storage & Files',
       orientation: 'portrait',
@@ -23,7 +23,7 @@
     },
     {
       id: 2,
-      file: 'screenshots/Screenshot_2026-12-09-17-26-35-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-file-browser.jpg',
       title: 'Wi-Fi FTP Server Live',
       category: 'Networking',
       orientation: 'portrait',
@@ -31,7 +31,7 @@
     },
     {
       id: 3,
-      file: 'screenshots/Screenshot_2026-12-09-17-26-38-43_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-grid-thumbnails.jpg',
       title: 'FTP Server Controls & Keystore',
       category: 'Networking',
       orientation: 'portrait',
@@ -39,7 +39,7 @@
     },
     {
       id: 4,
-      file: 'screenshots/Screenshot_2026-12-09-17-26-47-49_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-navigation-drawer.jpg',
       title: 'Remote Shares & LAN Scanner',
       category: 'Networking',
       orientation: 'portrait',
@@ -47,7 +47,7 @@
     },
     {
       id: 5,
-      file: 'screenshots/Screenshot_2026-12-09-17-27-29-14_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-music-player.jpg',
       title: 'Applications & APK Manager',
       category: 'Storage & Files',
       orientation: 'portrait',
@@ -55,7 +55,7 @@
     },
     {
       id: 6,
-      file: 'screenshots/Screenshot_2026-12-09-17-27-34-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-video-player.jpg',
       title: 'Internal Storage File Browser',
       category: 'Storage & Files',
       orientation: 'portrait',
@@ -63,7 +63,7 @@
     },
     {
       id: 7,
-      file: 'screenshots/Screenshot_2026-12-09-17-28-14-00_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-pdf-viewer.jpg',
       title: 'Built-In PDF Reader',
       category: 'Viewers & Docs',
       orientation: 'portrait',
@@ -71,7 +71,7 @@
     },
     {
       id: 8,
-      file: 'screenshots/Screenshot_2026-12-09-17-28-17-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-network-ftp-smb.jpg',
       title: 'Distraction-Free PDF View',
       category: 'Viewers & Docs',
       orientation: 'portrait',
@@ -79,7 +79,7 @@
     },
     {
       id: 9,
-      file: 'screenshots/Screenshot_2026-12-09-17-28-55-56_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-storage-analyzer.jpg',
       title: 'DOCX Reader — Light Paper',
       category: 'Viewers & Docs',
       orientation: 'portrait',
@@ -87,7 +87,7 @@
     },
     {
       id: 10,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-02-51_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-duplicate-finder.jpg',
       title: 'DOCX Reader — Dark Mode',
       category: 'Viewers & Docs',
       orientation: 'portrait',
@@ -95,7 +95,7 @@
     },
     {
       id: 11,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-05-64_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-archive-browser.jpg',
       title: 'DOCX Reader — Sepia Comfort',
       category: 'Viewers & Docs',
       orientation: 'portrait',
@@ -103,7 +103,7 @@
     },
     {
       id: 12,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-13-54_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-app-manager.jpg',
       title: 'Syntax-Clear Code & Text Editor',
       category: 'Viewers & Docs',
       orientation: 'portrait',
@@ -111,7 +111,7 @@
     },
     {
       id: 13,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-32-92_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-photo-editor.jpg',
       title: 'Audio Library & Mini Player',
       category: 'Media Studio',
       orientation: 'portrait',
@@ -119,7 +119,7 @@
     },
     {
       id: 14,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-37-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-background-remover.jpg',
       title: 'Full Music Player Studio',
       category: 'Media Studio',
       orientation: 'portrait',
@@ -127,7 +127,7 @@
     },
     {
       id: 15,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-53-08_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-collage-studio.jpg',
       title: 'Quick Navigation Drawer',
       category: 'Storage & Files',
       orientation: 'portrait',
@@ -135,7 +135,7 @@
     },
     {
       id: 16,
-      file: 'screenshots/Screenshot_2026-12-09-17-29-59-38_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-batch-photo-tools.jpg',
       title: 'App-Wide Themes & Appearance',
       category: 'Themes & Settings',
       orientation: 'portrait',
@@ -143,7 +143,7 @@
     },
     {
       id: 17,
-      file: 'screenshots/Screenshot_2026-12-09-17-30-06-03_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-code-editor.jpg',
       title: 'Browser & File Tap Controls',
       category: 'Themes & Settings',
       orientation: 'portrait',
@@ -151,7 +151,7 @@
     },
     {
       id: 18,
-      file: 'screenshots/Screenshot_2026-12-09-17-30-09-25_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-office-viewer.jpg',
       title: 'Keystore Vault & GitHub Updater',
       category: 'Themes & Settings',
       orientation: 'portrait',
@@ -159,7 +159,7 @@
     },
     {
       id: 19,
-      file: 'screenshots/Screenshot_2026-12-09-17-30-16-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-ocr-dictionary.jpg',
       title: 'Music Studio Customizer',
       category: 'Themes & Settings',
       orientation: 'portrait',
@@ -167,7 +167,7 @@
     },
     {
       id: 20,
-      file: 'screenshots/Screenshot_2026-12-09-17-31-21-24_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-password-container.jpg',
       title: 'Zip-Slip Hardened Archive Explorer',
       category: 'Storage & Files',
       orientation: 'portrait',
@@ -175,7 +175,7 @@
     },
     {
       id: 21,
-      file: 'screenshots/Screenshot_2026-12-09-17-32-19-29_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-music-settings.jpg',
       title: 'Matcha Latte Daylight Theme',
       category: 'Themes & Settings',
       orientation: 'portrait',
@@ -183,7 +183,7 @@
     },
     {
       id: 22,
-      file: 'screenshots/Screenshot_2026-12-09-17-32-58-62_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-equalizer.jpg',
       title: 'Now Playing Queue Sheet',
       category: 'Media Studio',
       orientation: 'portrait',
@@ -191,7 +191,7 @@
     },
     {
       id: 23,
-      file: 'screenshots/Screenshot_2026-12-09-17-33-18-98_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-theme-palettes.jpg',
       title: 'Studio Equalizer & DSP',
       category: 'Media Studio',
       orientation: 'portrait',
@@ -199,7 +199,7 @@
     },
     {
       id: 24,
-      file: 'screenshots/Screenshot_2026-12-09-17-33-38-84_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-launcher-icons.jpg',
       title: 'Active DSP Acoustic Presets',
       category: 'Media Studio',
       orientation: 'portrait',
@@ -207,7 +207,7 @@
     },
     {
       id: 25,
-      file: 'screenshots/Screenshot_2026-12-09-17-34-50-69_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-search.jpg',
       title: 'FFmpeg Video Player + ASS Subtitles',
       category: 'Media Studio',
       orientation: 'landscape',
@@ -215,7 +215,7 @@
     },
     {
       id: 26,
-      file: 'screenshots/Screenshot_2026-12-09-17-34-54-58_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-trash-bin.jpg',
       title: 'Dual-Layer Styled Subtitles',
       category: 'Media Studio',
       orientation: 'landscape',
@@ -223,7 +223,7 @@
     },
     {
       id: 27,
-      file: 'screenshots/Screenshot_2026-12-09-17-34-58-99_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-checksums.jpg',
       title: 'Landscape Video Controls HUD',
       category: 'Media Studio',
       orientation: 'landscape',
@@ -231,7 +231,7 @@
     },
     {
       id: 28,
-      file: 'screenshots/Screenshot_2026-12-09-17-35-05-37_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-settings.jpg',
       title: 'Multi-Audio Track Selector',
       category: 'Media Studio',
       orientation: 'landscape',
@@ -239,7 +239,7 @@
     },
     {
       id: 29,
-      file: 'screenshots/Screenshot_2026-12-09-17-35-09-67_d3c34f2b26ab8e22bd7a0843629353fb.jpg',
+      file: 'screenshots/openfile-auto-updater.jpg',
       title: 'Local & Online Subtitles Picker',
       category: 'Media Studio',
       orientation: 'landscape',
