@@ -57,7 +57,7 @@
 Choose whichever install method fits your setup:
 
 - **GitHub Releases (Direct APK):** Download the latest signed production APK from **[GitHub Releases](https://github.com/sumon317/OpenFile/releases)**—pick `arm64-v8a` for most modern Android phones, `armeabi-v7a` for older 32-bit devices, or `universal` if unsure.
-- **Orion Store:** OpenFile is available on **[Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile)** ([GitHub](https://github.com/RookieEnough/Orion-Store)). Search for **OpenFile** inside Orion Store for one-tap installation, automatic CPU architecture matching, and update tracking.
+- **Orion Store:** OpenFile is available on **[Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile)** ([GitHub](https://github.com/RookieEnough/Orion-Store)). Search for **OpenFile** inside Orion Store for one-tap installation, automatic CPU architecture matching, and update tracking. Already have Orion Store installed? Open `orionstore://app/openfile` directly.
 - **Obtainium:** Tap the **Get it on Obtainium** badge above to track and install releases straight from GitHub.
 
 ### Native In-App Auto-Updater (No Store Required)
