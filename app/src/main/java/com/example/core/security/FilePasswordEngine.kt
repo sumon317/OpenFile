@@ -81,6 +81,68 @@ data class UnlockedTempResult(
 class WrongPasswordException(message: String = "Incorrect password") : SecurityException(message)
 
 /**
+ * Operation mode for batch password protection in multi-select mode.
+ */
+enum class BatchCryptoMode {
+    LOCK,
+    UNLOCK
+}
+
+/**
+ * Classification of selected local files/folders for dynamic Lock / Unlock UI labeling.
+ */
+enum class BatchSelectionKind {
+    ALL_UNLOCKED,
+    ALL_LOCKED,
+    MIXED,
+    EMPTY
+}
+
+data class BatchSelectionClassification(
+    val kind: BatchSelectionKind,
+    val lockableCount: Int,
+    val unlockableCount: Int
+)
+
+data class BatchCryptoItemIssue(
+    val fileName: String,
+    val reason: String,
+    val isSkipped: Boolean = false
+)
+
+/**
+ * Live non-blocking progress snapshot for single or batch password lock/unlock operations.
+ */
+data class BatchCryptoProgressSnapshot(
+    val mode: BatchCryptoMode,
+    val currentFileName: String,
+    val currentIndex: Int,
+    val totalItems: Int,
+    val completedItems: Int,
+    val succeededItems: Int,
+    val failedItems: Int,
+    val skippedItems: Int,
+    val processedBytes: Long,
+    val totalBytes: Long,
+    val bytesPerSecond: Long = 0L,
+    val etaSeconds: Long? = null,
+    val isRunning: Boolean = true,
+    val isCancelled: Boolean = false,
+    val issues: List<BatchCryptoItemIssue> = emptyList()
+) {
+    val progressFraction: Float
+        get() = when {
+            !isRunning && !isCancelled && totalItems > 0 -> 1f
+            totalBytes > 0L -> (processedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+            totalItems > 0 -> (completedItems.toFloat() / totalItems.toFloat()).coerceIn(0f, 1f)
+            else -> 0f
+        }
+
+    val progressPercent: Int
+        get() = (progressFraction * 100f).toInt().coerceIn(0, 100)
+}
+
+/**
  * Unified password protection engine supporting:
  * 1. Native standard PDF encryption/decryption (add, change, remove, unlock for viewing) via PDFBox-Android.
  * 2. Chunked AES-256-GCM + PBKDF2-HMAC-SHA256 `.oflock` containers for any arbitrary file or folder.
@@ -283,6 +345,104 @@ object FilePasswordEngine {
     }
 
     /**
+     * Classifies a list of local files/folders into Lock-only, Unlock-only, or Mixed batches.
+     */
+    fun classifyBatchTargets(targets: List<File>): BatchSelectionClassification {
+        if (targets.isEmpty()) {
+            return BatchSelectionClassification(BatchSelectionKind.EMPTY, 0, 0)
+        }
+        var lockable = 0
+        var unlockable = 0
+        for (file in targets) {
+            if (!file.isDirectory && isLockedContainer(file)) {
+                unlockable++
+            } else {
+                lockable++
+            }
+        }
+        val kind = when {
+            lockable > 0 && unlockable > 0 -> BatchSelectionKind.MIXED
+            unlockable > 0 -> BatchSelectionKind.ALL_LOCKED
+            lockable > 0 -> BatchSelectionKind.ALL_UNLOCKED
+            else -> BatchSelectionKind.EMPTY
+        }
+        return BatchSelectionClassification(
+            kind = kind,
+            lockableCount = lockable,
+            unlockableCount = unlockable
+        )
+    }
+
+    /**
+     * Computes the total byte size of a file or directory (recursively, with a safety depth cap).
+     */
+    fun computeRecursiveByteSize(target: File, maxDepth: Int = 24): Long {
+        if (!target.exists()) return 0L
+        if (target.isFile) return target.length().coerceAtLeast(0L)
+        if (maxDepth <= 0) return 0L
+        var total = 0L
+        val children = target.listFiles() ?: return 0L
+        for (child in children) {
+            total += if (child.isDirectory) {
+                computeRecursiveByteSize(child, maxDepth - 1)
+            } else {
+                child.length().coerceAtLeast(0L)
+            }
+        }
+        return total
+    }
+
+    /**
+     * Estimates remaining seconds from processed bytes and elapsed wall-clock time.
+     * Returns null when throughput is not yet measurable.
+     */
+    fun estimateEtaSeconds(
+        processedBytes: Long,
+        totalBytes: Long,
+        elapsedMillis: Long
+    ): Long? {
+        if (totalBytes <= 0L) return null
+        if (processedBytes >= totalBytes) return 0L
+        if (processedBytes <= 0L || elapsedMillis < 250L) return null
+        val bytesPerSec = (processedBytes.toDouble() * 1000.0) / elapsedMillis.toDouble()
+        if (bytesPerSec <= 1.0) return null
+        val remainingBytes = (totalBytes - processedBytes).coerceAtLeast(0L)
+        return kotlin.math.ceil(remainingBytes.toDouble() / bytesPerSec).toLong().coerceAtLeast(1L)
+    }
+
+    /**
+     * Formats an ETA duration in seconds into a compact human-readable string.
+     */
+    fun formatEtaDuration(etaSeconds: Long?): String {
+        if (etaSeconds == null) return "Calculating..."
+        if (etaSeconds <= 0L) return "< 1s"
+        val hours = etaSeconds / 3600L
+        val minutes = (etaSeconds % 3600L) / 60L
+        val seconds = etaSeconds % 60L
+        return when {
+            hours > 0L -> String.format(java.util.Locale.US, "%dh %02dm", hours, minutes)
+            minutes > 0L -> String.format(java.util.Locale.US, "%dm %02ds", minutes, seconds)
+            else -> "${seconds}s"
+        }
+    }
+
+    /**
+     * Formats throughput in bytes per second into a compact string (e.g. "24.5 MB/s").
+     */
+    fun formatThroughput(bytesPerSecond: Long): String {
+        if (bytesPerSecond <= 0L) return ""
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            bytesPerSecond >= gb -> String.format(java.util.Locale.US, "%.1f GB/s", bytesPerSecond / gb)
+            bytesPerSecond >= mb -> String.format(java.util.Locale.US, "%.1f MB/s", bytesPerSecond / mb)
+            bytesPerSecond >= kb -> String.format(java.util.Locale.US, "%.0f KB/s", bytesPerSecond / kb)
+            else -> "$bytesPerSecond B/s"
+        }
+    }
+
+    /**
      * Protects any local file or folder with a password.
      * - For `.pdf` files: applies native standard PDF encryption directly in-place.
      * - For any other file or folder: encrypts into an AES-256-GCM `.oflock` container.
@@ -291,19 +451,24 @@ object FilePasswordEngine {
         context: Context?,
         target: File,
         password: String,
-        deleteOriginal: Boolean = true
+        deleteOriginal: Boolean = true,
+        onBytesProcessed: ((bytesDone: Long, totalBytes: Long) -> Unit)? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(password.isNotEmpty()) { "Password cannot be empty" }
             require(target.exists()) { "Target does not exist: ${target.name}" }
 
             if (target.isFile && target.extension.equals("pdf", ignoreCase = true) && !isLockedContainer(target)) {
-                return@runCatching addOrChangePdfPassword(
+                val pdfBytes = target.length().coerceAtLeast(0L)
+                onBytesProcessed?.invoke(0L, pdfBytes)
+                val protectedPdf = addOrChangePdfPassword(
                     context = context,
                     pdfFile = target,
                     currentPassword = null,
                     newPassword = password
                 ).getOrThrow()
+                onBytesProcessed?.invoke(pdfBytes, pdfBytes)
+                return@runCatching protectedPdf
             }
 
             if (isLockedContainer(target)) {
@@ -333,7 +498,8 @@ object FilePasswordEngine {
                     originalName = target.name,
                     isDirectory = target.isDirectory,
                     password = password,
-                    outputFile = tempOut
+                    outputFile = tempOut,
+                    onBytesProcessed = onBytesProcessed
                 )
 
                 atomicReplace(tempOut, outFile)
@@ -391,12 +557,17 @@ object FilePasswordEngine {
         context: Context?,
         target: File,
         currentPassword: String,
-        deleteLockedContainer: Boolean = true
+        deleteLockedContainer: Boolean = true,
+        onBytesProcessed: ((bytesDone: Long, totalBytes: Long) -> Unit)? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(target.exists() && target.isFile) { "File not found: ${target.name}" }
             if (target.extension.equals("pdf", ignoreCase = true) && !isLockedContainer(target)) {
-                return@runCatching removePdfPassword(context, target, currentPassword).getOrThrow()
+                val pdfBytes = target.length().coerceAtLeast(0L)
+                onBytesProcessed?.invoke(0L, pdfBytes)
+                val unlockedPdf = removePdfPassword(context, target, currentPassword).getOrThrow()
+                onBytesProcessed?.invoke(pdfBytes, pdfBytes)
+                return@runCatching unlockedPdf
             }
             if (!isLockedContainer(target)) {
                 throw IllegalArgumentException("File is not password-protected")
@@ -406,7 +577,8 @@ object FilePasswordEngine {
                 lockedFile = target,
                 password = currentPassword,
                 destinationParent = parentDir,
-                extractFolderIntoNamedSubdir = true
+                extractFolderIntoNamedSubdir = true,
+                onBytesProcessed = onBytesProcessed
             )
             if (deleteLockedContainer) {
                 runCatching { target.delete() }
@@ -485,8 +657,11 @@ object FilePasswordEngine {
         originalName: String,
         isDirectory: Boolean,
         password: String,
-        outputFile: File
+        outputFile: File,
+        onBytesProcessed: ((bytesDone: Long, totalBytes: Long) -> Unit)? = null
     ) {
+        val totalPayloadBytes = payloadFile.length().coerceAtLeast(0L)
+        onBytesProcessed?.invoke(0L, totalPayloadBytes)
         val rng = SecureRandom()
         val salt = ByteArray(SALT_BYTES).also { rng.nextBytes(it) }
         val baseNonce = ByteArray(NONCE_BYTES).also { rng.nextBytes(it) }
@@ -539,6 +714,7 @@ object FilePasswordEngine {
                     dos.write(emptyCipher)
                 } else {
                     val nextBuffer = ByteArray(CHUNK_SIZE)
+                    var processedBytes = 0L
                     while (currentRead > 0) {
                         coroutineContext.ensureActive()
                         val nextRead = readFullChunk(input, nextBuffer)
@@ -553,6 +729,8 @@ object FilePasswordEngine {
                         dos.writeByte(if (isFinal) 1 else 0)
                         dos.writeInt(cipherChunk.size)
                         dos.write(cipherChunk)
+                        processedBytes += currentRead.toLong()
+                        onBytesProcessed?.invoke(processedBytes.coerceAtMost(totalPayloadBytes), totalPayloadBytes)
                         chunkIndex++
                         if (nextRead > 0) {
                             System.arraycopy(nextBuffer, 0, buffer, 0, nextRead)
@@ -569,11 +747,17 @@ object FilePasswordEngine {
         lockedFile: File,
         password: String,
         destinationParent: File,
-        extractFolderIntoNamedSubdir: Boolean
+        extractFolderIntoNamedSubdir: Boolean,
+        onBytesProcessed: ((bytesDone: Long, totalBytes: Long) -> Unit)? = null
     ): UnlockedTempResult {
         val rawTemp = File(destinationParent, ".oflk_dec_${UUID.randomUUID().toString().take(8)}.tmp")
         try {
-            val (originalName, isDirectory) = decryptContainerRawPayload(lockedFile, password, rawTemp)
+            val (originalName, isDirectory) = decryptContainerRawPayload(
+                lockedFile = lockedFile,
+                password = password,
+                payloadOutFile = rawTemp,
+                onBytesProcessed = onBytesProcessed
+            )
             val safeName = sanitizeSingleSegmentName(originalName)
             val canonicalParent = destinationParent.canonicalFile
             val parentPrefix = canonicalParent.path.trimEnd(File.separatorChar) + File.separator
@@ -615,8 +799,11 @@ object FilePasswordEngine {
     private suspend fun decryptContainerRawPayload(
         lockedFile: File,
         password: String,
-        payloadOutFile: File
+        payloadOutFile: File,
+        onBytesProcessed: ((bytesDone: Long, totalBytes: Long) -> Unit)? = null
     ): Pair<String, Boolean> {
+        val totalContainerBytes = lockedFile.length().coerceAtLeast(0L)
+        onBytesProcessed?.invoke(0L, totalContainerBytes)
         DataInputStream(BufferedInputStream(FileInputStream(lockedFile))).use { dis ->
             val header = readHeader(dis)
             val key = deriveAesKey(password, header.salt, header.iterations)
@@ -652,6 +839,7 @@ object FilePasswordEngine {
             BufferedOutputStream(FileOutputStream(payloadOutFile)).use { out ->
                 var chunkIndex = 1
                 var reachedFinal = false
+                var processedContainerBytes = (4 + 1 + 1 + 4 + SALT_BYTES + NONCE_BYTES + 4 + metaLen).toLong()
                 while (!reachedFinal) {
                     coroutineContext.ensureActive()
                     val isFinalByte = dis.readByte().toInt()
@@ -678,6 +866,11 @@ object FilePasswordEngine {
                     if (plain.isNotEmpty()) {
                         out.write(plain)
                     }
+                    processedContainerBytes += (cipherLen.toLong() + 5L)
+                    onBytesProcessed?.invoke(
+                        if (isFinal) totalContainerBytes else processedContainerBytes.coerceAtMost(totalContainerBytes),
+                        totalContainerBytes
+                    )
                     if (!isFinal && chunkIndex == Int.MAX_VALUE) {
                         throw IllegalStateException("Encrypted container exceeded maximum chunk limit")
                     }
@@ -689,6 +882,7 @@ object FilePasswordEngine {
                     throw WrongPasswordException("Container integrity check failed (unexpected trailing data)")
                 }
                 out.flush()
+                onBytesProcessed?.invoke(totalContainerBytes, totalContainerBytes)
             }
             return originalName to isDirectory
         }

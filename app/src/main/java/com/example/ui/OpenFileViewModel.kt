@@ -78,6 +78,10 @@ import com.example.core.dictionary.DictionaryEngine
 import com.example.core.network.RemoteNetworkClients
 import com.example.core.network.SshHostKeyVerificationRequiredException
 import com.example.core.network.isAuthenticationFailureMessage
+import com.example.core.security.BatchCryptoItemIssue
+import com.example.core.security.BatchCryptoMode
+import com.example.core.security.BatchCryptoProgressSnapshot
+import com.example.core.security.BatchSelectionClassification
 import com.example.core.security.FilePasswordEngine
 import com.example.core.security.KeystoreCredentialVault
 import com.example.core.security.WrongPasswordException
@@ -86,7 +90,9 @@ import com.example.core.update.AppUpdateEngine
 import com.example.core.update.AppUpdateUiState
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.isActive
 import kotlin.coroutines.coroutineContext
@@ -155,7 +161,16 @@ data class PasswordDialogState(
     val isAlreadyProtected: Boolean,
     val isPdfFile: Boolean,
     val isBusy: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val progressFraction: Float? = null,
+    val progressDetail: String? = null
+)
+
+data class BatchPasswordDialogState(
+    val items: List<FileReference>,
+    val localFiles: List<File>,
+    val classification: BatchSelectionClassification,
+    val unsupportedCount: Int = 0
 )
 
 data class UnlockDialogState(
@@ -475,6 +490,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     private val _unlockDialogState = MutableStateFlow<UnlockDialogState?>(null)
     val unlockDialogState: StateFlow<UnlockDialogState?> = _unlockDialogState.asStateFlow()
 
+    private val _batchPasswordDialogState = MutableStateFlow<BatchPasswordDialogState?>(null)
+    val batchPasswordDialogState: StateFlow<BatchPasswordDialogState?> = _batchPasswordDialogState.asStateFlow()
+
+    private val _batchPasswordProgressState = MutableStateFlow<BatchCryptoProgressSnapshot?>(null)
+    val batchPasswordProgressState: StateFlow<BatchCryptoProgressSnapshot?> = _batchPasswordProgressState.asStateFlow()
+
+    private var activeBatchPasswordJob: Job? = null
+
     private val archivePasswords = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun openPasswordManagementDialog(item: FileReference) {
@@ -513,13 +536,41 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun addPasswordToTarget(newPassword: String, deleteOriginal: Boolean) {
         val current = _passwordDialogState.value ?: return
         val targetFile = File(current.target.uriOrPath)
-        _passwordDialogState.value = current.copy(isBusy = true, errorMessage = null)
+        val startedAtMs = System.currentTimeMillis()
+        var lastEmitMs = 0L
+        _passwordDialogState.value = current.copy(
+            isBusy = true,
+            errorMessage = null,
+            progressFraction = 0f,
+            progressDetail = "Preparing..."
+        )
         viewModelScope.launch {
             val result = FilePasswordEngine.protectFileOrFolder(
                 context = context,
                 target = targetFile,
                 password = newPassword,
-                deleteOriginal = deleteOriginal
+                deleteOriginal = deleteOriginal,
+                onBytesProcessed = { done, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 100L || (total > 0L && done >= total)) {
+                        lastEmitMs = now
+                        val frac = if (total > 0L) (done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else null
+                        val pct = frac?.let { (it * 100f).toInt().coerceIn(0, 100) }
+                        val eta = FilePasswordEngine.estimateEtaSeconds(done, total, now - startedAtMs)
+                        val detail = if (pct != null) {
+                            "$pct% • ETA ${FilePasswordEngine.formatEtaDuration(eta)}"
+                        } else {
+                            "Encrypting..."
+                        }
+                        val latest = _passwordDialogState.value
+                        if (latest != null && latest.isBusy) {
+                            _passwordDialogState.value = latest.copy(
+                                progressFraction = frac,
+                                progressDetail = detail
+                            )
+                        }
+                    }
+                }
             )
             result.fold(
                 onSuccess = { lockedOut ->
@@ -582,13 +633,41 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun removePasswordFromTarget(currentPassword: String) {
         val current = _passwordDialogState.value ?: return
         val targetFile = File(current.target.uriOrPath)
-        _passwordDialogState.value = current.copy(isBusy = true, errorMessage = null)
+        val startedAtMs = System.currentTimeMillis()
+        var lastEmitMs = 0L
+        _passwordDialogState.value = current.copy(
+            isBusy = true,
+            errorMessage = null,
+            progressFraction = 0f,
+            progressDetail = "Decrypting..."
+        )
         viewModelScope.launch {
             val result = FilePasswordEngine.removePassword(
                 context = context,
                 target = targetFile,
                 currentPassword = currentPassword,
-                deleteLockedContainer = true
+                deleteLockedContainer = true,
+                onBytesProcessed = { done, total ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmitMs >= 100L || (total > 0L && done >= total)) {
+                        lastEmitMs = now
+                        val frac = if (total > 0L) (done.toDouble() / total.toDouble()).toFloat().coerceIn(0f, 1f) else null
+                        val pct = frac?.let { (it * 100f).toInt().coerceIn(0, 100) }
+                        val eta = FilePasswordEngine.estimateEtaSeconds(done, total, now - startedAtMs)
+                        val detail = if (pct != null) {
+                            "$pct% • ETA ${FilePasswordEngine.formatEtaDuration(eta)}"
+                        } else {
+                            "Decrypting..."
+                        }
+                        val latest = _passwordDialogState.value
+                        if (latest != null && latest.isBusy) {
+                            _passwordDialogState.value = latest.copy(
+                                progressFraction = frac,
+                                progressDetail = detail
+                            )
+                        }
+                    }
+                }
             )
             result.fold(
                 onSuccess = { restored ->
@@ -612,6 +691,309 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     _passwordDialogState.value = current.copy(isBusy = false, errorMessage = msg)
                 }
             )
+        }
+    }
+
+    fun openBatchPasswordDialog(items: List<FileReference>) {
+        if (items.isEmpty()) return
+        if (activeBatchPasswordJob?.isActive == true) {
+            showStatus("A password operation is already in progress.")
+            return
+        }
+        if (items.size == 1) {
+            openPasswordManagementDialog(items.first())
+            return
+        }
+        viewModelScope.launch {
+            val (localFiles, unsupportedCount, classification) = withContext(Dispatchers.IO) {
+                val resolved = mutableListOf<File>()
+                var unsupported = 0
+                for (item in items) {
+                    val file = resolveLocalWritableFile(item)
+                    if (file != null && file.exists()) {
+                        resolved.add(file)
+                    } else {
+                        unsupported++
+                    }
+                }
+                Triple(resolved, unsupported, FilePasswordEngine.classifyBatchTargets(resolved))
+            }
+            if (localFiles.isEmpty()) {
+                showStatus("Password protection is available for local files and folders.")
+                return@launch
+            }
+            _batchPasswordDialogState.value = BatchPasswordDialogState(
+                items = items,
+                localFiles = localFiles,
+                classification = classification,
+                unsupportedCount = unsupportedCount
+            )
+        }
+    }
+
+    fun dismissBatchPasswordDialog() {
+        _batchPasswordDialogState.value = null
+    }
+
+    fun startBatchPasswordOperation(
+        mode: BatchCryptoMode,
+        password: String,
+        deleteSourceAfterSuccess: Boolean
+    ) {
+        val dialogState = _batchPasswordDialogState.value ?: return
+        if (password.isEmpty()) return
+        if (activeBatchPasswordJob?.isActive == true) {
+            showStatus("A password operation is already in progress.")
+            return
+        }
+        _batchPasswordDialogState.value = null
+        clearSelection()
+
+        activeBatchPasswordJob = viewModelScope.launch(Dispatchers.IO) {
+            val eligibleFiles = mutableListOf<File>()
+            val issues = mutableListOf<BatchCryptoItemIssue>()
+
+            for (file in dialogState.localFiles) {
+                if (!file.exists()) {
+                    issues.add(BatchCryptoItemIssue(file.name, "File no longer exists", isSkipped = true))
+                    continue
+                }
+                val isLocked = !file.isDirectory && FilePasswordEngine.isLockedContainer(file)
+                val isEncryptedPdf = !isLocked && file.isFile &&
+                    file.extension.equals("pdf", ignoreCase = true) &&
+                    FilePasswordEngine.isPdfEncrypted(context, file)
+                val isProtected = isLocked || isEncryptedPdf
+
+                when (mode) {
+                    BatchCryptoMode.LOCK -> {
+                        if (isProtected) {
+                            issues.add(
+                                BatchCryptoItemIssue(
+                                    fileName = file.name,
+                                    reason = "Already password-protected",
+                                    isSkipped = true
+                                )
+                            )
+                        } else {
+                            eligibleFiles.add(file)
+                        }
+                    }
+                    BatchCryptoMode.UNLOCK -> {
+                        if (isProtected) {
+                            eligibleFiles.add(file)
+                        } else {
+                            issues.add(
+                                BatchCryptoItemIssue(
+                                    fileName = file.name,
+                                    reason = "Not password-protected",
+                                    isSkipped = true
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (eligibleFiles.isEmpty()) {
+                val msg = if (mode == BatchCryptoMode.LOCK) {
+                    "All selected items are already password-protected."
+                } else {
+                    "None of the selected items are password-protected."
+                }
+                withContext(Dispatchers.Main) {
+                    showStatus(msg)
+                }
+                return@launch
+            }
+
+            val itemByteWeights = eligibleFiles.map { file ->
+                FilePasswordEngine.computeRecursiveByteSize(file).coerceAtLeast(1L)
+            }
+            val totalBytes = itemByteWeights.sum().coerceAtLeast(1L)
+            val totalItems = eligibleFiles.size
+            val skippedCount = issues.count { it.isSkipped }
+            val startedAtMs = System.currentTimeMillis()
+            var lastUiEmitMs = 0L
+
+            var completedItems = 0
+            var succeededItems = 0
+            var failedItems = 0
+            var completedBytesBeforeCurrent = 0L
+
+            fun emitProgress(
+                currentFileName: String,
+                currentIndex: Int,
+                processedBytes: Long,
+                isRunning: Boolean = true,
+                isCancelled: Boolean = false
+            ) {
+                val now = System.currentTimeMillis()
+                val elapsedMs = (now - startedAtMs).coerceAtLeast(1L)
+                val bytesPerSec = if (elapsedMs >= 200L && processedBytes > 0L) {
+                    ((processedBytes.toDouble() * 1000.0) / elapsedMs.toDouble()).toLong().coerceAtLeast(0L)
+                } else {
+                    0L
+                }
+                val eta = if (!isRunning) {
+                    0L
+                } else {
+                    FilePasswordEngine.estimateEtaSeconds(processedBytes, totalBytes, elapsedMs)
+                }
+                _batchPasswordProgressState.value = BatchCryptoProgressSnapshot(
+                    mode = mode,
+                    currentFileName = currentFileName,
+                    currentIndex = currentIndex,
+                    totalItems = totalItems,
+                    completedItems = completedItems,
+                    succeededItems = succeededItems,
+                    failedItems = failedItems,
+                    skippedItems = skippedCount,
+                    processedBytes = processedBytes.coerceIn(0L, totalBytes),
+                    totalBytes = totalBytes,
+                    bytesPerSecond = bytesPerSec,
+                    etaSeconds = eta,
+                    isRunning = isRunning,
+                    isCancelled = isCancelled,
+                    issues = issues.toList()
+                )
+            }
+
+            emitProgress(
+                currentFileName = eligibleFiles.first().name,
+                currentIndex = 1,
+                processedBytes = 0L,
+                isRunning = true
+            )
+
+            try {
+                for ((idx, file) in eligibleFiles.withIndex()) {
+                    coroutineContext.ensureActive()
+                    val itemWeight = itemByteWeights[idx]
+                    emitProgress(
+                        currentFileName = file.name,
+                        currentIndex = idx + 1,
+                        processedBytes = completedBytesBeforeCurrent,
+                        isRunning = true
+                    )
+
+                    val onItemProgress: (Long, Long) -> Unit = { fileDone, fileTotal ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastUiEmitMs >= 100L || (fileTotal > 0L && fileDone >= fileTotal)) {
+                            lastUiEmitMs = now
+                            val scaledItemBytes = if (fileTotal > 0L) {
+                                ((itemWeight.toDouble() * fileDone.toDouble()) / fileTotal.toDouble())
+                                    .toLong()
+                                    .coerceIn(0L, itemWeight)
+                            } else {
+                                0L
+                            }
+                            emitProgress(
+                                currentFileName = file.name,
+                                currentIndex = idx + 1,
+                                processedBytes = completedBytesBeforeCurrent + scaledItemBytes,
+                                isRunning = true
+                            )
+                        }
+                    }
+
+                    val result = when (mode) {
+                        BatchCryptoMode.LOCK -> FilePasswordEngine.protectFileOrFolder(
+                            context = context,
+                            target = file,
+                            password = password,
+                            deleteOriginal = deleteSourceAfterSuccess,
+                            onBytesProcessed = onItemProgress
+                        )
+                        BatchCryptoMode.UNLOCK -> FilePasswordEngine.removePassword(
+                            context = context,
+                            target = file,
+                            currentPassword = password,
+                            deleteLockedContainer = deleteSourceAfterSuccess,
+                            onBytesProcessed = onItemProgress
+                        )
+                    }
+
+                    result.fold(
+                        onSuccess = {
+                            succeededItems++
+                            val activePreview = _previewState.value?.currentFile
+                            if (activePreview != null && (
+                                activePreview.uriOrPath == file.absolutePath ||
+                                    activePreview.metadata["localBackingPath"] == file.absolutePath
+                                )
+                            ) {
+                                withContext(Dispatchers.Main) { closePreviewDialog() }
+                            }
+                        },
+                        onFailure = { err ->
+                            if (err is CancellationException) throw err
+                            failedItems++
+                            val reason = when (err) {
+                                is WrongPasswordException -> "Incorrect password"
+                                else -> err.message?.take(120) ?: "Operation failed"
+                            }
+                            issues.add(
+                                BatchCryptoItemIssue(
+                                    fileName = file.name,
+                                    reason = reason,
+                                    isSkipped = false
+                                )
+                            )
+                        }
+                    )
+
+                    completedBytesBeforeCurrent += itemWeight
+                    completedItems++
+                }
+
+                emitProgress(
+                    currentFileName = eligibleFiles.last().name,
+                    currentIndex = totalItems,
+                    processedBytes = totalBytes,
+                    isRunning = false,
+                    isCancelled = false
+                )
+
+                withContext(Dispatchers.Main) {
+                    categoryCache.clear()
+                    mediaStoreProvider.invalidateSupplementalCache()
+                    refreshCurrentDirectory()
+                    val verb = if (mode == BatchCryptoMode.LOCK) "Locked" else "Unlocked"
+                    val summary = buildString {
+                        append("$verb $succeededItems of $totalItems")
+                        append(if (totalItems == 1) " item" else " items")
+                        if (failedItems > 0) append(" ($failedItems failed)")
+                        if (skippedCount > 0) append(" • $skippedCount skipped")
+                    }
+                    showStatus(summary)
+                }
+            } catch (_: CancellationException) {
+                emitProgress(
+                    currentFileName = eligibleFiles.getOrNull(completedItems)?.name ?: eligibleFiles.last().name,
+                    currentIndex = (completedItems + 1).coerceAtMost(totalItems),
+                    processedBytes = completedBytesBeforeCurrent,
+                    isRunning = false,
+                    isCancelled = true
+                )
+                withContext(Dispatchers.Main) {
+                    categoryCache.clear()
+                    mediaStoreProvider.invalidateSupplementalCache()
+                    refreshCurrentDirectory()
+                    val verb = if (mode == BatchCryptoMode.LOCK) "locking" else "unlocking"
+                    showStatus("Canceled $verb after $succeededItems of $totalItems items")
+                }
+            }
+        }
+    }
+
+    fun cancelBatchPasswordOperation() {
+        activeBatchPasswordJob?.cancel()
+    }
+
+    fun dismissBatchPasswordProgress() {
+        val current = _batchPasswordProgressState.value ?: return
+        if (!current.isRunning) {
+            _batchPasswordProgressState.value = null
         }
     }
 
