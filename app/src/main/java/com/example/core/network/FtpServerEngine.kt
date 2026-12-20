@@ -110,8 +110,14 @@ object FtpServerEngine {
     private var serverSocket: ServerSocket? = null
     private var idleWatchdogJob: Job? = null
     private val activeClientSockets = ConcurrentHashMap.newKeySet<Socket>()
+    private val activePassiveSockets = java.util.concurrent.CopyOnWriteArraySet<ServerSocket>()
+    private val failedAuthByIp = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Long>>()
     private val nextPassivePortIndex = AtomicInteger(0)
     private const val MAX_FAILED_AUTH_ATTEMPTS = 5
+    private const val MAX_CONCURRENT_CLIENTS = 16
+    private const val MAX_COMMAND_LINE_BYTES = 4096
+    private const val MAX_IP_FAILED_AUTH_ATTEMPTS = 15
+    private const val IP_AUTH_WINDOW_MS = 10L * 60L * 1000L
     private const val DATA_SOCKET_TIMEOUT_MS = 15_000
 
     /**
@@ -290,14 +296,19 @@ object FtpServerEngine {
         synchronized(lifecycleLock) {
             stopServer()
             return runCatching {
+                if (config.useExplicitTls) {
+                    throw UnsupportedOperationException(
+                        "Explicit FTPS (AUTH TLS) is not supported by this local FTP server yet."
+                    )
+                }
                 if (config.virtualMounts.isEmpty() && !config.rootDirectory.exists()) {
                     config.rootDirectory.mkdirs()
                 }
                 val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
                 serverScope = scope
 
-                val wildcard = InetAddress.getByName("0.0.0.0")
-                val listener = ServerSocket(config.port, 50, wildcard)
+                val bindInet = resolveBindInetAddress(config.bindAddress)
+                val listener = ServerSocket(config.port, 50, bindInet)
                 serverSocket = listener
 
                 val mountsSummary = if (config.virtualMounts.isNotEmpty()) {
@@ -333,6 +344,13 @@ object FtpServerEngine {
                 scope.launch {
                     while (isActive && !listener.isClosed) {
                         val client = runCatching { listener.accept() }.getOrNull() ?: break
+                        if (activeClientSockets.size >= MAX_CONCURRENT_CLIENTS) {
+                            runCatching {
+                                client.getOutputStream().write("421 Too many active connections\r\n".toByteArray(Charsets.UTF_8))
+                                client.close()
+                            }
+                            continue
+                        }
                         activeClientSockets.add(client)
                         updateClientCount()
                         launch {
@@ -365,6 +383,8 @@ object FtpServerEngine {
             idleWatchdogJob = null
             activeClientSockets.forEach { runCatching { it.close() } }
             activeClientSockets.clear()
+            activePassiveSockets.forEach { runCatching { it.close() } }
+            activePassiveSockets.clear()
             runCatching { serverSocket?.close() }
             serverSocket = null
             serverScope?.cancel()
@@ -404,38 +424,70 @@ object FtpServerEngine {
         return dataSocket
     }
 
+    private fun resolveBindInetAddress(bindAddress: String): InetAddress {
+        val trimmed = bindAddress.trim()
+        if (trimmed.isBlank() || trimmed == "0.0.0.0") {
+            return InetAddress.getByName("0.0.0.0")
+        }
+        return runCatching { InetAddress.getByName(trimmed) }
+            .getOrElse { InetAddress.getByName("127.0.0.1") }
+    }
+
     private fun allocatePassiveServerSocket(config: FtpServerConfig): ServerSocket {
-        val wildcard = InetAddress.getByName("0.0.0.0")
+        val bindInet = resolveBindInetAddress(config.bindAddress)
         val rangeSize = (config.passivePortEnd - config.passivePortStart + 1).coerceAtLeast(1)
         for (attempt in 0 until rangeSize) {
             val offset = (nextPassivePortIndex.getAndIncrement() and Int.MAX_VALUE) % rangeSize
             val candidatePort = config.passivePortStart + offset
             try {
-                return ServerSocket(candidatePort, 50, wildcard).apply {
+                val sock = ServerSocket(candidatePort, 50, bindInet).apply {
                     receiveBufferSize = 512 * 1024
                     reuseAddress = true
                 }
+                activePassiveSockets.add(sock)
+                return sock
             } catch (_: Exception) {
                 // Port in use, try next in passive range
             }
         }
-        return ServerSocket(0, 50, wildcard).apply {
+        return ServerSocket(0, 50, bindInet).apply {
             receiveBufferSize = 512 * 1024
             reuseAddress = true
+        }.also { activePassiveSockets.add(it) }
+    }
+
+    private fun readBoundedFtpLine(input: java.io.InputStream, maxBytes: Int = MAX_COMMAND_LINE_BYTES): String? {
+        val buf = java.io.ByteArrayOutputStream(128)
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return if (buf.size() == 0) null else buf.toString("UTF-8").trimEnd('\r')
+            }
+            if (b == '\n'.code) {
+                return buf.toString("UTF-8").trimEnd('\r')
+            }
+            if (buf.size() >= maxBytes) {
+                throw IOException("FTP command line exceeded maximum length ($maxBytes bytes)")
+            }
+            buf.write(b)
         }
     }
 
-    private fun handleClientSession(controlSocket: Socket, config: FtpServerConfig) {
+    private suspend fun handleClientSession(controlSocket: Socket, config: FtpServerConfig) {
         val clientAddr = controlSocket.inetAddress?.hostAddress ?: "unknown"
         var passiveServer: ServerSocket? = null
         try {
             controlSocket.tcpNoDelay = true
             controlSocket.soTimeout = config.idleTimeoutMinutes.coerceAtLeast(1) * 60_000
-            val reader = BufferedReader(InputStreamReader(controlSocket.getInputStream(), Charsets.UTF_8))
+            val controlInput = java.io.BufferedInputStream(controlSocket.getInputStream())
             val writer = PrintWriter(OutputStreamWriter(controlSocket.getOutputStream(), Charsets.UTF_8), false)
 
             fun reply(code: Int, text: String) {
-                writer.print("$code $text\r\n")
+                val safeText = text.filter {
+                    it.code >= 0x20 && it.code != 0x7F &&
+                        it !in '\u202A'..'\u202E' && it !in '\u2066'..'\u2069'
+                }.take(512)
+                writer.print("$code $safeText\r\n")
                 writer.flush()
             }
 
@@ -450,7 +502,7 @@ object FtpServerEngine {
             var restartByteOffset = 0L
 
             while (!controlSocket.isClosed) {
-                val rawLine = reader.readLine() ?: break
+                val rawLine = readBoundedFtpLine(controlInput) ?: break
                 touchActivity()
                 val spaceIdx = rawLine.indexOf(' ')
                 val cmd = (if (spaceIdx > 0) rawLine.substring(0, spaceIdx) else rawLine).uppercase(Locale.ROOT)
@@ -484,24 +536,45 @@ object FtpServerEngine {
                         }
                     }
                     "PASS" -> {
+                        val now = System.currentTimeMillis()
+                        val existingIpLock = failedAuthByIp[clientAddr]
+                        if (existingIpLock != null &&
+                            now - existingIpLock.second < IP_AUTH_WINDOW_MS &&
+                            existingIpLock.first >= MAX_IP_FAILED_AUTH_ATTEMPTS
+                        ) {
+                            reply(421, "Too many failed login attempts from this address")
+                            break
+                        }
                         if (config.allowAnonymous && (pendingUser.equals("anonymous", true) || pendingUser.equals("ftp", true))) {
                             isAuthenticated = true
                             failedAuthAttempts = 0
+                            failedAuthByIp.remove(clientAddr)
                             reply(230, "Anonymous login granted")
                         } else if (constantTimeEquals(pendingUser, config.username) && constantTimeEquals(arg, config.password)) {
                             isAuthenticated = true
                             failedAuthAttempts = 0
+                            failedAuthByIp.remove(clientAddr)
                             appendLog(clientAddr, "User '$pendingUser' authenticated")
                             reply(230, "User logged in, proceed")
                         } else {
                             isAuthenticated = false
                             failedAuthAttempts++
                             appendLog(clientAddr, "Authentication failed for '$pendingUser'", isWarning = true)
-                            if (failedAuthAttempts >= MAX_FAILED_AUTH_ATTEMPTS) {
+                            if (failedAuthByIp.size > 1024) {
+                                failedAuthByIp.entries.removeIf { now - it.value.second >= IP_AUTH_WINDOW_MS }
+                                if (failedAuthByIp.size > 1024) failedAuthByIp.clear()
+                            }
+                            val ipFails = if (existingIpLock != null && now - existingIpLock.second < IP_AUTH_WINDOW_MS) {
+                                existingIpLock.first + 1
+                            } else {
+                                1
+                            }
+                            failedAuthByIp[clientAddr] = ipFails to now
+                            if (failedAuthAttempts >= MAX_FAILED_AUTH_ATTEMPTS || ipFails >= MAX_IP_FAILED_AUTH_ATTEMPTS) {
                                 reply(421, "Too many failed login attempts")
                                 break
                             }
-                            runCatching { Thread.sleep(200L) }
+                            delay(200L)
                             reply(530, "Authentication failed")
                         }
                     }
@@ -557,7 +630,7 @@ object FtpServerEngine {
                                 }
                             }
                             "PASV" -> {
-                                runCatching { passiveServer?.close() }
+                                passiveServer?.let { ps -> activePassiveSockets.remove(ps); runCatching { ps.close() } }
                                 val pasv = allocatePassiveServerSocket(config)
                                 passiveServer = pasv
                                 val activeLocalIp = controlSocket.localAddress?.hostAddress?.takeIf {
@@ -570,7 +643,7 @@ object FtpServerEngine {
                                 reply(227, "Entering Passive Mode ($tuple)")
                             }
                             "EPSV" -> {
-                                runCatching { passiveServer?.close() }
+                                passiveServer?.let { ps -> activePassiveSockets.remove(ps); runCatching { ps.close() } }
                                 val pasv = allocatePassiveServerSocket(config)
                                 passiveServer = pasv
                                 reply(229, "Entering Extended Passive Mode (|||${pasv.localPort}|)")
@@ -612,6 +685,7 @@ object FtpServerEngine {
                                             }
                                             dataWriter.flush()
                                         }
+                                        activePassiveSockets.remove(pasv)
                                         runCatching { pasv.close() }
                                         passiveServer = null
                                         reply(226, "Transfer complete")
@@ -625,11 +699,19 @@ object FtpServerEngine {
                                         reply(150, "Opening data connection for directory listing")
                                         acceptAuthorizedDataSocket(pasv, controlSocket).use { dataSocket ->
                                             val dataWriter = PrintWriter(OutputStreamWriter(dataSocket.getOutputStream(), Charsets.UTF_8), false)
+                                            val dirCanon = runCatching { dir.canonicalPath }.getOrNull()
+                                            val dirPrefix = dirCanon?.trimEnd(File.separatorChar)?.plus(File.separator)
                                             val children = if (dir.isDirectory) dir.listFiles().orEmpty() else arrayOf(dir)
                                             val dateFmt = SimpleDateFormat("MMM dd HH:mm", Locale.US)
                                             for (child in children) {
+                                                val childCanon = runCatching { child.canonicalPath }.getOrNull() ?: continue
+                                                if (dirPrefix != null && childCanon != dirCanon && !childCanon.startsWith(dirPrefix)) {
+                                                    continue
+                                                }
+                                                val safeChildName = child.name.filter { it.code >= 0x20 && it.code != 0x7F && it !in '\u202A'..'\u202E' && it !in '\u2066'..'\u2069' }
+                                                if (safeChildName.isEmpty()) continue
                                                 if (cmd == "NLST") {
-                                                    dataWriter.print("${child.name}\r\n")
+                                                    dataWriter.print("$safeChildName\r\n")
                                                 } else {
                                                     val perms = buildString {
                                                         append(if (child.isDirectory) 'd' else '-')
@@ -640,11 +722,12 @@ object FtpServerEngine {
                                                     val lastMod = child.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
                                                     val dateStr = lsDate(lastMod, dateFmt)
                                                     val size = if (child.isDirectory) 4096L else child.length()
-                                                    dataWriter.print("$perms 1 openfile openfile $size $dateStr ${child.name}\r\n")
+                                                    dataWriter.print("$perms 1 openfile openfile $size $dateStr $safeChildName\r\n")
                                                 }
                                             }
                                             dataWriter.flush()
                                         }
+                                        activePassiveSockets.remove(pasv)
                                         runCatching { pasv.close() }
                                         passiveServer = null
                                         reply(226, "Transfer complete")
@@ -721,6 +804,7 @@ object FtpServerEngine {
                                     }
                                 }
                                 restartByteOffset = 0L
+                                activePassiveSockets.remove(pasv)
                                 runCatching { pasv.close() }
                                 passiveServer = null
                                 recordTransferredBytes(sentBytes)
@@ -782,6 +866,7 @@ object FtpServerEngine {
                                     }
                                 }
                                 restartByteOffset = 0L
+                                activePassiveSockets.remove(pasv)
                                 runCatching { pasv.close() }
                                 passiveServer = null
                                 recordTransferredBytes(receivedBytes)
@@ -859,7 +944,15 @@ object FtpServerEngine {
                                 val dst = (runCatching {
                                     resolveTargetForConfig(config, currentVirtualDir, arg)
                                 }.getOrNull() as? ResolvedFtpTarget.PhysicalTarget)?.file
-                                if (src != null && dst != null && !isProtectedRootOrMount(config, src) && !isProtectedRootOrMount(config, dst) && src.renameTo(dst)) {
+                                val srcStillAllowed = src != null && runCatching {
+                                    val srcCanon = src.canonicalPath
+                                    val rootCanon = config.rootDirectory.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                                    srcCanon.startsWith(rootCanon) || config.virtualMounts.any {
+                                        val mCanon = it.value.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                                        srcCanon.startsWith(mCanon)
+                                    }
+                                }.getOrDefault(false)
+                                if (src != null && srcStillAllowed && dst != null && !isProtectedRootOrMount(config, src) && !isProtectedRootOrMount(config, dst) && src.renameTo(dst)) {
                                     appendLog(clientAddr, "Renamed ${src.name} -> ${dst.name}")
                                     reply(250, "Rename successful")
                                 } else {
@@ -872,7 +965,7 @@ object FtpServerEngine {
                 }
                 } catch (e: IOException) {
                     // A data-connection timeout or client abort must not kill the whole control session.
-                    runCatching { passiveServer?.close() }
+                    passiveServer?.let { ps -> activePassiveSockets.remove(ps); runCatching { ps.close() } }
                     passiveServer = null
                     restartByteOffset = 0L
                     appendLog(clientAddr, "Data transfer aborted: ${e.message ?: "I/O error"}", isWarning = true)
@@ -882,7 +975,7 @@ object FtpServerEngine {
         } catch (e: Exception) {
             appendLog(clientAddr, "Session closed: ${e.message ?: "disconnected"}")
         } finally {
-            runCatching { passiveServer?.close() }
+            passiveServer?.let { ps -> activePassiveSockets.remove(ps); runCatching { ps.close() } }
             activeClientSockets.remove(controlSocket)
             runCatching { controlSocket.close() }
             updateClientCount()
@@ -925,7 +1018,9 @@ object FtpServerEngine {
     }
 
     fun appendLog(client: String, message: String, isWarning: Boolean = false) {
-        val entry = FtpLogEntry(clientAddress = client, message = message, isWarning = isWarning)
+        val safeClient = client.filter { it.code >= 0x20 && it.code != 0x7F && it !in '\u202A'..'\u202E' && it !in '\u2066'..'\u2069' }.take(64)
+        val safeMessage = message.filter { it.code >= 0x20 && it.code != 0x7F && it !in '\u202A'..'\u202E' && it !in '\u2066'..'\u2069' }.take(256)
+        val entry = FtpLogEntry(clientAddress = safeClient, message = safeMessage, isWarning = isWarning)
         _state.update { it.copy(logs = (listOf(entry) + it.logs).take(60)) }
     }
 }

@@ -24,12 +24,13 @@ class KeystoreCredentialVault(context: Context) {
 
     private val vaultFile = File(context.filesDir, "openfile_credential_vault.properties")
     private val fallbackKeyFile = File(context.filesDir, ".openfile_vault_fallback.key")
-    private val lock = Any()
-    private var cachedProperties: Properties? = null
     private var cachedSecretKey: SecretKey? = null
-    private val retrievedSecretCache = linkedMapOf<String, String?>()
 
     companion object {
+        private val lock = Any()
+        private var cachedProperties: Properties? = null
+        private var cachedFileStamp: Pair<Long, Long>? = null
+        private val retrievedSecretCache = linkedMapOf<String, String?>()
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val MASTER_KEY_ALIAS = "openfile_master_vault_key_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -72,8 +73,9 @@ class KeystoreCredentialVault(context: Context) {
     fun retrieveSecret(secretAlias: String?): String? {
         if (secretAlias.isNullOrBlank()) return null
         synchronized(lock) {
-            retrievedSecretCache[secretAlias]?.let { return it }
+            // Reload first so external tampering invalidates cached plaintext.
             val props = loadProperties()
+            retrievedSecretCache[secretAlias]?.let { return it }
             val encoded = props.getProperty(secretAlias) ?: return null.also { retrievedSecretCache[secretAlias] = null }
             return try {
                 val combined = Base64.decode(encoded, Base64.NO_WRAP)
@@ -117,6 +119,7 @@ class KeystoreCredentialVault(context: Context) {
     fun clearAllSecrets() {
         synchronized(lock) {
             cachedProperties = Properties()
+            cachedFileStamp = null
             retrievedSecretCache.clear()
             cachedSecretKey = null
             if (vaultFile.exists()) vaultFile.delete()
@@ -171,7 +174,17 @@ class KeystoreCredentialVault(context: Context) {
         return generated
     }
 
+    private fun isJvmOrRobolectricTestEnvironment(): Boolean {
+        val fingerprint = runCatching { android.os.Build.FINGERPRINT }.getOrNull().orEmpty()
+        if (fingerprint.equals("robolectric", ignoreCase = true)) return true
+        val vmName = runCatching { System.getProperty("java.vm.name") }.getOrNull().orEmpty()
+        return !vmName.contains("Dalvik", ignoreCase = true) && !vmName.contains("ART", ignoreCase = true)
+    }
+
     private fun getOrCreateJvmTestFallbackKey(): SecretKey {
+        if (!isJvmOrRobolectricTestEnvironment()) {
+            throw SecurityException("AndroidKeyStore is unavailable; refusing to store an unencrypted fallback vault key on device.")
+        }
         if (fallbackKeyFile.exists()) {
             val keyBytes = fallbackKeyFile.readBytes()
             if (keyBytes.size == 32) {
@@ -201,19 +214,29 @@ class KeystoreCredentialVault(context: Context) {
         }
     }
 
+    private fun vaultFileStamp(): Pair<Long, Long>? =
+        if (vaultFile.exists()) vaultFile.lastModified() to vaultFile.length() else null
+
     private fun loadProperties(): Properties {
-        cachedProperties?.let { return it }
+        val stamp = vaultFileStamp()
+        cachedProperties?.let { cached ->
+            if (stamp == cachedFileStamp) return cached
+            // The vault file changed underneath us (external write/tamper/delete):
+            // drop stale properties and decrypted secrets before reloading.
+            cachedProperties = null
+            retrievedSecretCache.clear()
+        }
         val props = Properties()
         if (vaultFile.exists()) {
             vaultFile.inputStream().use { props.load(it) }
         }
         cachedProperties = props
+        cachedFileStamp = vaultFileStamp()
         return props
     }
 
     private fun saveProperties(props: Properties) {
-        cachedProperties = props
-        val tempFile = File(vaultFile.parentFile, "${vaultFile.name}.tmp")
+        val tempFile = File(vaultFile.parentFile, "${vaultFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
         tempFile.outputStream().use { props.store(it, "OpenFile Encrypted Credential Vault") }
         applyOwnerOnlyPermissions(tempFile)
         if (!tempFile.renameTo(vaultFile)) {
@@ -221,5 +244,7 @@ class KeystoreCredentialVault(context: Context) {
             tempFile.delete()
         }
         applyOwnerOnlyPermissions(vaultFile)
+        cachedProperties = props
+        cachedFileStamp = vaultFileStamp()
     }
 }

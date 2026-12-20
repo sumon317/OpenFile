@@ -616,6 +616,7 @@ class MediaPlaybackForegroundService : Service() {
             .setOngoing(isCurrentlyPlaying)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setStyle(mediaStyle)
             .addAction(
                 NotificationCompat.Action(

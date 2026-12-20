@@ -65,7 +65,9 @@ object ArchiveEngine {
 
     private const val BUFFER_SIZE = 64 * 1024
     private const val PROGRESS_REPORT_BYTES = 1024 * 1024L
-    const val DEFAULT_MAX_EXTRACT_BYTES = 64L * 1024 * 1024 * 1024 // 64 GB safety ceiling per extraction (large ZIPs supported)
+    const val DEFAULT_MAX_EXTRACT_BYTES = 16L * 1024 * 1024 * 1024 // 16 GB safety ceiling per extraction
+    const val MAX_EXTRACT_ENTRIES = 50_000 // Safety ceiling against entry-count DoS bombs
+    const val MAX_LIST_ENTRIES = 100_000
     const val DEFAULT_MAX_SINGLE_ENTRY_CACHE_BYTES = 256L * 1024 * 1024 // 256 MB safety ceiling for preview cache
     private const val MAX_THUMBNAIL_RAW_BYTES = 25L * 1024 * 1024 // 25 MB hard decompression cap for thumbnails
 
@@ -177,6 +179,9 @@ object ArchiveEngine {
                 var entry: ArchiveEntry? = ais.nextEntry
                 while (entry != null) {
                     coroutineContext.ensureActive()
+                    if (items.size >= MAX_EXTRACT_ENTRIES) {
+                        throw SecurityException("Archive listing aborted: Exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+                    }
                     val rawName = entry.name
                     val cleanName = rawName.trimEnd('/').substringAfterLast('/')
                     items.add(
@@ -200,7 +205,11 @@ object ArchiveEngine {
     private fun listZip4jEntries(archiveFile: File, password: String?): List<ArchiveEntryItem> {
         val zf = if (!password.isNullOrEmpty()) ZipFile(archiveFile, password.toCharArray()) else ZipFile(archiveFile)
         return zf.use { zip ->
-            zip.fileHeaders.map { header ->
+            val headers = zip.fileHeaders
+            if (headers.size > MAX_EXTRACT_ENTRIES) {
+                throw SecurityException("Archive listing aborted: Exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+            }
+            headers.map { header ->
                 val rawName = header.fileName ?: "entry"
                 val cleanName = rawName.trimEnd('/').substringAfterLast('/')
                 ArchiveEntryItem(
@@ -221,6 +230,9 @@ object ArchiveEngine {
         SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
             var entry = sevenZ.nextEntry
             while (entry != null) {
+                if (entries.size >= MAX_EXTRACT_ENTRIES) {
+                    throw SecurityException("7Z listing aborted: Exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+                }
                 val rawName = entry.name ?: "entry"
                 val cleanName = rawName.trimEnd('/').substringAfterLast('/')
                 entries.add(
@@ -280,6 +292,14 @@ object ArchiveEngine {
             if (!destinationDir.exists() && !destinationDir.mkdirs()) {
                 throw IllegalStateException("Cannot create extraction directory: ${destinationDir.absolutePath}")
             }
+            val usableSpace = runCatching { destinationDir.usableSpace }.getOrDefault(0L)
+            val effectiveMaxAllowedBytes = if (usableSpace > 0L) {
+                // Reserve headroom (at most 32 MB) and still bound when space is tight.
+                val reserve = minOf(32L * 1024 * 1024, usableSpace / 2)
+                minOf(maxAllowedBytes, (usableSpace - reserve).coerceAtLeast(1L))
+            } else {
+                maxAllowedBytes
+            }
             val lowerName = archiveFile.name.lowercase()
             if ((lowerName.endsWith(".zip") || lowerName.endsWith(".jar") || lowerName.endsWith(".apk")) &&
                 (!password.isNullOrEmpty() || isZipPasswordProtected(archiveFile))
@@ -288,7 +308,7 @@ object ArchiveEngine {
                     archiveFile = archiveFile,
                     destinationDir = destinationDir,
                     selectedEntryPaths = selectedEntryPaths,
-                    maxAllowedBytes = maxAllowedBytes,
+                    maxAllowedBytes = effectiveMaxAllowedBytes,
                     password = password,
                     onProgress = onProgress
                 )
@@ -298,7 +318,7 @@ object ArchiveEngine {
                     archiveFile = archiveFile,
                     destinationDir = destinationDir,
                     selectedEntryPaths = selectedEntryPaths,
-                    maxAllowedBytes = maxAllowedBytes,
+                    maxAllowedBytes = effectiveMaxAllowedBytes,
                     onProgress = onProgress
                 )
             }
@@ -310,7 +330,7 @@ object ArchiveEngine {
                     FileInputStream(archiveFile).buffered().use { bis ->
                         GzipCompressorInputStream(bis).use { gis ->
                             BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
-                                copyLimited(gis, out, maxAllowedBytes)
+                                copyLimited(gis, out, effectiveMaxAllowedBytes)
                             }
                         }
                     }
@@ -329,7 +349,7 @@ object ArchiveEngine {
                     FileInputStream(archiveFile).buffered().use { bis ->
                         XZCompressorInputStream(bis).use { xis ->
                             BufferedOutputStream(FileOutputStream(safeTarget)).use { out ->
-                                copyLimited(xis, out, maxAllowedBytes)
+                                copyLimited(xis, out, effectiveMaxAllowedBytes)
                             }
                         }
                     }
@@ -342,13 +362,24 @@ object ArchiveEngine {
             }
 
             var extractedCount = 0
+            var seenEntries = 0
             var totalBytesWritten = 0L
             val buffer = ByteArray(BUFFER_SIZE)
+            val effectiveMaxBytes = if (usableSpace > 0L) {
+                val reserve = minOf(32L * 1024 * 1024, usableSpace / 2)
+                minOf(maxAllowedBytes, (usableSpace - reserve).coerceAtLeast(1L))
+            } else {
+                maxAllowedBytes
+            }
 
             openArchiveInputStream(archiveFile).use { ais ->
                 var entry: ArchiveEntry? = ais.nextEntry
                 while (entry != null) {
                     coroutineContext.ensureActive()
+                    seenEntries++
+                    if (seenEntries > MAX_EXTRACT_ENTRIES) {
+                        throw SecurityException("Extraction aborted: Archive exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+                    }
                     val currentEntry = entry
                     if (currentEntry is TarArchiveEntry && (currentEntry.isSymbolicLink || currentEntry.isLink)) {
                         entry = ais.nextEntry
@@ -367,8 +398,8 @@ object ArchiveEngine {
                                     while (read > 0) {
                                         coroutineContext.ensureActive()
                                         totalBytesWritten += read
-                                        if (totalBytesWritten > maxAllowedBytes) {
-                                            throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size (${maxAllowedBytes / (1024 * 1024)} MB).")
+                                        if (totalBytesWritten > effectiveMaxBytes) {
+                                            throw SecurityException("Extraction aborted: Archive exceeded maximum safe uncompressed size (${effectiveMaxBytes / (1024 * 1024)} MB).")
                                         }
                                         out.write(buffer, 0, read)
                                         if (totalBytesWritten - lastReportedBytes >= PROGRESS_REPORT_BYTES) {
@@ -453,9 +484,14 @@ object ArchiveEngine {
                 }
                 if (lowerName.endsWith(".7z")) {
                     SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+                        var seenEntries = 0
                         var entry = sevenZ.nextEntry
                         while (entry != null) {
                             coroutineContext.ensureActive()
+                            seenEntries++
+                            if (seenEntries > MAX_EXTRACT_ENTRIES) {
+                                throw SecurityException("7Z preview aborted: Exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+                            }
                             if (entry.name == entryPath && !entry.isDirectory) {
                                 targetFile.outputStream().use { out ->
                                     val buf = ByteArray(BUFFER_SIZE)
@@ -502,9 +538,14 @@ object ArchiveEngine {
                 }
 
                 openArchiveInputStream(archiveFile).use { ais ->
+                    var seenEntries = 0
                     var entry: ArchiveEntry? = ais.nextEntry
                     while (entry != null) {
                         coroutineContext.ensureActive()
+                        seenEntries++
+                        if (seenEntries > MAX_EXTRACT_ENTRIES) {
+                            throw SecurityException("Archive preview aborted: Exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+                        }
                         if (entry is TarArchiveEntry && (entry.isSymbolicLink || entry.isLink)) {
                             entry = ais.nextEntry
                             continue
@@ -649,9 +690,14 @@ object ArchiveEngine {
         val buffer = ByteArray(BUFFER_SIZE)
 
         SevenZFile.builder().setFile(archiveFile).get().use { sevenZ ->
+            var seenEntries = 0
             var entry = sevenZ.nextEntry
             while (entry != null) {
                 coroutineContext.ensureActive()
+                seenEntries++
+                if (seenEntries > MAX_EXTRACT_ENTRIES) {
+                    throw SecurityException("7Z extraction aborted: Exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+                }
                 val entryName = entry.name ?: "entry"
                 if (selectedEntryPaths == null || entryName in selectedEntryPaths) {
                     val safeTarget = validateSafeTargetFile(destinationDir, entryName)
@@ -707,7 +753,11 @@ object ArchiveEngine {
             if (zip.isEncrypted && password.isNullOrEmpty()) {
                 throw SecurityException("Password required to extract encrypted ZIP archive")
             }
-            for (header in zip.fileHeaders) {
+            val headers = zip.fileHeaders
+            if (headers.size > MAX_EXTRACT_ENTRIES) {
+                throw SecurityException("Extraction aborted: Archive exceeded maximum safe entry count ($MAX_EXTRACT_ENTRIES).")
+            }
+            for (header in headers) {
                 coroutineContext.ensureActive()
                 val entryName = header.fileName ?: continue
                 if (selectedEntryPaths != null && entryName !in selectedEntryPaths) continue
@@ -768,6 +818,7 @@ object ArchiveEngine {
         runCatching {
             outputArchiveFile.parentFile?.mkdirs()
             var count = 0
+            try {
             when (format) {
                 ArchiveCreationFormat.ZIP -> {
                     if (!password.isNullOrEmpty()) {
@@ -776,10 +827,12 @@ object ArchiveEngine {
                             isEncryptFiles = true
                             encryptionMethod = EncryptionMethod.AES
                             aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
+                            symbolicLinkAction = ZipParameters.SymbolicLinkAction.INCLUDE_LINK_ONLY
                         }
                         ZipFile(outputArchiveFile, password.toCharArray()).use { zf ->
                             for (src in sourceFiles) {
                                 coroutineContext.ensureActive()
+                                if (isSymlinkFile(src)) continue
                                 if (src.isDirectory) {
                                     zf.addFolder(src, params)
                                 } else {
@@ -839,6 +892,10 @@ object ArchiveEngine {
                 }
             }
             outputArchiveFile
+            } catch (t: Throwable) {
+                runCatching { outputArchiveFile.delete() }
+                throw t
+            }
         }
     }
 
@@ -856,6 +913,15 @@ object ArchiveEngine {
         }
     }
 
+    private fun isSymlinkFile(file: File): Boolean = runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            java.nio.file.Files.isSymbolicLink(file.toPath())
+        } else {
+            val parentCanon = file.parentFile?.canonicalFile ?: return@runCatching false
+            File(parentCanon, file.name).canonicalFile != File(parentCanon, file.name)
+        }
+    }.getOrDefault(false)
+
     private suspend fun addFileToZipRecursive(
         zos: ZipArchiveOutputStream,
         file: File,
@@ -864,6 +930,7 @@ object ArchiveEngine {
         onProgress: (Int, String) -> Unit
     ): Int {
         coroutineContext.ensureActive()
+        if (isSymlinkFile(file)) return currentCount
         val entryPath = if (parentPath.isEmpty()) file.name else "$parentPath/${file.name}"
         if (file.isDirectory) {
             val dirEntry = ZipArchiveEntry("$entryPath/")
@@ -895,6 +962,7 @@ object ArchiveEngine {
         onProgress: (Int, String) -> Unit
     ): Int {
         coroutineContext.ensureActive()
+        if (isSymlinkFile(file)) return currentCount
         val entryPath = if (parentPath.isEmpty()) file.name else "$parentPath/${file.name}"
         if (file.isDirectory) {
             val dirEntry = TarArchiveEntry(file, "$entryPath/")

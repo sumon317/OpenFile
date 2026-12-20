@@ -135,6 +135,7 @@ class SubjectAlphaMask(
         fun createFullForeground(width: Int, height: Int): SubjectAlphaMask {
             val w = width.coerceAtLeast(1)
             val h = height.coerceAtLeast(1)
+            require(w.toLong() * h.toLong() <= 20_000_000L) { "Mask dimensions exceed safe limit" }
             return SubjectAlphaMask(w, h, FloatArray(w * h) { 1f }, "Manual")
         }
     }
@@ -213,6 +214,9 @@ object BackgroundRemoverEngine {
     ): Bitmap {
         val w = sourceBitmap.width
         val h = sourceBitmap.height
+        require(w > 0 && h > 0 && w.toLong() * h.toLong() <= 20_000_000L) {
+            "Source bitmap dimensions exceed safe processing limit"
+        }
         val srcPixels = IntArray(w * h)
         sourceBitmap.getPixels(srcPixels, 0, w, 0, 0, w, h)
 
@@ -352,10 +356,14 @@ object BackgroundRemoverEngine {
         width: Int,
         height: Int
     ): SubjectAlphaMask {
-        val total = width * height
-        if (total == 0) {
-            return SubjectAlphaMask(width, height, FloatArray(0), "Smart Backdrop")
+        if (width <= 0 || height <= 0) {
+            return SubjectAlphaMask(0, 0, FloatArray(0), "Smart Backdrop")
         }
+        val totalLong = width.toLong() * height.toLong()
+        require(totalLong <= 20_000_000L && pixels.size.toLong() >= totalLong) {
+            "Backdrop mask dimensions exceed safe processing limit"
+        }
+        val total = totalLong.toInt()
 
         // 1. Collect border samples around all 4 edges
         val borderSamples = ArrayList<Int>(2 * (width + height))
@@ -556,6 +564,9 @@ object BackgroundRemoverEngine {
             }
             val mw = mask.width
             val mh = mask.height
+            require(mw > 0 && mh > 0 && mw.toLong() * mh.toLong() <= 20_000_000L) {
+                "Segmentation mask dimensions exceed safe limit"
+            }
             val buf = mask.buffer
             buf.rewind()
             val arr = FloatArray(mw * mh)

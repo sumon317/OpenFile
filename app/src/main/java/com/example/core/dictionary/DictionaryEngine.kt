@@ -80,8 +80,11 @@ internal fun parseWordNetLine(line: String): List<WordNetEntry> {
         else -> return emptyList()
     }
     val wordCount = tokens[3].toIntOrNull(16) ?: return emptyList()
-    val words = ArrayList<String>(wordCount)
-    for (i in 0 until wordCount) {
+    val maxPossibleWords = ((tokens.size - 4) / 2).coerceAtLeast(0)
+    if (wordCount !in 1..512 || maxPossibleWords == 0) return emptyList()
+    val boundedCount = minOf(wordCount, maxPossibleWords)
+    val words = ArrayList<String>(boundedCount)
+    for (i in 0 until boundedCount) {
         val lemma = tokens.getOrNull(4 + i * 2)
             ?.replace('_', ' ')
             ?.trim()
@@ -118,6 +121,7 @@ class DictionaryEngine(
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 ) {
 
@@ -755,7 +759,21 @@ class DictionaryEngine(
                 if (!response.isSuccessful) {
                     throw IllegalStateException("Online dictionary returned HTTP ${response.code}")
                 }
-                val jsonText = response.body?.string().orEmpty()
+                val jsonText = response.body?.byteStream()?.use { stream ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val n = stream.read(buf)
+                        if (n <= 0) break
+                        total += n
+                        if (total > 1024 * 1024) {
+                            throw IllegalStateException("Online dictionary response exceeded maximum safe size.")
+                        }
+                        out.write(buf, 0, n)
+                    }
+                    out.toString("UTF-8")
+                }.orEmpty()
                 parseFreeDictionaryApiJson(rawWord.trim(), jsonText)
             }
         }

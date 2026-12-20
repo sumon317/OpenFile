@@ -10,6 +10,8 @@ data class LrcLine(
 )
 
 object LrcParser {
+    const val MAX_LRC_FILE_BYTES = 512L * 1024L
+    const val MAX_LRC_LINES = 10_000
     // Matches [mm:ss.xx], [hh:mm:ss.xx], [mm:ss], [hh:mm:ss:xx], or [mm:ss:xx]
     // Group 1: optional hours (\d{1,2})
     // Group 2: minutes (\d{1,3})
@@ -21,9 +23,15 @@ object LrcParser {
     private val OFFSET_PATTERN = Pattern.compile("\\[offset:\\s*([+-]?\\d+)\\]", Pattern.CASE_INSENSITIVE)
     private val META_TAG_PATTERN = Pattern.compile("^\\[[a-zA-Z]{1,10}:.*\\]$")
     private val ENHANCED_INLINE_TAG_REGEX = Regex("<(?:\\d{1,2}:)?\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?>")
+    private val MULTI_SPACE_REGEX = Regex("\\s{2,}")
 
     fun parse(content: String): List<LrcLine> {
-        val cleanContent = content.removePrefix("\uFEFF")
+        val bounded = if (content.length > MAX_LRC_FILE_BYTES.toInt()) {
+            content.substring(0, MAX_LRC_FILE_BYTES.toInt())
+        } else {
+            content
+        }
+        val cleanContent = bounded.removePrefix("\uFEFF")
         val lines = mutableListOf<LrcLine>()
         var globalOffsetMs = 0L
 
@@ -36,13 +44,14 @@ object LrcParser {
             }
         }
 
-        cleanContent.lineSequence().forEach { line ->
+        for (line in cleanContent.lineSequence()) {
+            if (lines.size >= MAX_LRC_LINES) break
             val trimmed = line.trim()
-            if (trimmed.isEmpty()) return@forEach
+            if (trimmed.isEmpty()) continue
 
             // Skip metadata header tags e.g. [ti: ...], [ar: ...], [al: ...], [offset: ...]
             if (META_TAG_PATTERN.matcher(trimmed).matches() || OFFSET_PATTERN.matcher(trimmed).find()) {
-                return@forEach
+                continue
             }
 
             val matcher = TIME_TAG_PATTERN.matcher(trimmed)
@@ -72,9 +81,10 @@ object LrcParser {
             if (timeTags.isNotEmpty()) {
                 val lyricText = trimmed.substring(lastMatchEnd)
                     .replace(ENHANCED_INLINE_TAG_REGEX, "")
-                    .replace(Regex("\\s{2,}"), " ")
+                    .replace(MULTI_SPACE_REGEX, " ")
                     .trim()
                 for (t in timeTags) {
+                    if (lines.size >= MAX_LRC_LINES) break
                     lines.add(LrcLine(t, lyricText))
                 }
             }

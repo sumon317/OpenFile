@@ -23,6 +23,9 @@ object SpreadsheetParser {
 
     private const val MAX_SHEET_ROWS = 200_000
     private const val MAX_SHEET_COLS = 1_000
+    // Object-count/text caps: decompressed bytes alone still allow huge model graphs.
+    private const val MAX_SHEET_CELLS = 200_000
+    private const val MAX_CELL_TEXT_CHARS = 65_536
     private const val MAX_REPEATED_CELLS = 1_000
 
     private val STANDARD_THEME_COLORS = intArrayOf(
@@ -353,6 +356,7 @@ object SpreadsheetParser {
         var date1904 = false
         val sheets = mutableListOf<SpreadsheetSheetModel>()
 
+        val cumulativeBytes = java.util.concurrent.atomic.AtomicLong(0L)
         ZipFile(file).use { zip ->
             // 1. Parse Workbook metadata (xl/workbook.xml)
             val sheetInfoList = mutableListOf<Triple<String, String, Boolean>>() // Name, RelId/Path, isHidden
@@ -360,7 +364,7 @@ object SpreadsheetParser {
             if (wbEntry != null) {
                 runCatching {
                     zip.getInputStream(wbEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         val (info, is1904) = parseWorkbookXml(bounded)
                         sheetInfoList.addAll(info)
                         date1904 = is1904
@@ -374,7 +378,7 @@ object SpreadsheetParser {
             if (sstEntry != null) {
                 runCatching {
                     zip.getInputStream(sstEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         parseSharedStrings(bounded, sharedStrings)
                     }
                 }
@@ -386,7 +390,7 @@ object SpreadsheetParser {
             if (stylesEntry != null) {
                 runCatching {
                     zip.getInputStream(stylesEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         parseStyles(bounded, styles)
                     }
                 }
@@ -396,6 +400,7 @@ object SpreadsheetParser {
             val worksheetEntries = zip.entries().asSequence()
                 .filter { it.name.startsWith("xl/worksheets/sheet") && it.name.endsWith(".xml") }
                 .sortedWith { a, b -> DocumentReaderEngine.naturalCompare(a.name, b.name) }
+                .take(100)
                 .toList()
 
             worksheetEntries.forEachIndexed { index, entry ->
@@ -405,7 +410,7 @@ object SpreadsheetParser {
 
                 runCatching {
                     zip.getInputStream(entry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         val sheetModel = parseWorksheetXml(
                             stream = bounded,
                             sheetName = sheetName,
@@ -478,6 +483,9 @@ object SpreadsheetParser {
         val currentText = StringBuilder()
         var inText = false
         var inPhonetic = false
+        var totalChars = 0L
+        val maxSingleStringChars = 65_536
+        val maxTotalSharedChars = 16_000_000L
 
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
@@ -493,8 +501,12 @@ object SpreadsheetParser {
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (inText && !inPhonetic) {
-                        currentText.append(parser.text ?: "")
+                    if (inText && !inPhonetic && currentText.length < maxSingleStringChars) {
+                        val chunk = parser.text ?: ""
+                        val remaining = (maxSingleStringChars - currentText.length).coerceAtLeast(0)
+                        if (remaining > 0) {
+                            currentText.append(if (chunk.length > remaining) chunk.substring(0, remaining) else chunk)
+                        }
                     }
                 }
                 XmlPullParser.END_TAG -> {
@@ -503,7 +515,10 @@ object SpreadsheetParser {
                     } else if (name == "rPh") {
                         inPhonetic = false
                     } else if (name == "si") {
-                        sink.add(currentText.toString())
+                        if (sink.size >= 100_000 || totalChars >= maxTotalSharedChars) return
+                        val s = currentText.toString()
+                        totalChars += s.length
+                        sink.add(s)
                     }
                 }
             }
@@ -536,10 +551,12 @@ object SpreadsheetParser {
                 XmlPullParser.START_TAG -> {
                     when (name) {
                         "numFmt" -> {
-                            val id = parser.getAttributeValue(null, "numFmtId")?.toIntOrNull()
-                            val code = parser.getAttributeValue(null, "formatCode")
-                            if (id != null && code != null) {
-                                numFmts[id] = code
+                            if (numFmts.size < 10_000) {
+                                val id = parser.getAttributeValue(null, "numFmtId")?.toIntOrNull()
+                                val code = parser.getAttributeValue(null, "formatCode")?.take(256)
+                                if (id != null && code != null) {
+                                    numFmts[id] = code
+                                }
                             }
                         }
                         "fonts" -> inFonts = true
@@ -594,7 +611,7 @@ object SpreadsheetParser {
                         "bottom" -> if (inBorders) curBorders = curBorders.copy(bottom = parseBorder(parser))
                         "cellXfs" -> inCellXfs = true
                         "xf" -> {
-                            if (inCellXfs) {
+                            if (inCellXfs && sink.size < 50_000) {
                                 val numFmtId = parser.getAttributeValue(null, "numFmtId")?.toIntOrNull() ?: 0
                                 val fontId = parser.getAttributeValue(null, "fontId")?.toIntOrNull() ?: 0
                                 val fillId = parser.getAttributeValue(null, "fillId")?.toIntOrNull() ?: 0
@@ -651,11 +668,11 @@ object SpreadsheetParser {
                 XmlPullParser.END_TAG -> {
                     when (name) {
                         "fonts" -> inFonts = false
-                        "font" -> if (inFonts) fonts.add(curFont)
+                        "font" -> if (inFonts && fonts.size < 10_000) fonts.add(curFont)
                         "fills" -> inFills = false
-                        "fill" -> if (inFills) fills.add(curFill)
+                        "fill" -> if (inFills && fills.size < 10_000) fills.add(curFill)
                         "borders" -> inBorders = false
-                        "border" -> if (inBorders) borders.add(curBorders)
+                        "border" -> if (inBorders && borders.size < 10_000) borders.add(curBorders)
                         "cellXfs" -> inCellXfs = false
                     }
                 }
@@ -735,6 +752,7 @@ object SpreadsheetParser {
 
         var maxColIndexEncountered = 0
         var maxRowIndexEncountered = 0
+        var totalCellCount = 0
 
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
@@ -765,8 +783,10 @@ object SpreadsheetParser {
                             val max = parser.getAttributeValue(null, "max")?.toIntOrNull() ?: min
                             val width = parser.getAttributeValue(null, "width")?.toFloatOrNull()
                             val colHidden = parser.getAttributeValue(null, "hidden") == "1"
-                            for (c in (min - 1)..(max - 1)) {
-                                if (c < MAX_SHEET_COLS) {
+                            val startCol = (min - 1).coerceAtLeast(0)
+                            val endCol = (max - 1).coerceAtMost(MAX_SHEET_COLS - 1)
+                            if (startCol <= endCol) {
+                                for (c in startCol..endCol) {
                                     columns[c] = ColumnPr(c, widthChars = width, isHidden = colHidden)
                                 }
                             }
@@ -776,7 +796,7 @@ object SpreadsheetParser {
                             currentRowIdx = if (r != null) r - 1 else currentRowIdx + 1
                             val ht = parser.getAttributeValue(null, "ht")?.toFloatOrNull()
                             val rowHidden = parser.getAttributeValue(null, "hidden") == "1"
-                            if (currentRowIdx < MAX_SHEET_ROWS) {
+                            if (currentRowIdx in 0 until MAX_SHEET_ROWS) {
                                 rowsMeta[currentRowIdx] = RowPr(currentRowIdx, heightPt = ht, isHidden = rowHidden)
                                 maxRowIndexEncountered = maxOf(maxRowIndexEncountered, currentRowIdx)
                             }
@@ -801,16 +821,16 @@ object SpreadsheetParser {
                             val ref = parser.getAttributeValue(null, "ref")
                             if (ref != null) {
                                 val range = parseRangeRef(ref)
-                                if (range != null) mergedRanges.add(range)
+                                if (range != null && mergedRanges.size < 10_000) mergedRanges.add(range)
                             }
                         }
                     }
                 }
                 XmlPullParser.TEXT -> {
                     if (inValue) {
-                        cellValText.append(parser.text ?: "")
+                        if (cellValText.length < MAX_CELL_TEXT_CHARS) cellValText.append(parser.text ?: "")
                     } else if (inFormula) {
-                        formulaText.append(parser.text ?: "")
+                        if (formulaText.length < MAX_CELL_TEXT_CHARS) formulaText.append(parser.text ?: "")
                     }
                 }
                 XmlPullParser.END_TAG -> {
@@ -863,7 +883,10 @@ object SpreadsheetParser {
                                 )
 
                                 val rowMap = sparseRows.getOrPut(currentRowIdx) { mutableMapOf() }
-                                rowMap[currentColIdx] = cell
+                                if (totalCellCount < MAX_SHEET_CELLS) {
+                                    rowMap[currentColIdx] = cell
+                                    totalCellCount++
+                                }
                                 maxColIndexEncountered = maxOf(maxColIndexEncountered, currentColIdx)
                             }
                             currentColIdx++
@@ -953,13 +976,14 @@ object SpreadsheetParser {
     // =============================================================================================
 
     fun parseOds(file: File): SpreadsheetWorkbookModel {
+        val cumulativeBytes = java.util.concurrent.atomic.AtomicLong(0L)
         val sheets = mutableListOf<SpreadsheetSheetModel>()
         ZipFile(file).use { zip ->
             val entry = zip.getEntry("content.xml")
             if (entry != null) {
                 runCatching {
                     zip.getInputStream(entry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         sheets.addAll(parseOdsContentXml(bounded))
                     }
                 }
@@ -1035,8 +1059,10 @@ object SpreadsheetParser {
                                 ?: getOdsAttribute(parser, "date-value")
                                 ?: getOdsAttribute(parser, "time-value")
                             formula = getOdsAttribute(parser, "formula")
-                            colsSpanned = getOdsAttribute(parser, "number-columns-spanned")?.toIntOrNull() ?: 1
-                            rowsSpanned = getOdsAttribute(parser, "number-rows-spanned")?.toIntOrNull() ?: 1
+                            colsSpanned = (getOdsAttribute(parser, "number-columns-spanned")?.toIntOrNull() ?: 1)
+                                .coerceIn(1, MAX_SHEET_COLS)
+                            rowsSpanned = (getOdsAttribute(parser, "number-rows-spanned")?.toIntOrNull() ?: 1)
+                                .coerceIn(1, MAX_SHEET_ROWS)
                             repeatedCols = (getOdsAttribute(parser, "number-columns-repeated")?.toIntOrNull() ?: 1)
                                 .coerceIn(1, MAX_REPEATED_CELLS)
                             cellText.setLength(0)
@@ -1054,7 +1080,9 @@ object SpreadsheetParser {
                             inCell = false
                             val displayText = cellText.toString().trim().ifBlank { cellValue ?: "" }
 
-                            if (displayText.isNotBlank() || formula != null) {
+                            if ((displayText.isNotBlank() || formula != null) &&
+                                currentRowIdx < MAX_SHEET_ROWS && currentColIdx < MAX_SHEET_COLS
+                            ) {
                                 val cell = SpreadsheetCell(
                                     rowIndex = currentRowIdx,
                                     colIndex = currentColIdx,
@@ -1083,20 +1111,20 @@ object SpreadsheetParser {
                                 }
                             }
                             currentColIdx += repeatedCols
-                            maxCols = maxOf(maxCols, currentColIdx)
+                            maxCols = maxOf(maxCols, currentColIdx).coerceAtMost(MAX_SHEET_COLS)
                         }
                         "table-row" -> {
                             val repeatedRows = (parser.getAttributeValue(null, "number-rows-repeated")?.toIntOrNull() ?: 1)
                                 .coerceIn(1, MAX_REPEATED_CELLS)
-                            currentRowIdx += repeatedRows
+                            currentRowIdx = (currentRowIdx + repeatedRows).coerceAtMost(MAX_SHEET_ROWS)
                         }
                         "table" -> {
                             if (sparseRows.isNotEmpty()) {
                                 sheets.add(
                                     SpreadsheetSheetModel(
                                         name = currentSheetName,
-                                        rowCount = currentRowIdx.coerceAtLeast(1),
-                                        colCount = maxCols.coerceAtLeast(1),
+                                        rowCount = currentRowIdx.coerceAtLeast(1).coerceAtMost(MAX_SHEET_ROWS),
+                                        colCount = maxCols.coerceAtLeast(1).coerceAtMost(MAX_SHEET_COLS),
                                         rows = sparseRows,
                                         mergedRanges = mergedRanges
                                     )
@@ -1156,7 +1184,14 @@ object SpreadsheetParser {
     private fun autoDetectDelimiter(file: File, defaultDelimiter: Char): Char {
         return try {
             file.bufferedReader().use { br ->
-                val sampleLines = (0 until 10).mapNotNull { br.readLine() }.filter { it.isNotBlank() }
+                val sampleBuf = CharArray(8192)
+                val readChars = br.read(sampleBuf)
+                if (readChars <= 0) return defaultDelimiter
+                val sampleLines = String(sampleBuf, 0, readChars)
+                    .lineSequence()
+                    .take(10)
+                    .filter { it.isNotBlank() }
+                    .toList()
                 if (sampleLines.isEmpty()) return defaultDelimiter
 
                 val delimiters = listOf(',', '\t', ';', '|')
@@ -1213,13 +1248,14 @@ object SpreadsheetParser {
      * RFC 4180 compliant CSV state machine supporting multiline quoted strings and escaped quotes ("").
      */
     private fun parseCsvRows(reader: BufferedReader, delimiter: Char): List<List<String>> {
+        val maxFieldChars = 65_536
         val result = mutableListOf<List<String>>()
         var currentRow = mutableListOf<String>()
         val currentField = StringBuilder()
         var inQuotes = false
 
         var intChar = reader.read()
-        while (intChar != -1) {
+        while (intChar != -1 && result.size < MAX_SHEET_ROWS) {
             val ch = intChar.toChar()
 
             if (ch == '"') {
@@ -1228,7 +1264,7 @@ object SpreadsheetParser {
                     val nextChar = reader.read()
                     if (nextChar != -1 && nextChar.toChar() == '"') {
                         // Escaped quote "" -> single quote
-                        currentField.append('"')
+                        if (currentField.length < maxFieldChars) currentField.append('"')
                     } else {
                         reader.reset()
                         inQuotes = false
@@ -1237,7 +1273,9 @@ object SpreadsheetParser {
                     inQuotes = true
                 }
             } else if (ch == delimiter && !inQuotes) {
-                currentRow.add(currentField.toString())
+                if (currentRow.size < MAX_SHEET_COLS) {
+                    currentRow.add(currentField.toString())
+                }
                 currentField.setLength(0)
             } else if ((ch == '\r' || ch == '\n') && !inQuotes) {
                 if (ch == '\r') {
@@ -1247,19 +1285,23 @@ object SpreadsheetParser {
                         reader.reset()
                     }
                 }
-                currentRow.add(currentField.toString())
+                if (currentRow.size < MAX_SHEET_COLS) {
+                    currentRow.add(currentField.toString())
+                }
                 currentField.setLength(0)
                 result.add(currentRow)
                 currentRow = mutableListOf()
             } else {
-                currentField.append(ch)
+                if (currentField.length < maxFieldChars) currentField.append(ch)
             }
 
             intChar = reader.read()
         }
 
-        if (currentField.isNotEmpty() || currentRow.isNotEmpty()) {
-            currentRow.add(currentField.toString())
+        if (result.size < MAX_SHEET_ROWS && (currentField.isNotEmpty() || currentRow.isNotEmpty())) {
+            if (currentRow.size < MAX_SHEET_COLS) {
+                currentRow.add(currentField.toString())
+            }
             result.add(currentRow)
         }
 

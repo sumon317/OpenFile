@@ -84,6 +84,9 @@ class RemoteFileSystemProvider(
         }
 
     override suspend fun createDirectory(parent: FileReference, name: String): Result<FileReference> {
+        if (!RemoteNetworkClients.isSafeRemoteEntryName(name)) {
+            return Result.failure(SecurityException("Invalid remote directory name: '$name'"))
+        }
         // Merge into an existing folder instead of failing when it is already there.
         val existing = listChildren(parent, showHidden = true).getOrNull()
             ?.firstOrNull { it.displayName == name && it.isDirectory }
@@ -122,9 +125,13 @@ class RemoteFileSystemProvider(
     }
 
     private suspend fun deleteRecursive(target: FileReference) {
+        val segments = target.uriOrPath.replace('\\', '/').split('/').filter { it.isNotEmpty() && it != "." }
+        if (segments.isEmpty() || segments.any { it == ".." }) {
+            throw SecurityException("Refusing to recursively delete remote root or traversal path.")
+        }
         if (target.isDirectory) {
             // FTP/SFTP refuse to remove non-empty folders, so empty them first.
-            listChildren(target, showHidden = true).getOrDefault(emptyList()).forEach { deleteRecursive(it) }
+            listChildren(target, showHidden = true).getOrThrow().forEach { deleteRecursive(it) }
         }
         RemoteNetworkClients.deleteRemoteItem(profile, secret, target).getOrThrow()
     }
@@ -159,6 +166,9 @@ class RemoteFileSystemProvider(
         fileName: String,
         append: Boolean
     ): Result<Pair<FileReference, OutputStream>> = withContext(Dispatchers.IO) {
+        if (!RemoteNetworkClients.isSafeRemoteEntryName(fileName)) {
+            return@withContext Result.failure(SecurityException("Invalid remote filename: '$fileName'"))
+        }
         val targetPath = join(parent.uriOrPath, fileName)
         val ref = childRef(parent, fileName, isDirectory = false)
         runCatching {

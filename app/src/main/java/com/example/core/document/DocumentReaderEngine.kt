@@ -1194,6 +1194,9 @@ object DocumentReaderEngine {
         return clean.length >= 3 && (clean.all { it == '-' } || clean.all { it == '*' } || clean.all { it == '_' })
     }
 
+    private const val MAX_INLINE_DEPTH = 16
+    private const val MAX_INLINE_INPUT_CHARS = 32_768
+
     fun parseMarkdownInlines(
         text: String,
         baseBold: Boolean = false,
@@ -1201,9 +1204,24 @@ object DocumentReaderEngine {
         baseStrikethrough: Boolean = false,
         baseUnderline: Boolean = false,
         baseHighlight: Boolean = false,
-        baseLinkUrl: String? = null
+        baseLinkUrl: String? = null,
+        depth: Int = 0
     ): List<MarkdownInline> {
         if (text.isEmpty()) return emptyList()
+        val safeText = if (text.length > MAX_INLINE_INPUT_CHARS) text.substring(0, MAX_INLINE_INPUT_CHARS) else text
+        if (depth >= MAX_INLINE_DEPTH) {
+            return listOf(
+                MarkdownInline(
+                    text = safeText,
+                    isBold = baseBold,
+                    isItalic = baseItalic,
+                    isStrikethrough = baseStrikethrough,
+                    isUnderline = baseUnderline,
+                    isHighlight = baseHighlight,
+                    linkUrl = baseLinkUrl
+                )
+            )
+        }
 
         val inlines = mutableListOf<MarkdownInline>()
         val plainBuilder = StringBuilder()
@@ -1226,7 +1244,9 @@ object DocumentReaderEngine {
         }
 
         var i = 0
-        val len = text.length
+        val len = safeText.length
+        @Suppress("NAME_SHADOWING")
+        val text = safeText
 
         while (i < len) {
             val ch = text[i]
@@ -1243,8 +1263,9 @@ object DocumentReaderEngine {
 
             // 2. Inline Code: `code` or ``code``
             if (ch == '`') {
-                val backticks = text.substring(i).takeWhile { it == '`' }
-                val count = backticks.length
+                var count = 0
+                while (i + count < len && text[i + count] == '`') count++
+                val backticks = text.substring(i, i + count)
                 val closeIndex = text.indexOf(backticks, i + count)
                 if (closeIndex != -1) {
                     flushPlain()
@@ -1262,8 +1283,8 @@ object DocumentReaderEngine {
             }
 
             // 3. HTML tags: <b>, <strong>, <i>, <em>, <code>, <del>, <s>, <u>, <mark>, <br>
-            if (ch == '<') {
-                val remaining = text.substring(i)
+            if (ch == '<' && i + 2 < len && text[i + 1].isLetter()) {
+                val remaining = text.substring(i, minOf(len, i + 4096))
                 when {
                     remaining.startsWith("<br>", ignoreCase = true) -> {
                         plainBuilder.append("\n")
@@ -1282,7 +1303,7 @@ object DocumentReaderEngine {
                         if (closeIdx != -1) {
                             flushPlain()
                             val inner = remaining.substring(tagLen, closeIdx)
-                            inlines.addAll(parseMarkdownInlines(inner, baseBold = true, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                            inlines.addAll(parseMarkdownInlines(inner, baseBold = true, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                             i += closeIdx + closeTag.length
                             continue
                         }
@@ -1294,7 +1315,7 @@ object DocumentReaderEngine {
                         if (closeIdx != -1) {
                             flushPlain()
                             val inner = remaining.substring(tagLen, closeIdx)
-                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = true, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = true, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                             i += closeIdx + closeTag.length
                             continue
                         }
@@ -1306,7 +1327,7 @@ object DocumentReaderEngine {
                         if (closeIdx != -1) {
                             flushPlain()
                             val inner = remaining.substring(tagLen, closeIdx)
-                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = true, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = true, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                             i += closeIdx + closeTag.length
                             continue
                         }
@@ -1318,7 +1339,7 @@ object DocumentReaderEngine {
                         if (closeIdx != -1) {
                             flushPlain()
                             val inner = remaining.substring(tagLen, closeIdx)
-                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = true, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = true, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                             i += closeIdx + closeTag.length
                             continue
                         }
@@ -1328,7 +1349,7 @@ object DocumentReaderEngine {
                         if (closeIdx != -1) {
                             flushPlain()
                             val inner = remaining.substring(6, closeIdx)
-                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = true, baseLinkUrl = baseLinkUrl))
+                            inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = true, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                             i += closeIdx + 7
                             continue
                         }
@@ -1381,7 +1402,7 @@ object DocumentReaderEngine {
                         flushPlain()
                         val label = text.substring(i + 1, closeBracket)
                         val url = text.substring(closeBracket + 2, closeParen).trim()
-                        val linkInlines = parseMarkdownInlines(label, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = url)
+                        val linkInlines = parseMarkdownInlines(label, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = url, depth = depth + 1)
                         inlines.addAll(linkInlines)
                         i = closeParen + 1
                         continue
@@ -1396,7 +1417,7 @@ object DocumentReaderEngine {
                 if (closeIdx != -1) {
                     flushPlain()
                     val inner = text.substring(i + 3, closeIdx)
-                    inlines.addAll(parseMarkdownInlines(inner, baseBold = true, baseItalic = true, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                    inlines.addAll(parseMarkdownInlines(inner, baseBold = true, baseItalic = true, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                     i = closeIdx + 3
                     continue
                 }
@@ -1412,7 +1433,7 @@ object DocumentReaderEngine {
                     if (closeIdx != -1) {
                         flushPlain()
                         val inner = text.substring(i + 2, closeIdx)
-                        inlines.addAll(parseMarkdownInlines(inner, baseBold = true, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                        inlines.addAll(parseMarkdownInlines(inner, baseBold = true, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                         i = closeIdx + 2
                         continue
                     }
@@ -1425,7 +1446,7 @@ object DocumentReaderEngine {
                 if (closeIdx != -1) {
                     flushPlain()
                     val inner = text.substring(i + 2, closeIdx)
-                    inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = true, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                    inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = true, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                     i = closeIdx + 2
                     continue
                 }
@@ -1437,7 +1458,7 @@ object DocumentReaderEngine {
                 if (closeIdx != -1) {
                     flushPlain()
                     val inner = text.substring(i + 2, closeIdx)
-                    inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = true, baseLinkUrl = baseLinkUrl))
+                    inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = baseItalic, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = true, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                     i = closeIdx + 2
                     continue
                 }
@@ -1454,7 +1475,7 @@ object DocumentReaderEngine {
                     if (closeIdx != -1) {
                         flushPlain()
                         val inner = text.substring(i + 1, closeIdx)
-                        inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = true, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl))
+                        inlines.addAll(parseMarkdownInlines(inner, baseBold = baseBold, baseItalic = true, baseStrikethrough = baseStrikethrough, baseUnderline = baseUnderline, baseHighlight = baseHighlight, baseLinkUrl = baseLinkUrl, depth = depth + 1))
                         i = closeIdx + 1
                         continue
                     }

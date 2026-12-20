@@ -22,7 +22,12 @@ class PinnedFileWidgetConfigActivity : Activity() {
             AppWidgetManager.EXTRA_APPWIDGET_ID,
             AppWidgetManager.INVALID_APPWIDGET_ID
         ) ?: AppWidgetManager.INVALID_APPWIDGET_ID
-        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID) {
+        val validIds = runCatching {
+            AppWidgetManager.getInstance(this).getAppWidgetIds(
+                android.content.ComponentName(this, PinnedFileWidgetProvider::class.java)
+            )
+        }.getOrNull()
+        if (widgetId == AppWidgetManager.INVALID_APPWIDGET_ID || validIds == null || widgetId !in validIds) {
             finish()
             return
         }
@@ -47,7 +52,9 @@ class PinnedFileWidgetConfigActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQUEST_PICK && resultCode == RESULT_OK) {
             val uri = data?.data
-            if (uri != null) {
+            val isSelfProvider = uri != null &&
+                com.example.MainActivity.isSelfFileProviderUri(uri, packageName)
+            if (uri != null && !isSelfProvider) {
                 runCatching {
                     contentResolver.takePersistableUriPermission(
                         uri,

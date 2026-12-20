@@ -314,7 +314,14 @@ class ShizukuFileSystemProvider(
 
     private fun sanitizeName(name: String): String {
         val trimmed = name.trim()
-        require(trimmed.isNotEmpty() && !trimmed.contains('/') && !trimmed.contains('\\') && trimmed != "." && trimmed != "..") {
+        require(
+            trimmed.isNotEmpty() &&
+                !trimmed.contains('/') &&
+                !trimmed.contains('\\') &&
+                trimmed.none { it.code < 0x20 || it.code == 0x7F } &&
+                trimmed != "." &&
+                trimmed != ".."
+        ) {
             "Invalid file or folder name: '$name'"
         }
         return trimmed
@@ -503,8 +510,9 @@ class ShizukuFileSystemProvider(
     override suspend fun exists(parent: FileReference, childName: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val service = shizukuManager.getService()
+            val safeChild = sanitizeName(childName)
             val parentPath = parent.uriOrPath.replace('\\', '/').trimEnd('/')
-            service.exists("$parentPath/$childName")
+            service.exists("$parentPath/$safeChild")
         }.getOrDefault(false)
     }
 
@@ -518,31 +526,48 @@ class ShizukuFileSystemProvider(
         maxBytes: Long = 256L * 1024L * 1024L
     ): File? = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = File(context.cacheDir, cacheSubDir).apply { mkdirs() }
+            val safeSubDir = sanitizeName(cacheSubDir)
+            val cacheRootPrefix = context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            val dir = File(context.cacheDir, safeSubDir).apply { mkdirs() }
+            if (!dir.canonicalPath.startsWith(cacheRootPrefix)) {
+                throw SecurityException("Staging directory escapes app cache.")
+            }
             val safeName = target.displayName
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .trimStart('.')
                 .take(80)
                 .ifBlank { "staged_file" }
-            val keyHash = "${target.uriOrPath}|${target.sizeBytes}|${target.lastModifiedEpochMs}".hashCode()
-            val outFile = File(dir, "${keyHash}_$safeName")
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("${target.uriOrPath}|${target.sizeBytes}|${target.lastModifiedEpochMs}".toByteArray(Charsets.UTF_8))
+                .take(16).joinToString("") { "%02x".format(it) }
+            val outFile = File(dir, "${digest}_$safeName")
             if (outFile.exists() && outFile.length() > 0L && (target.sizeBytes <= 0L || outFile.length() == target.sizeBytes)) {
                 return@runCatching outFile
             }
+            val tmpFile = File(dir, ".${digest}_${java.util.UUID.randomUUID().toString().take(8)}.tmp")
             var copied = 0L
-            openInputStream(target).getOrThrow().use { input ->
-                outFile.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        copied += read
-                        if (copied > maxBytes) {
-                            throw IOException("File exceeds staging limit (${maxBytes / (1024 * 1024)} MB)")
+            try {
+                openInputStream(target).getOrThrow().use { input ->
+                    tmpFile.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            copied += read
+                            if (copied > maxBytes) {
+                                throw IOException("File exceeds staging limit (${maxBytes / (1024 * 1024)} MB)")
+                            }
+                            output.write(buf, 0, read)
                         }
-                        output.write(buf, 0, read)
                     }
                 }
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
+                throw t
             }
             if (outFile.exists()) outFile else null
         }.getOrNull()

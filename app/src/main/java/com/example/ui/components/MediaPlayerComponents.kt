@@ -893,10 +893,12 @@ fun AudioPlayerPreview(
         if (lrcFile != null && lrcFile.exists()) {
             withContext(Dispatchers.IO) {
                 runCatching {
-                    val content = lrcFile.readText()
-                    val lines = LrcParser.parse(content)
-                    withContext(Dispatchers.Main) {
-                        parsedLyrics = lines
+                    if (lrcFile.length() <= LrcParser.MAX_LRC_FILE_BYTES) {
+                        val content = lrcFile.readText()
+                        val lines = LrcParser.parse(content)
+                        withContext(Dispatchers.Main) {
+                            parsedLyrics = lines
+                        }
                     }
                 }
             }
@@ -904,6 +906,7 @@ fun AudioPlayerPreview(
             parsedLyrics = emptyList()
         }
     }
+
 
     // Sleep Timer (0 = off, -1 = end of current track, >0 = minutes) synced with MediaPlaybackStateHolder
     var sleepTimerMinutes by rememberSaveable { mutableIntStateOf(holderSleepMinutes) }
@@ -3543,12 +3546,51 @@ object SubtitlePreferencePolicy {
 }
 
 object SubtitleManager {
+    private const val MAX_SUBTITLE_DOWNLOAD_BYTES = 10L * 1024L * 1024L
+    private const val MAX_SUBTITLE_DECOMPRESSED_BYTES = 20L * 1024L * 1024L
+    private const val MAX_SUBTITLE_ZIP_ENTRIES = 200
+
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
         .build()
+
+    internal fun isSafeSubtitleUrl(rawUrl: String): Boolean {
+        val parsed = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()
+    }
+
+    private fun readBoundedBytes(stream: java.io.InputStream, maxBytes: Long): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = stream.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) {
+                throw SecurityException("Subtitle payload exceeded safe size limit.")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun copyBounded(input: java.io.InputStream, output: java.io.OutputStream, maxBytes: Long) {
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) {
+                throw SecurityException("Decompressed subtitle exceeded safe size limit.")
+            }
+            output.write(buf, 0, n)
+        }
+    }
 
     suspend fun searchOnlineSubtitles(query: String): List<OnlineSubtitleItem> = withContext(Dispatchers.IO) {
         val results = mutableListOf<OnlineSubtitleItem>()
@@ -3608,8 +3650,15 @@ object SubtitleManager {
                                     val lang = sub.optString("language", "English")
                                     val link = sub.optString("url", "")
                                     if (link.isNotBlank()) {
-                                        val fullUrl = if (link.startsWith("http")) link else "https://dl.subdl.com$link"
-                                        results.add(OnlineSubtitleItem(title = releaseName, language = lang, downloadUrl = fullUrl, format = "srt"))
+                                        val fullUrl = when {
+                                            link.startsWith("https://", ignoreCase = true) -> link
+                                            link.startsWith("http://", ignoreCase = true) -> "https://" + link.substring(7)
+                                            link.startsWith("/") -> "https://dl.subdl.com$link"
+                                            else -> "https://dl.subdl.com/$link"
+                                        }
+                                        if (isSafeSubtitleUrl(fullUrl)) {
+                                            results.add(OnlineSubtitleItem(title = releaseName, language = lang, downloadUrl = fullUrl, format = "srt"))
+                                        }
                                     }
                                 }
                             }
@@ -3623,41 +3672,74 @@ object SubtitleManager {
     }
 
     suspend fun downloadSubtitle(context: Context, downloadUrl: String, suggestedName: String): File? = withContext(Dispatchers.IO) {
+        var targetFile: File? = null
         try {
+            val normalizedUrl = if (downloadUrl.startsWith("http://", ignoreCase = true)) {
+                "https://" + downloadUrl.substring(7)
+            } else {
+                downloadUrl
+            }
+            if (!isSafeSubtitleUrl(normalizedUrl)) return@withContext null
+
             val request = Request.Builder()
-                .url(downloadUrl)
+                .url(normalizedUrl)
                 .header("User-Agent", "TemporaryUserAgent")
                 .build()
 
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                val bytes = response.body?.bytes() ?: return@withContext null
+                if (!isSafeSubtitleUrl(response.request.url.toString())) return@withContext null
+                val body = response.body ?: return@withContext null
+                if (body.contentLength() > MAX_SUBTITLE_DOWNLOAD_BYTES) return@withContext null
+                val bytes = body.byteStream().use { readBoundedBytes(it, MAX_SUBTITLE_DOWNLOAD_BYTES) }
 
                 val subDir = File(context.cacheDir, "subtitles").apply { mkdirs() }
-                val safeBaseName = suggestedName.replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
-                val hasKnownSubExt = safeBaseName.endsWith(".srt", ignoreCase = true) ||
-                    safeBaseName.endsWith(".vtt", ignoreCase = true) ||
-                    safeBaseName.endsWith(".ass", ignoreCase = true) ||
-                    safeBaseName.endsWith(".ssa", ignoreCase = true)
-                var targetFile = File(subDir, if (hasKnownSubExt) safeBaseName else "$safeBaseName.srt")
+                val subDirPrefix = subDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+                val cleanBase = suggestedName
+                    .replace(Regex("""[^a-zA-Z0-9._-]"""), "_")
+                    .trimStart('.', '_')
+                    .take(80)
+                    .ifBlank { "subtitle" }
+                val uniqueSuffix = java.util.UUID.randomUUID().toString().take(8)
+                val hasKnownSubExt = cleanBase.endsWith(".srt", ignoreCase = true) ||
+                    cleanBase.endsWith(".vtt", ignoreCase = true) ||
+                    cleanBase.endsWith(".ass", ignoreCase = true) ||
+                    cleanBase.endsWith(".ssa", ignoreCase = true)
+                val initialName = if (hasKnownSubExt) {
+                    val ext = cleanBase.substringAfterLast('.')
+                    val stem = cleanBase.substringBeforeLast('.').ifBlank { "subtitle" }
+                    "${stem}_${uniqueSuffix}.$ext"
+                } else {
+                    "${cleanBase}_${uniqueSuffix}.srt"
+                }
+                var outFile = File(subDir, initialName)
+                if (!outFile.canonicalPath.startsWith(subDirPrefix)) return@withContext null
+                targetFile = outFile
 
                 if (bytes.size > 2 && (bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte())) {
                     GZIPInputStream(bytes.inputStream()).use { gzipIn ->
-                        FileOutputStream(targetFile).use { out ->
-                            gzipIn.copyTo(out)
+                        FileOutputStream(outFile).use { out ->
+                            copyBounded(gzipIn, out, MAX_SUBTITLE_DECOMPRESSED_BYTES)
                         }
                     }
                 } else if (bytes.size > 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
                     ZipInputStream(bytes.inputStream()).use { zipIn ->
+                        var entryCount = 0
                         var entry = zipIn.nextEntry
                         while (entry != null) {
+                            entryCount++
+                            if (entryCount > MAX_SUBTITLE_ZIP_ENTRIES) {
+                                throw SecurityException("Subtitle ZIP exceeded maximum entry count.")
+                            }
                             val lowerEntry = entry.name.lowercase(Locale.ROOT)
                             if (!entry.isDirectory && (lowerEntry.endsWith(".srt") || lowerEntry.endsWith(".vtt") || lowerEntry.endsWith(".ass") || lowerEntry.endsWith(".ssa"))) {
                                 val entryExt = lowerEntry.substringAfterLast('.', "srt")
-                                val stem = safeBaseName.substringBeforeLast('.')
-                                targetFile = File(subDir, "$stem.$entryExt")
-                                FileOutputStream(targetFile).use { out ->
-                                    zipIn.copyTo(out)
+                                val stem = cleanBase.substringBeforeLast('.').ifBlank { "subtitle" }
+                                outFile = File(subDir, "${stem}_${uniqueSuffix}.$entryExt")
+                                if (!outFile.canonicalPath.startsWith(subDirPrefix)) return@withContext null
+                                targetFile = outFile
+                                FileOutputStream(outFile).use { out ->
+                                    copyBounded(zipIn, out, MAX_SUBTITLE_DECOMPRESSED_BYTES)
                                 }
                                 break
                             }
@@ -3665,17 +3747,18 @@ object SubtitleManager {
                         }
                     }
                 } else {
-                    targetFile.writeBytes(bytes)
+                    outFile.writeBytes(bytes)
                 }
 
-                if (targetFile.exists() && targetFile.length() > 0 && isValidSubtitleFile(targetFile)) {
-                    targetFile
+                if (outFile.exists() && outFile.length() > 0 && isValidSubtitleFile(outFile)) {
+                    outFile
                 } else {
-                    runCatching { targetFile.delete() }
+                    runCatching { outFile.delete() }
                     null
                 }
             }
         } catch (_: Exception) {
+            runCatching { targetFile?.delete() }
             null
         }
     }

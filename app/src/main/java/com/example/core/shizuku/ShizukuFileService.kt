@@ -27,12 +27,44 @@ class ShizukuFileService : IShizukuFileService.Stub {
 
     override fun getUid(): Int = Process.myUid()
 
+    private fun validateServicePath(path: String?): File? {
+        if (path.isNullOrBlank()) return null
+        if (!path.startsWith("/") || path.any { it.code < 0x20 || it.code == 0x7F }) return null
+        val segments = path.split('/')
+        // Reject both parent and current-dir segments: "/data/." must not alias "/data".
+        if (segments.any { it == ".." || it == "." }) return null
+        return File(path)
+    }
+
+    private fun isSymbolicLink(file: File): Boolean {
+        return runCatching {
+            val stat = android.system.Os.lstat(file.path)
+            android.system.OsConstants.S_ISLNK(stat.st_mode)
+        }.getOrElse {
+            runCatching {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    java.nio.file.Files.isSymbolicLink(file.toPath())
+                } else false
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun isProtectedRootPath(file: File): Boolean {
+        // Canonicalize so aliases like "/data/." or a symlink to a protected root are caught.
+        val canonical = runCatching { file.canonicalPath }.getOrElse { file.path }
+        val norm = canonical.replace('\\', '/').trimEnd('/').ifEmpty { "/" }
+        return norm == "/" || norm == "/system" || norm == "/data" || norm == "/storage"
+    }
+
     override fun listEntries(path: String?, showHidden: Boolean): List<String> {
-        if (path.isNullOrBlank()) return emptyList()
-        val dir = File(path)
+        val dir = validateServicePath(path) ?: return emptyList()
         val children = dir.listFiles() ?: return emptyList()
-        val result = ArrayList<String>(children.size)
+        val maxEntries = 5_000
+        val maxBinderBytes = 512 * 1024
+        var totalBytes = 0
+        val result = ArrayList<String>(minOf(children.size, maxEntries))
         for (child in children) {
+            if (result.size >= maxEntries || totalBytes >= maxBinderBytes) break
             val name = child.name
             if (!showHidden && name.startsWith(".")) continue
             val isDir = child.isDirectory
@@ -40,66 +72,82 @@ class ShizukuFileService : IShizukuFileService.Stub {
             val lastMod = child.lastModified()
             val canRead = child.canRead()
             val canWrite = child.canWrite()
-            result.add(encodeEntry(name, isDir, size, lastMod, canRead, canWrite))
+            val encoded = encodeEntry(name, isDir, size, lastMod, canRead, canWrite)
+            totalBytes += encoded.toByteArray(Charsets.UTF_8).size
+            result.add(encoded)
         }
         return result
     }
 
     override fun exists(path: String?): Boolean {
-        if (path.isNullOrBlank()) return false
-        return File(path).exists()
+        val file = validateServicePath(path) ?: return false
+        return file.exists()
     }
 
     override fun isDirectory(path: String?): Boolean {
-        if (path.isNullOrBlank()) return false
-        return File(path).isDirectory
+        val file = validateServicePath(path) ?: return false
+        return file.isDirectory
     }
 
     override fun length(path: String?): Long {
-        if (path.isNullOrBlank()) return 0L
-        return File(path).length()
+        val file = validateServicePath(path) ?: return 0L
+        return file.length()
     }
 
     override fun lastModified(path: String?): Long {
-        if (path.isNullOrBlank()) return 0L
-        return File(path).lastModified()
+        val file = validateServicePath(path) ?: return 0L
+        return file.lastModified()
     }
 
     override fun mkdirs(path: String?): Boolean {
-        if (path.isNullOrBlank()) return false
-        val dir = File(path)
+        val dir = validateServicePath(path) ?: return false
         return dir.exists() && dir.isDirectory || dir.mkdirs()
     }
 
     override fun createNewFile(path: String?): Boolean {
-        if (path.isNullOrBlank()) return false
-        val file = File(path)
+        val file = validateServicePath(path) ?: return false
+        if (isSymbolicLink(file)) return false
         file.parentFile?.let { if (!it.exists()) it.mkdirs() }
         return file.createNewFile()
     }
 
     override fun renameTo(fromPath: String?, toPath: String?): Boolean {
-        if (fromPath.isNullOrBlank() || toPath.isNullOrBlank()) return false
-        return File(fromPath).renameTo(File(toPath))
+        val src = validateServicePath(fromPath) ?: return false
+        val dst = validateServicePath(toPath) ?: return false
+        if (isProtectedRootPath(src) || isProtectedRootPath(dst) || isSymbolicLink(dst)) return false
+        return src.renameTo(dst)
     }
 
     override fun deleteRecursively(path: String?): Boolean {
-        if (path.isNullOrBlank()) return false
-        val target = File(path)
+        val target = validateServicePath(path) ?: return false
+        if (isProtectedRootPath(target)) return false
+        if (isSymbolicLink(target)) return target.delete()
         if (!target.exists()) return true
-        return target.deleteRecursively()
+        return deleteSafelyNoFollow(target)
+    }
+
+    private fun deleteSafelyNoFollow(file: File): Boolean {
+        if (isSymbolicLink(file)) return file.delete()
+        if (file.isDirectory) {
+            val children = file.listFiles()
+            if (children != null) {
+                for (child in children) {
+                    if (!deleteSafelyNoFollow(child)) return false
+                }
+            }
+        }
+        return file.delete()
     }
 
     override fun openFileRead(path: String?): ParcelFileDescriptor? {
-        if (path.isNullOrBlank()) return null
-        val file = File(path)
-        if (!file.exists() || !file.isFile) return null
+        val file = validateServicePath(path) ?: return null
+        if (isSymbolicLink(file) || !file.exists() || !file.isFile) return null
         return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
     }
 
     override fun openFileWrite(path: String?, append: Boolean): ParcelFileDescriptor? {
-        if (path.isNullOrBlank()) return null
-        val file = File(path)
+        val file = validateServicePath(path) ?: return null
+        if (isSymbolicLink(file)) return null
         file.parentFile?.let { if (!it.exists()) it.mkdirs() }
         val mode = ParcelFileDescriptor.MODE_CREATE or
             ParcelFileDescriptor.MODE_WRITE_ONLY or
@@ -127,8 +175,9 @@ class ShizukuFileService : IShizukuFileService.Stub {
             canRead: Boolean,
             canWrite: Boolean
         ): String {
-            return buildString(name.length + 32) {
-                append(name)
+            val safeName = name.replace(DELIM, '_')
+            return buildString(safeName.length + 32) {
+                append(safeName)
                 append(DELIM)
                 append(if (isDirectory) '1' else '0')
                 append(DELIM)

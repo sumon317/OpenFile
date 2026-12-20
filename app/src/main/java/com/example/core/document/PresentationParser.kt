@@ -22,6 +22,9 @@ import java.util.zip.ZipFile
  */
 object PresentationParser {
 
+    // Object-count cap: the byte budget alone still allows huge model graphs.
+    private const val MAX_ELEMENTS_PER_SLIDE = 5_000
+
     private fun createXmlPullParser(): XmlPullParser {
         val parser = try {
             android.util.Xml.newPullParser()
@@ -67,6 +70,7 @@ object PresentationParser {
     fun parsePptx(file: File): PresentationDocumentModel {
         ZipFile(file).use { zip ->
             // 1. Parse slide size & ordered slide relationship IDs from ppt/presentation.xml
+            val cumulativeBytes = java.util.concurrent.atomic.AtomicLong(0L)
             var slideWidthEmu = 9144000L
             var slideHeightEmu = 5143500L
             val orderedSlideRIds = mutableListOf<String>()
@@ -75,7 +79,7 @@ object PresentationParser {
             if (presEntry != null) {
                 runCatching {
                     zip.getInputStream(presEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         val (w, h, rIds) = parsePresentationXml(bounded)
                         if (w > 0L) slideWidthEmu = w
                         if (h > 0L) slideHeightEmu = h
@@ -90,7 +94,7 @@ object PresentationParser {
             if (presRelsEntry != null) {
                 runCatching {
                     zip.getInputStream(presRelsEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         presRels.putAll(parseRelationshipsXml(bounded, "ppt/"))
                     }
                 }
@@ -102,7 +106,7 @@ object PresentationParser {
             if (themeEntry != null) {
                 runCatching {
                     zip.getInputStream(themeEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         themeColors.putAll(parseThemeXml(bounded))
                     }
                 }.onFailure {
@@ -112,8 +116,9 @@ object PresentationParser {
                 themeColors.putAll(defaultThemeColors())
             }
 
-            // 4. Order slide paths based on presentation.xml.rels
+            // 4. Order slide paths based on presentation.xml.rels (deduplicated & capped)
             val orderedSlidePaths = orderedSlideRIds.mapNotNull { rId -> presRels[rId] }
+                .distinct()
                 .ifEmpty {
                     // Fallback to natural filename order if relationships list is missing/corrupted
                     zip.entries().asSequence()
@@ -122,6 +127,7 @@ object PresentationParser {
                         .sortedWith { a, b -> DocumentReaderEngine.naturalCompare(a, b) }
                         .toList()
                 }
+                .take(200)
 
             // 5. Parse each slide
             val slides = mutableListOf<PresentationSlideModel>()
@@ -135,7 +141,7 @@ object PresentationParser {
                 if (relsEntry != null) {
                     runCatching {
                         zip.getInputStream(relsEntry).use { stream ->
-                            val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                            val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                             slideRels.putAll(parseRelationshipsXml(bounded, "ppt/slides/"))
                         }
                     }
@@ -149,7 +155,7 @@ object PresentationParser {
                     if (notesEntry != null) {
                         runCatching {
                             zip.getInputStream(notesEntry).use { stream ->
-                                val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                                val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                                 speakerNotes = parseNotesSlideXml(bounded)
                             }
                         }
@@ -159,7 +165,7 @@ object PresentationParser {
                 // Parse slide elements with per-slide fallback
                 runCatching {
                     zip.getInputStream(slideEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         val slide = parseSlideXml(
                             stream = bounded,
                             slideNumber = index + 1,
@@ -373,6 +379,7 @@ object PresentationParser {
 
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
+            if (elements.size >= MAX_ELEMENTS_PER_SLIDE) break
             val name = parser.name?.substringAfter(':') ?: ""
             if (eventType == XmlPullParser.START_TAG) {
                 when (name) {
@@ -805,13 +812,14 @@ object PresentationParser {
     // =============================================================================================
 
     fun parseOdp(file: File): PresentationDocumentModel {
+        val cumulativeBytes = java.util.concurrent.atomic.AtomicLong(0L)
         val slides = mutableListOf<PresentationSlideModel>()
         ZipFile(file).use { zip ->
             val entry = zip.getEntry("content.xml")
             if (entry != null) {
                 runCatching {
                     zip.getInputStream(entry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         slides.addAll(parseOdpContentXml(bounded))
                     }
                 }

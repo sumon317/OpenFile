@@ -1482,7 +1482,7 @@ private fun DestinationRouter(
                 onTrustSshHostKey = { viewModel.trustAndPinSshHostKey(it) },
                 onDismissSshPrompt = { viewModel.dismissSshHostKeyPrompt() },
                 initialTab = selectedNetworkTab,
-                savedFtpPassword = produceState(initialValue = "openfile123", key1 = settings.ftpSecretAlias) {
+                savedFtpPassword = produceState(initialValue = "", key1 = settings.ftpSecretAlias) {
                     value = withContext(Dispatchers.IO) { viewModel.getSavedFtpPassword() }
                 }.value
             )

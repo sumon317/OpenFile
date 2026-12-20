@@ -23,7 +23,8 @@ import kotlin.concurrent.thread
  */
 class LocalHttpFileServer(
     private val file: File,
-    private val contentType: String
+    private val contentType: String,
+    private val bindAddress: String? = null
 ) {
     private val sessionToken: String = UUID.randomUUID().toString()
     private var serverSocket: ServerSocket? = null
@@ -37,14 +38,25 @@ class LocalHttpFileServer(
     @Synchronized
     fun start(): Int {
         serverSocket?.let { return it.localPort }
-        val socket = ServerSocket(0)
+        val bindInet = bindAddress?.trim()?.takeIf { it.isNotBlank() && it != "0.0.0.0" }?.let {
+            runCatching { java.net.InetAddress.getByName(it) }.getOrNull()
+        }
+        val socket = if (bindInet != null) ServerSocket(0, 16, bindInet) else ServerSocket(0)
         serverSocket = socket
         val threadIdx = AtomicInteger(1)
-        val pool = Executors.newFixedThreadPool(MAX_CONCURRENT_CLIENTS) { r ->
-            Thread(r, "openfile-cast-http-worker-${threadIdx.getAndIncrement()}").apply {
-                isDaemon = true
-            }
-        }
+        val pool = java.util.concurrent.ThreadPoolExecutor(
+            MAX_CONCURRENT_CLIENTS,
+            MAX_CONCURRENT_CLIENTS,
+            30L,
+            java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.ArrayBlockingQueue(16),
+            { r ->
+                Thread(r, "openfile-cast-http-worker-${threadIdx.getAndIncrement()}").apply {
+                    isDaemon = true
+                }
+            },
+            java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+        )
         workerPool = pool
         acceptThread = thread(isDaemon = true, name = "openfile-cast-http") {
             while (!socket.isClosed) {
@@ -85,7 +97,8 @@ class LocalHttpFileServer(
                 val input = BufferedInputStream(sock.getInputStream())
                 val output = BufferedOutputStream(sock.getOutputStream())
 
-                val requestLine = readLine(input) ?: return
+                val headerDeadlineMs = System.currentTimeMillis() + 10_000L
+                val requestLine = readLine(input, headerDeadlineMs) ?: return
                 val parts = requestLine.split(' ')
                 if (parts.size < 2) {
                     writeSimpleResponse(output, "400 Bad Request")
@@ -98,7 +111,13 @@ class LocalHttpFileServer(
                 }
 
                 val rawPath = parts[1].substringBefore('?')
-                if (rawPath != "/$sessionToken" && !rawPath.startsWith("/$sessionToken/")) {
+                val pathToken = rawPath.removePrefix("/").substringBefore('/')
+                val tokenValid = rawPath.startsWith("/") &&
+                    java.security.MessageDigest.isEqual(
+                        pathToken.toByteArray(Charsets.UTF_8),
+                        sessionToken.toByteArray(Charsets.UTF_8)
+                    )
+                if (!tokenValid) {
                     writeSimpleResponse(output, "404 Not Found")
                     return
                 }
@@ -106,7 +125,11 @@ class LocalHttpFileServer(
                 var rangeHeader: String? = null
                 var headerCount = 0
                 while (true) {
-                    val header = readLine(input) ?: break
+                    if (System.currentTimeMillis() > headerDeadlineMs) {
+                        writeSimpleResponse(output, "408 Request Timeout")
+                        return
+                    }
+                    val header = readLine(input, headerDeadlineMs) ?: break
                     if (header.isEmpty()) break
                     headerCount++
                     if (headerCount > MAX_HEADER_COUNT) {
@@ -136,9 +159,11 @@ class LocalHttpFileServer(
 
                 val length = if (fileLength == 0L) 0L else (rangeEnd - rangeStart + 1)
                 val status = if (isRange) "206 Partial Content" else "200 OK"
+                val safeContentType = contentType.filter { it != '\r' && it != '\n' && it.code >= 0x20 && it.code != 0x7F }
+                    .ifBlank { "application/octet-stream" }
                 val headerText = buildString {
                     append("HTTP/1.1 $status\r\n")
-                    append("Content-Type: $contentType\r\n")
+                    append("Content-Type: $safeContentType\r\n")
                     append("Accept-Ranges: bytes\r\n")
                     append("Content-Length: $length\r\n")
                     if (isRange) {
@@ -223,9 +248,12 @@ class LocalHttpFileServer(
         output.flush()
     }
 
-    private fun readLine(input: InputStream): String? {
+    private fun readLine(input: InputStream, deadlineMs: Long): String? {
         val sb = StringBuilder()
         while (true) {
+            if (System.currentTimeMillis() > deadlineMs) {
+                throw IOException("HTTP request header timeout")
+            }
             val b = input.read()
             if (b == -1) return if (sb.isEmpty()) null else sb.toString()
             when (b) {

@@ -39,7 +39,9 @@ class ApkInstallerAuditTest {
     }
 
     private fun createDummyApkFile(name: String = "sample.apk"): File {
-        val dir = File(context.cacheDir, "test_apks").apply { mkdirs() }
+        // Stage under the same cache subdir the app uses for APK installs so the
+        // app-private file guard sees a legitimate path.
+        val dir = File(context.cacheDir, "apk_install").apply { mkdirs() }
         return File(dir, name).apply {
             writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 1, 2, 3, 4))
         }

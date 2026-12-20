@@ -13,6 +13,43 @@ import java.io.File
 
 class SpreadsheetAndFormatDetectorTest {
 
+    @Test
+    fun parseOds_clampsHugeRepeatedColumnsAndRows() {
+        val ods = File.createTempFile("ods_dimension_bomb", ".ods")
+        try {
+            java.util.zip.ZipOutputStream(ods.outputStream()).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("content.xml"))
+                val cell = "<table:table-cell office:value-type=\"string\"><text:p>x</text:p></table:table-cell>"
+                val repeatedCell = "<table:table-cell table:number-columns-repeated=\"1000\"/>"
+                val row = "<table:table-row>" + cell + repeatedCell.repeat(2000) + "</table:table-row>"
+                val manyRows = "<table:table-row table:number-rows-repeated=\"1000\"/>".repeat(205)
+                val xml = """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <office:document-content
+                        xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                        xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+                        xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+                      <office:body><office:spreadsheet>
+                        <table:table table:name="Sheet1">
+                          $row
+                          $manyRows
+                        </table:table>
+                      </office:spreadsheet></office:body>
+                    </office:document-content>
+                """.trimIndent()
+                zip.write(xml.toByteArray())
+                zip.closeEntry()
+            }
+
+            val model = SpreadsheetParser.parse(ods)
+            val sheet = model.sheets.first()
+            assertTrue("colCount must be clamped, got ${sheet.colCount}", sheet.colCount <= 1_000)
+            assertTrue("rowCount must be clamped, got ${sheet.rowCount}", sheet.rowCount <= 200_000)
+        } finally {
+            ods.delete()
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Column Letter to Index Conversion Tests
     // ---------------------------------------------------------------------------------------------

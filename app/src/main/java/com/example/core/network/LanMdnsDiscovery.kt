@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -115,10 +116,15 @@ object LanMdnsDiscovery {
         val scope = CoroutineScope(Dispatchers.IO)
         val callbackExecutor = Executors.newSingleThreadExecutor()
 
+        val maxDiscoveredHosts = 64
+        val legacyQueued = java.util.concurrent.atomic.AtomicInteger(0)
+
         fun emitResolved(spec: ServiceSpec, serviceName: String, ip: String, port: Int) {
+            if (discoveredByKey.size >= maxDiscoveredHosts) return
             val cleanIp = ip.trim()
             if (cleanIp.isBlank() || port !in 1..65535) return
-            // Never report loopback (127.x.x.x / ::1) or this device's own LAN interfaces
+            // Only accept private RFC1918 LAN IPv4 addresses and never loopback or own interfaces
+            if (!FtpServerEngine.isPrivateLanIpv4(cleanIp)) return
             if (RemoteNetworkClients.isLoopbackOrExcludedIp(cleanIp, excludedLocalIps)) return
             val cleanName = serviceName
                 .replace(Regex("[\\u0000-\\u001F\\u007F]"), "")
@@ -131,11 +137,7 @@ object LanMdnsDiscovery {
                         "${spec.protocol} Server"
                     }
                 }
-            val label = if (spec.protocol == "FTP" && cleanName.contains("OpenFile", ignoreCase = true)) {
-                "FTP (OpenFile)"
-            } else {
-                spec.protocolLabel
-            }
+            val label = spec.protocolLabel
             val host = DiscoveredLanHost(
                 ipAddress = cleanIp,
                 port = port,
@@ -166,7 +168,9 @@ object LanMdnsDiscovery {
 
                     override fun onServiceFound(serviceInfo: NsdServiceInfo?) {
                         val info = serviceInfo ?: return
+                        if (discoveredByKey.size >= maxDiscoveredHosts) return
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            if (activeInfoCallbacks.size >= maxDiscoveredHosts) return
                             val cb = object : NsdManager.ServiceInfoCallback {
                                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {}
 
@@ -202,6 +206,7 @@ object LanMdnsDiscovery {
                             }
                         } else {
                             // Android <14 NsdManager.resolveService fails with FAILURE_ALREADY_ACTIVE if called concurrently
+                            if (legacyQueued.incrementAndGet() > maxDiscoveredHosts) return
                             scope.launch {
                                 resolveMutex.withLock {
                                     resolveServiceLegacy(nsdManager, info, spec, excludedLocalIps, ::emitResolved)
@@ -233,6 +238,7 @@ object LanMdnsDiscovery {
                     multicastLock.release()
                 }
             }
+            runCatching { scope.cancel() }
             runCatching { callbackExecutor.shutdownNow() }
         }
 

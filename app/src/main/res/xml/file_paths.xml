@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <external-path name="external_files" path="." />
-    <files-path name="internal_files" path="." />
-    <cache-path name="cache_files" path="." />
-    <external-files-path name="app_external_files" path="." />
+    <cache-path name="apk_install" path="apk_install/" />
+    <cache-path name="shared_files" path="shared_files/" />
+    <cache-path name="shared_open" path="shared_open/" />
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="opened_externally" path="opened_externally/" />
     <external-cache-path name="app_external_cache" path="." />
-    <root-path name="root" path="." />
 </paths>

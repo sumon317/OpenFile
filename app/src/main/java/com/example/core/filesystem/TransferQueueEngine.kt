@@ -273,7 +273,7 @@ class TransferQueueEngine(
                     waitIfPaused(jobId, initialEntity, transferredBytes, processedFiles)
 
                     val destProvider = providerFor(destinationDir)
-                    var targetName = sourceItem.displayName
+                    var targetName = LocalFileSystemProvider.sanitizeFileName(sourceItem.displayName)
 
                     // Check for collision
                     if (destProvider.exists(destinationDir, targetName)) {
@@ -329,12 +329,13 @@ class TransferQueueEngine(
                             }
                             ConflictResolution.OVERWRITE -> {
                                 if (destinationDir.providerType == ProviderType.LOCAL) {
-                                    File(destinationDir.uriOrPath, targetName).deleteRecursively()
+                                    val safeTarget = resolveContainedLocalChild(File(destinationDir.uriOrPath), targetName)
+                                    deleteSafelyNoFollow(safeTarget)
                                 } else {
                                     destProvider.listChildren(destinationDir, showHidden = true)
-                                        .getOrDefault(emptyList())
-                                        .firstOrNull { it.displayName == targetName }
-                                        ?.let { destProvider.delete(it) }
+                                        .getOrThrow()
+                                        .filter { it.displayName == targetName }
+                                        .forEach { destProvider.delete(it).getOrThrow() }
                                 }
                             }
                         }
@@ -438,11 +439,15 @@ class TransferQueueEngine(
                 pausedJobIds.remove(jobId)
             }
         }
+        activeJobs[jobId] = job
         job.invokeOnCompletion {
-            activeJobs.remove(jobId)
+            activeJobs.remove(jobId, job)
             pausedJobIds.remove(jobId)
         }
-        activeJobs[jobId] = job
+        if (job.isCompleted) {
+            activeJobs.remove(jobId, job)
+            pausedJobIds.remove(jobId)
+        }
         return jobId
     }
 
@@ -575,18 +580,20 @@ class TransferQueueEngine(
             }
         }
 
+        val safeTargetName = LocalFileSystemProvider.sanitizeFileName(targetName)
+
         // Fast atomic move when both source and destination are on LocalFileSystemProvider
         if (isMove &&
             effectiveSource.providerType == ProviderType.LOCAL &&
             effectiveDestParent.providerType == ProviderType.LOCAL
         ) {
             val srcFile = File(source.uriOrPath)
-            val dstFile = File(destinationParent.uriOrPath, targetName)
+            val dstFile = resolveContainedLocalChild(File(destinationParent.uriOrPath), safeTargetName)
             if (srcFile.canonicalPath == dstFile.canonicalPath) {
                 return localProvider.toFileReference(dstFile)
             }
             if (dstFile.exists() && dstFile.canonicalPath != srcFile.canonicalPath) {
-                if (dstFile.isDirectory) dstFile.deleteRecursively() else dstFile.delete()
+                deleteSafelyNoFollow(dstFile)
             }
             val moved = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
                 try {
@@ -629,7 +636,7 @@ class TransferQueueEngine(
                     onDirectoryChildrenDiscovered(extraBytes, extraFiles)
                 }
             }
-            val createdDir = dstProvider.createDirectory(effectiveDestParent, targetName).getOrThrow()
+            val createdDir = dstProvider.createDirectory(effectiveDestParent, safeTargetName).getOrThrow()
             if (children.isEmpty()) {
                 onFileCompleted()
             } else {
@@ -670,7 +677,7 @@ class TransferQueueEngine(
             try {
                 if (isLocalToLocal) {
                     val srcFile = File(source.uriOrPath)
-                    val dstFile = File(destinationParent.uriOrPath, targetName)
+                    val dstFile = resolveContainedLocalChild(File(destinationParent.uriOrPath), safeTargetName)
                     dstFile.parentFile?.mkdirs()
                     destRef = localProvider.toFileReference(dstFile)
                     java.io.FileInputStream(srcFile).use { fis ->
@@ -779,13 +786,16 @@ class TransferQueueEngine(
                         if (src.renameTo(trashFile)) {
                             true
                         } else {
-                            // Check free space when fallback copy is required across filesystems
+                            // Check free space when fallback copy is required across filesystems (fail closed)
                             val stat = runCatching { StatFs(trashDir.absolutePath) }.getOrNull()
-                            val availableBytes = if (stat != null && stat.totalBytes > 0L) stat.availableBytes else Long.MAX_VALUE
+                            if (stat == null || stat.totalBytes <= 0L) {
+                                throw IllegalStateException("Unable to verify available storage space for Trash copy. Choose permanent delete instead.")
+                            }
+                            val availableBytes = stat.availableBytes
                             if (item.sizeBytes > availableBytes - 10L * 1024 * 1024) {
                                 throw IllegalStateException("Insufficient storage space to move '${item.displayName}' to Trash. Choose permanent delete instead.")
                             }
-                            src.copyRecursively(trashFile, overwrite = true) && src.deleteRecursively()
+                            copySafelyNoFollow(src, trashFile) && deleteSafelyNoFollow(src)
                         }
                     } else {
                         // SAF: Copy stream to local trash first, verify, then delete SAF document
@@ -855,6 +865,9 @@ class TransferQueueEngine(
             for (id in trashIds) {
                 val entity = dao.getTrashItemById(id) ?: continue
                 val trashFile = File(entity.trashLocalFilePath)
+                if (!isInsideTrashRoot(trashFile)) {
+                    throw SecurityException("Refusing to restore item outside Trash directory.")
+                }
                 if (!trashFile.exists()) {
                     dao.deleteTrashItemById(id)
                     continue
@@ -877,10 +890,10 @@ class TransferQueueEngine(
                     )
                     restoreTarget = File(targetParentDir, newName)
                 }
-                val moved = if (trashFile.renameTo(restoreTarget)) {
+                val moved = if (!restoreTarget.exists() && trashFile.renameTo(restoreTarget)) {
                     true
                 } else {
-                    trashFile.copyRecursively(restoreTarget, overwrite = true) && trashFile.deleteRecursively()
+                    copySafelyNoFollow(trashFile, restoreTarget) && deleteSafelyNoFollow(trashFile)
                 }
                 if (!moved) {
                     throw IllegalStateException("Failed to restore '${entity.displayName}'.")
@@ -892,17 +905,84 @@ class TransferQueueEngine(
         }
     }
 
+    private fun isSymbolicLinkFile(file: File): Boolean {
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                java.nio.file.Files.isSymbolicLink(file.toPath())
+            } else {
+                val parentCanon = file.parentFile?.canonicalFile ?: return@runCatching false
+                File(parentCanon, file.name).canonicalFile != File(parentCanon, file.name)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun resolveContainedLocalChild(parentDir: File, rawChildName: String): File {
+        val safeName = LocalFileSystemProvider.sanitizeFileName(rawChildName)
+        val canonParent = parentDir.canonicalFile
+        val child = File(canonParent, safeName)
+        if (isSymbolicLinkFile(child)) {
+            throw SecurityException("Refusing to write through symbolic link target: '$rawChildName'")
+        }
+        if (child.canonicalFile.parentFile?.canonicalFile != canonParent) {
+            throw SecurityException("Transfer target escapes destination directory: '$rawChildName'")
+        }
+        return child
+    }
+
+    private fun isInsideTrashRoot(candidate: File): Boolean {
+        val canon = runCatching { candidate.canonicalFile.path }.getOrNull() ?: return false
+        val allowedRoots = listOf(
+            File("/storage/emulated/0/.openfile_trash"),
+            File(context.filesDir, ".openfile_trash")
+        ).mapNotNull { runCatching { it.canonicalFile.path.trimEnd(File.separatorChar) + File.separator }.getOrNull() }
+        return allowedRoots.any { canon.startsWith(it) }
+    }
+
+    private fun deleteSafelyNoFollow(file: File): Boolean {
+        if (isSymbolicLinkFile(file)) return file.delete()
+        if (file.isDirectory) {
+            file.listFiles()?.forEach { child ->
+                if (!deleteSafelyNoFollow(child)) return false
+            }
+        }
+        return file.delete()
+    }
+
+    private fun copySafelyNoFollow(src: File, dst: File): Boolean {
+        if (isSymbolicLinkFile(src)) return false
+        if (src.isDirectory) {
+            if (!dst.exists() && !dst.mkdirs()) return false
+            src.listFiles()?.forEach { child ->
+                val childDst = File(dst, child.name)
+                if (!copySafelyNoFollow(child, childDst)) return false
+            }
+            return true
+        }
+        if (dst.exists()) return false
+        dst.parentFile?.mkdirs()
+        return runCatching {
+            src.inputStream().use { input ->
+                dst.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
     suspend fun permanentlyDeleteTrashItem(entity: TrashItemEntity): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            File(entity.trashLocalFilePath).deleteRecursively()
+            val trashFile = File(entity.trashLocalFilePath)
+            if (!isInsideTrashRoot(trashFile)) {
+                throw SecurityException("Refusing to permanently delete path outside Trash directory.")
+            }
+            deleteSafelyNoFollow(trashFile)
             dao.deleteTrashItemById(entity.id)
         }
     }
 
     suspend fun emptyTrash(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            File("/storage/emulated/0/.openfile_trash").takeIf { it.exists() }?.listFiles()?.forEach { it.deleteRecursively() }
-            File(context.filesDir, ".openfile_trash").takeIf { it.exists() }?.listFiles()?.forEach { it.deleteRecursively() }
+            File("/storage/emulated/0/.openfile_trash").takeIf { it.exists() }?.listFiles()?.forEach { deleteSafelyNoFollow(it) }
+            File(context.filesDir, ".openfile_trash").takeIf { it.exists() }?.listFiles()?.forEach { deleteSafelyNoFollow(it) }
             dao.clearAllTrashItems()
         }
     }

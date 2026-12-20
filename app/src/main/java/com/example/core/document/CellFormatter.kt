@@ -287,7 +287,7 @@ object CellFormatter {
      * Excel includes a fictional Feb 29, 1900 (serial 60) due to a Lotus 1-2-3 compatibility bug.
      */
     fun formatExcelDate(serialNumber: Double, pattern: String, date1904: Boolean): String {
-        if (serialNumber < 0.0) return "#NUM!"
+        if (!serialNumber.isFinite() || serialNumber < 0.0 || serialNumber > 2_958_465.0) return "#NUM!"
 
         var days = serialNumber.toLong()
         val fractionalDay = serialNumber - days
@@ -580,15 +580,26 @@ object CellFormatter {
     }
 
     private fun parseBracketAttributes(pattern: String): Pair<String, Int?> {
-        var clean = pattern
+        val bounded = if (pattern.length > 256) pattern.substring(0, 256) else pattern
+        val out = StringBuilder(bounded.length)
         var color: Int? = null
-
-        val bracketRegex = Regex("\\[(.*?)\\]")
-        val matches = bracketRegex.findAll(pattern)
-
-        for (match in matches) {
-            val content = match.groupValues[1].trim()
+        var idx = 0
+        while (idx < bounded.length) {
+            val open = bounded.indexOf('[', idx)
+            if (open < 0) {
+                out.append(bounded, idx, bounded.length)
+                break
+            }
+            val close = bounded.indexOf(']', open + 1)
+            if (close < 0) {
+                out.append(bounded, idx, bounded.length)
+                break
+            }
+            out.append(bounded, idx, open)
+            val rawBracket = bounded.substring(open, close + 1)
+            val content = bounded.substring(open + 1, close).trim()
             val lower = content.lowercase()
+            var handled = false
             when {
                 lower == "red" -> color = 0xFFD32F2F.toInt()
                 lower == "blue" -> color = 0xFF1976D2.toInt()
@@ -599,8 +610,6 @@ object CellFormatter {
                 lower == "black" -> color = 0xFF000000.toInt()
                 lower == "white" -> color = 0xFFFFFFFF.toInt()
                 content.startsWith("$") -> {
-                    // Currency syntax in OOXML: [$<symbol>-<lcid>]
-                    // e.g. [$$-409], [$€-409], [$₹-4009]
                     val afterDollar = content.substring(1)
                     val sym = if (afterDollar.contains("-")) {
                         afterDollar.substringBefore('-')
@@ -608,18 +617,16 @@ object CellFormatter {
                         afterDollar
                     }
                     val effectiveSymbol = if (sym.isEmpty()) "$" else sym
-                    // Replace the bracket with quoted currency symbol for DecimalFormat
-                    clean = clean.replace(match.value, "\"$effectiveSymbol\"")
-                    continue
+                    out.append('"').append(effectiveSymbol).append('"')
+                    handled = true
                 }
             }
-            // Strip non-condition brackets
-            if (!content.startsWith(">") && !content.startsWith("<") && !content.startsWith("=") && !content.equals("h", ignoreCase = true)) {
-                clean = clean.replace(match.value, "")
+            if (!handled && (content.startsWith(">") || content.startsWith("<") || content.startsWith("=") || content.equals("h", ignoreCase = true))) {
+                out.append(rawBracket)
             }
+            idx = close + 1
         }
-
-        return Pair(clean, color)
+        return Pair(out.toString(), color)
     }
 
     private fun countTrailingCommas(pattern: String): Int {

@@ -527,8 +527,8 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             val file = File(target.uriOrPath)
             if (!file.exists()) return@runCatching true
 
-            // 1. Direct standard file system delete (instantaneous for primary or writable secondary)
-            if (file.deleteRecursively()) {
+            // 1. Direct standard file system delete (symlink-safe so deletion never traverses outside target)
+            if (deleteSafelyNoFollow(file)) {
                 return@runCatching true
             }
 
@@ -573,6 +573,27 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
         }
     }
 
+    private fun isSymbolicLinkFile(file: File): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            java.nio.file.Files.isSymbolicLink(file.toPath())
+        } else {
+            val parentCanon = file.parentFile?.canonicalFile ?: return@runCatching false
+            File(parentCanon, file.name).canonicalFile != File(parentCanon, file.name)
+        }
+    }.getOrDefault(false)
+
+    private fun deleteSafelyNoFollow(target: File): Boolean {
+        if (isSymbolicLinkFile(target)) {
+            return target.delete()
+        }
+        if (target.isDirectory) {
+            target.listFiles()?.forEach { child ->
+                deleteSafelyNoFollow(child)
+            }
+        }
+        return target.delete()
+    }
+
     override suspend fun openOutputStream(
         parent: FileReference,
         fileName: String,
@@ -580,7 +601,16 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
     ): Result<Pair<FileReference, OutputStream>> = withContext(Dispatchers.IO) {
         runCatching {
             val sanitized = sanitizeFileName(fileName)
-            val dest = File(parent.uriOrPath, sanitized)
+            val parentDir = File(parent.uriOrPath)
+            val dest = File(parentDir, sanitized)
+            if (isSymbolicLinkFile(dest)) {
+                throw SecurityException("Refusing to write through symbolic link '${dest.name}'.")
+            }
+            val parentCanon = parentDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            val destCanon = dest.canonicalPath
+            if (!destCanon.startsWith(parentCanon)) {
+                throw SecurityException("Target output path escapes parent directory.")
+            }
             dest.parentFile?.mkdirs()
             val out = FileOutputStream(dest, append)
             toFileReference(dest) to out
@@ -588,7 +618,10 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
     }
 
     override suspend fun exists(parent: FileReference, childName: String): Boolean = withContext(Dispatchers.IO) {
-        File(parent.uriOrPath, childName).exists()
+        runCatching {
+            val sanitized = sanitizeFileName(childName)
+            File(parent.uriOrPath, sanitized).exists()
+        }.getOrDefault(false)
     }
 
     suspend fun calculateDirectorySize(dir: File): Long = withContext(Dispatchers.IO) {
@@ -1236,8 +1269,9 @@ class SafDocumentProvider(private val context: Context) : VirtualFileSystemProvi
 
     override suspend fun exists(parent: FileReference, childName: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
+            val sanitized = LocalFileSystemProvider.sanitizeFileName(childName)
             val parentDoc = resolveDocumentFile(parent)
-            parentDoc.findFile(childName) != null
+            parentDoc.findFile(sanitized) != null
         }.getOrDefault(false)
     }
 }

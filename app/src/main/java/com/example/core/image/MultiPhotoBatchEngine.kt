@@ -171,7 +171,7 @@ object MultiPhotoBatchEngine {
 
                 val targetDir = resolveDocumentDirectory(context, outputDir)
                 val outFile = PhotoCollageEngine.uniqueFile(targetDir, options.fileNameBase, "pdf")
-                val tmpFile = File(targetDir, ".tmp_${outFile.name}")
+                val tmpFile = File(targetDir, ".tmp_${java.util.UUID.randomUUID().toString().take(8)}_${outFile.name}")
                 try {
                     FileOutputStream(tmpFile).use { fos ->
                         pdfDoc.writeTo(fos)
@@ -209,6 +209,7 @@ object MultiPhotoBatchEngine {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             require(photos.size >= 2) { "Select at least 2 photos to stitch." }
+            require(photos.size <= 16) { "Select at most 16 photos to stitch at once." }
             val decoded = mutableListOf<Bitmap>()
             try {
                 val maxEdge = if (photos.size > 6) 1280 else 1600
@@ -604,7 +605,7 @@ object MultiPhotoBatchEngine {
         quality: Int
     ): File {
         val outFile = PhotoCollageEngine.uniqueFile(dir, baseName, format.extension)
-        val tmpFile = File(dir, ".tmp_${outFile.name}")
+        val tmpFile = File(dir, ".tmp_${java.util.UUID.randomUUID().toString().take(8)}_${outFile.name}")
         try {
             FileOutputStream(tmpFile).use { fos ->
                 val ok = bitmap.compress(

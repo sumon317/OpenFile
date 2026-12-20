@@ -255,9 +255,12 @@ object CastController {
             if (!localFile.exists() || !localFile.isFile) {
                 throw IllegalStateException("File is not available locally: ${fileRef.displayName}")
             }
+            if (com.example.core.apps.AppManagerEngine.isBlockedAppPrivateFile(appContext, localFile)) {
+                throw SecurityException("Refusing to cast app-private internal file.")
+            }
 
             stopServer()
-            val httpServer = LocalHttpFileServer(localFile, castMimeType)
+            val httpServer = LocalHttpFileServer(localFile, castMimeType, bindAddress = host)
             synchronized(CastController) {
                 server = httpServer
             }
@@ -283,8 +286,13 @@ object CastController {
             .setAutoplay(true)
             .build()
 
-        withContext(Dispatchers.Main) {
-            client.load(loadRequest)
+        try {
+            withContext(Dispatchers.Main) {
+                client.load(loadRequest)
+            }
+        } catch (t: Throwable) {
+            stopServer()
+            throw t
         }
         Unit
     }

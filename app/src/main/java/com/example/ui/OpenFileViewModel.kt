@@ -1048,13 +1048,14 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                         val entries = ArchiveEngine.listArchiveEntries(targetFile, password).getOrThrow()
                         val firstFile = entries.firstOrNull { !it.isDirectory }
                         if (firstFile != null) {
-                            // Verify password actually decrypts an entry
-                            ArchiveEngine.extractSingleEntryToCache(
+                            // Verify password actually decrypts an entry and immediately wipe the temp plaintext file
+                            val verifiedTemp = ArchiveEngine.extractSingleEntryToCache(
                                 archiveFile = targetFile,
                                 entryPath = firstFile.entryPath,
                                 cacheDir = context.cacheDir,
                                 password = password
                             ).getOrThrow()
+                            runCatching { verifiedTemp.delete() }
                         }
                         entries
                     }
@@ -2412,20 +2413,24 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         dismissOpenWith()
         closePropertiesSheet()
 
-        // Record in Recent Files
-        viewModelScope.launch {
-            runCatching {
-                dao.upsertRecentFile(
-                    RecentFileEntity(
-                        uriOrPath = item.uriOrPath,
-                        providerType = item.providerType.name,
-                        displayName = item.displayName,
-                        parentUriOrPath = item.parentUriOrPath,
-                        mimeType = item.mimeType,
-                        sizeBytes = item.sizeBytes,
-                        lastModifiedAt = item.lastModifiedEpochMs
+        // Record in Recent Files (skip ephemeral unlocked temp files so sensitive names/paths are not persisted)
+        val normUriPath = item.uriOrPath.replace('\\', '/')
+        val isTempUnlocked = normUriPath.contains("/oflock_unlocked/") || normUriPath.contains("/pdf_unlocked/")
+        if (!isTempUnlocked) {
+            viewModelScope.launch {
+                runCatching {
+                    dao.upsertRecentFile(
+                        RecentFileEntity(
+                            uriOrPath = item.uriOrPath,
+                            providerType = item.providerType.name,
+                            displayName = item.displayName,
+                            parentUriOrPath = item.parentUriOrPath,
+                            mimeType = item.mimeType,
+                            sizeBytes = item.sizeBytes,
+                            lastModifiedAt = item.lastModifiedEpochMs
+                        )
                     )
-                )
+                }
             }
         }
 
@@ -2434,7 +2439,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
         if (isApkFile(item)) {
-            installApkItem(item, openPropertiesOnFailure = true)
+            // Require explicit in-app review before launching the package installer for external APKs
+            openPropertiesSheet(item)
+            showStatus("Review APK details before installing")
             return
         }
         if (isArchiveItem(item)) {
@@ -2520,9 +2527,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // 2. Check if APK -> trigger Android's native System Package Installer directly
+        // 2. Check if APK -> require explicit in-app review before launching package installer
         if (isApkFile(item)) {
-            installApkItem(item, openPropertiesOnFailure = true)
+            openPropertiesSheet(item)
+            showStatus("Review APK details before installing")
             return
         }
 
@@ -3308,6 +3316,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             runCatching {
                 if (remoteProfile != null) {
+                    if (!RemoteNetworkClients.isSafeRemoteEntryName(cleanName)) {
+                        showStatus("Invalid folder name")
+                        return@launch
+                    }
                     val secret = credentialVault.retrieveSecret(remoteProfile.secretAlias).orEmpty()
                     val newPath = "${currentDir.uriOrPath.trimEnd('/')}/$cleanName"
                     RemoteNetworkClients.createRemoteDirectory(remoteProfile, secret, newPath)
@@ -4075,10 +4087,15 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     fun onSafTreeGranted(treeUri: Uri) {
         viewModelScope.launch {
-            val (label, ref) = withContext(Dispatchers.IO) {
+            val (label, ref, isValid) = withContext(Dispatchers.IO) {
                 val l = safProvider.persistTreePermission(treeUri)
+                val valid = safProvider.isUriPermissionValid(treeUri)
                 val r = safProvider.fromTreeUri(treeUri, l)
-                l to r
+                Triple(l, r, valid)
+            }
+            if (!isValid) {
+                showStatus("Failed to persist SAF permission for '$label'")
+                return@launch
             }
             dao.upsertSafGrant(
                 SafGrantEntity(
@@ -4225,7 +4242,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 return@launch
             }
             if (isApkFile(ref)) {
-                installApkItem(ref, openPropertiesOnFailure = true)
+                openPropertiesSheet(ref)
+                showStatus("Review APK details before installing")
                 return@launch
             }
             if (isAudioItem(ref)) {
@@ -4654,11 +4672,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     fun getSavedFtpPassword(): String {
         val alias = settings.value.ftpSecretAlias
-        return if (alias.isNotBlank()) {
-            credentialVault.retrieveSecret(alias).orEmpty().ifBlank { "openfile123" }
-        } else {
-            "openfile123"
-        }
+        // Never fall back to a well-known constant: a blank password keeps the server
+        // from starting until the user sets one (see startLocalFtpServer).
+        if (alias.isBlank()) return ""
+        return credentialVault.retrieveSecret(alias).orEmpty()
     }
 
     fun saveFtpServerConfig(
@@ -5537,8 +5554,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         runCatching { shizukuManager.dispose() }
         categoryCache.clear()
         categoryCacheAt.clear()
+        archivePasswords.clear()
         _extractedArchiveImageCache.clear()
         scrollPositions.clear()
+        runCatching { File(context.cacheDir, "oflock_unlocked").deleteRecursively() }
+        runCatching { File(context.cacheDir, "zip_entry_preview").deleteRecursively() }
     }
 
     companion object {

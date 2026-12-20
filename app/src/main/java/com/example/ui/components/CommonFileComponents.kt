@@ -2374,7 +2374,7 @@ fun FilePreviewScreen(
                 BitmapFactory.decodeFile(localImg.absolutePath, bounds)
                 val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
                 var sample = 1
-                while (maxDim / (sample * 2) >= 1600) sample *= 2
+                while (maxDim / sample > 1600) sample *= 2
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                 val bmp = BitmapFactory.decodeFile(localImg.absolutePath, opts) ?: return@withContext null
                 try {
@@ -3209,15 +3209,17 @@ private fun TextAndCodePreview(
                         contentLines = listOf("Binary file: Cannot preview as text. Open the 3-dots menu above and choose 'Open With...' to open with an external application.")
                     } else {
                         val raw = targetFile.inputStream().bufferedReader().use { reader ->
-                            val lines = mutableListOf<String>()
-                            var count = 0
-                            var line = reader.readLine()
-                            while (line != null && count < 1200) {
-                                lines.add(line)
-                                count++
-                                line = reader.readLine()
+                            val maxTotalChars = 1_048_576
+                            val buf = CharArray(8192)
+                            val sb = StringBuilder()
+                            var totalRead = 0
+                            while (totalRead < maxTotalChars) {
+                                val n = reader.read(buf, 0, minOf(buf.size, maxTotalChars - totalRead))
+                                if (n <= 0) break
+                                sb.append(buf, 0, n)
+                                totalRead += n
                             }
-                            lines
+                            sb.toString().lineSequence().take(1200).toList()
                         }
                         editableText = raw.joinToString("\n")
                         canEditFile = resolveLocalBackingFile(file) != null

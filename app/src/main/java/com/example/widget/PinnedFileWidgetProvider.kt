@@ -114,8 +114,7 @@ class PinnedFileWidgetProvider : AppWidgetProvider() {
 
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
-                data = uri
-                type = mime.ifBlank { context.contentResolver.getType(uri) }
+                setDataAndType(uri, mime.ifBlank { context.contentResolver.getType(uri) })
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
@@ -137,7 +136,7 @@ class PinnedFileWidgetProvider : AppWidgetProvider() {
             context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= MAX_THUMB_PX && bounds.outHeight / (sample * 2) >= MAX_THUMB_PX) {
+            while (bounds.outWidth / sample > MAX_THUMB_PX || bounds.outHeight / sample > MAX_THUMB_PX) {
                 sample *= 2
             }
             val options = BitmapFactory.Options().apply { inSampleSize = sample }

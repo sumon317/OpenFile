@@ -93,7 +93,13 @@ object RemoteNetworkClients {
         if (name.isNullOrBlank()) return false
         if (name == "." || name == "..") return false
         if (name.contains('/') || name.contains('\\') || name.contains('\u0000')) return false
+        if (name.any { it.code < 0x20 || it.code == 0x7F }) return false
         return true
+    }
+
+    private fun sanitizeRemoteServerReply(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        return raw.replace(Regex("[\r\n\u0000-\u001F\u007F]+"), " ").trim().take(200)
     }
 
     /**
@@ -105,10 +111,11 @@ object RemoteNetworkClients {
         remotePath: String
     ): Result<List<FileReference>> = withContext(Dispatchers.IO) {
         runCatching {
+            val safePath = validateRemotePath(remotePath)
             when (profile.protocol.uppercase()) {
-                "FTP", "FTPS" -> listFtpDirectory(profile, decryptedSecret, remotePath)
-                "SFTP" -> listSftpDirectory(profile, decryptedSecret, remotePath)
-                "SMB" -> listSmbDirectory(profile, decryptedSecret, remotePath)
+                "FTP", "FTPS" -> listFtpDirectory(profile, decryptedSecret, safePath)
+                "SFTP" -> listSftpDirectory(profile, decryptedSecret, safePath)
+                "SMB" -> listSmbDirectory(profile, decryptedSecret, safePath)
                 else -> throw IllegalArgumentException("Unsupported network protocol: ${profile.protocol}")
             }
         }
@@ -121,12 +128,13 @@ object RemoteNetworkClients {
         localDestinationFile: File
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            val safeRemotePath = validateRemotePath(remoteFile.uriOrPath)
             localDestinationFile.parentFile?.mkdirs()
             try {
                 when (profile.protocol.uppercase()) {
-                    "FTP", "FTPS" -> downloadFtpFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
-                    "SFTP" -> downloadSftpFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
-                    "SMB" -> downloadSmbFile(profile, decryptedSecret, remoteFile.uriOrPath, localDestinationFile)
+                    "FTP", "FTPS" -> downloadFtpFile(profile, decryptedSecret, safeRemotePath, localDestinationFile)
+                    "SFTP" -> downloadSftpFile(profile, decryptedSecret, safeRemotePath, localDestinationFile)
+                    "SMB" -> downloadSmbFile(profile, decryptedSecret, safeRemotePath, localDestinationFile)
                     else -> throw IllegalArgumentException("Unsupported protocol: ${profile.protocol}")
                 }
             } catch (e: Exception) {
@@ -146,10 +154,11 @@ object RemoteNetworkClients {
         decryptedSecret: String,
         remotePath: String
     ): InputStream = withContext(Dispatchers.IO) {
+        val safePath = validateRemotePath(remotePath)
         when (profile.protocol.uppercase()) {
-            "FTP", "FTPS" -> openFtpInputStream(profile, decryptedSecret, remotePath)
-            "SFTP" -> openSftpInputStream(profile, decryptedSecret, remotePath)
-            "SMB" -> openSmbInputStream(profile, decryptedSecret, remotePath)
+            "FTP", "FTPS" -> openFtpInputStream(profile, decryptedSecret, safePath)
+            "SFTP" -> openSftpInputStream(profile, decryptedSecret, safePath)
+            "SMB" -> openSmbInputStream(profile, decryptedSecret, safePath)
             else -> throw IllegalArgumentException("Unsupported protocol: ${profile.protocol}")
         }
     }
@@ -163,10 +172,11 @@ object RemoteNetworkClients {
         decryptedSecret: String,
         remoteTargetFilePath: String
     ): OutputStream = withContext(Dispatchers.IO) {
+        val safePath = validateRemotePath(remoteTargetFilePath)
         when (profile.protocol.uppercase()) {
-            "FTP", "FTPS" -> openFtpOutputStream(profile, decryptedSecret, remoteTargetFilePath)
-            "SFTP" -> openSftpOutputStream(profile, decryptedSecret, remoteTargetFilePath)
-            "SMB" -> openSmbOutputStream(profile, decryptedSecret, remoteTargetFilePath)
+            "FTP", "FTPS" -> openFtpOutputStream(profile, decryptedSecret, safePath)
+            "SFTP" -> openSftpOutputStream(profile, decryptedSecret, safePath)
+            "SMB" -> openSmbOutputStream(profile, decryptedSecret, safePath)
             else -> throw IllegalArgumentException("Unsupported protocol: ${profile.protocol}")
         }
     }
@@ -178,11 +188,13 @@ object RemoteNetworkClients {
         remoteParentDirPath: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            val remoteTarget = if (remoteParentDirPath.endsWith("/")) {
-                "$remoteParentDirPath${localSourceFile.name}"
-            } else {
-                "$remoteParentDirPath/${localSourceFile.name}"
+            val safeParent = validateRemotePath(remoteParentDirPath)
+            if (!isSafeRemoteEntryName(localSourceFile.name)) {
+                throw SecurityException("Invalid local filename for remote upload: '${localSourceFile.name}'")
             }
+            val remoteTarget = validateRemotePath(
+                if (safeParent.endsWith("/")) "$safeParent${localSourceFile.name}" else "$safeParent/${localSourceFile.name}"
+            )
             when (profile.protocol.uppercase()) {
                 "FTP", "FTPS" -> uploadFtpFile(profile, decryptedSecret, localSourceFile, remoteTarget)
                 "SFTP" -> uploadSftpFile(profile, decryptedSecret, localSourceFile, remoteTarget)
@@ -193,23 +205,36 @@ object RemoteNetworkClients {
         }
     }
 
+    internal fun validateRemotePath(path: String): String {
+        if (path.isBlank()) throw IllegalArgumentException("Remote path cannot be blank")
+        if (path.any { it == '\r' || it == '\n' || it == '\u0000' || it.code < 0x20 || it.code == 0x7F }) {
+            throw SecurityException("Remote path contains prohibited control characters")
+        }
+        val segments = path.replace('\\', '/').split('/')
+        if (segments.any { it == ".." }) {
+            throw SecurityException("Remote path contains prohibited traversal segment")
+        }
+        return path
+    }
+
     suspend fun createRemoteDirectory(
         profile: NetworkProfileEntity,
         decryptedSecret: String,
         remoteDirPath: String
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val safeDirPath = validateRemotePath(remoteDirPath)
             when (profile.protocol.uppercase()) {
                 "FTP", "FTPS" -> withFtpClient(profile, decryptedSecret) { client ->
-                    if (!client.makeDirectory(remoteDirPath)) {
-                        throw IllegalStateException("FTP MKD failed: ${client.replyString}")
+                    if (!client.makeDirectory(safeDirPath)) {
+                        throw IllegalStateException("FTP MKD failed: ${sanitizeRemoteServerReply(client.replyString)}")
                     }
                 }
                 "SFTP" -> withSftpChannel(profile, decryptedSecret) { channel ->
-                    channel.mkdir(remoteDirPath)
+                    channel.mkdir(safeDirPath)
                 }
                 "SMB" -> withSmbDiskShare(profile, decryptedSecret) { share ->
-                    share.mkdir(remoteDirPath.trim('/').replace('/', '\\'))
+                    share.mkdir(safeDirPath.trim('/').replace('/', '\\'))
                 }
                 else -> throw IllegalArgumentException("Unsupported protocol: ${profile.protocol}")
             }
@@ -223,6 +248,7 @@ object RemoteNetworkClients {
         remoteItem: FileReference
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            validateRemotePath(remoteItem.uriOrPath)
             when (profile.protocol.uppercase()) {
                 "FTP", "FTPS" -> withFtpClient(profile, decryptedSecret) { client ->
                     val ok = if (remoteItem.isDirectory) {
@@ -230,7 +256,7 @@ object RemoteNetworkClients {
                     } else {
                         client.deleteFile(remoteItem.uriOrPath)
                     }
-                    if (!ok) throw IllegalStateException("FTP delete failed: ${client.replyString}")
+                    if (!ok) throw IllegalStateException("FTP delete failed: ${sanitizeRemoteServerReply(client.replyString)}")
                 }
                 "SFTP" -> withSftpChannel(profile, decryptedSecret) { channel ->
                     if (remoteItem.isDirectory) channel.rmdir(remoteItem.uriOrPath)
@@ -257,12 +283,13 @@ object RemoteNetworkClients {
             if (!isSafeRemoteEntryName(newName)) {
                 throw IllegalArgumentException("Invalid target filename: '$newName'")
             }
-            val parent = remoteItem.parentUriOrPath ?: "/"
-            val newPath = if (parent.endsWith("/")) "$parent$newName" else "$parent/$newName"
+            val safeOldPath = validateRemotePath(remoteItem.uriOrPath)
+            val parent = validateRemotePath(remoteItem.parentUriOrPath ?: "/")
+            val newPath = validateRemotePath(if (parent.endsWith("/")) "$parent$newName" else "$parent/$newName")
             when (profile.protocol.uppercase()) {
                 "FTP", "FTPS" -> withFtpClient(profile, decryptedSecret) { client ->
-                    if (!client.rename(remoteItem.uriOrPath, newPath)) {
-                        throw IllegalStateException("FTP rename failed: ${client.replyString}")
+                    if (!client.rename(safeOldPath, newPath)) {
+                        throw IllegalStateException("FTP rename failed: ${sanitizeRemoteServerReply(client.replyString)}")
                     }
                 }
                 "SFTP" -> withSftpChannel(profile, decryptedSecret) { channel ->
@@ -298,7 +325,9 @@ object RemoteNetworkClients {
     ): FTPClient {
         val client: FTPClient = if (profile.protocol.equals("FTPS", ignoreCase = true)) {
             // Port 990 is the IANA implicit-FTPS port; everything else uses explicit AUTH TLS.
-            FTPSClient(profile.port == 990)
+            FTPSClient(profile.port == 990).apply {
+                isEndpointCheckingEnabled = true
+            }
         } else {
             FTPClient()
         }
@@ -308,7 +337,7 @@ object RemoteNetworkClients {
         try {
             client.connect(profile.host, profile.port)
             if (!FTPReply.isPositiveCompletion(client.replyCode)) {
-                throw IllegalStateException("FTP server refused connection: ${client.replyString}")
+                throw IllegalStateException("FTP server refused connection: ${sanitizeRemoteServerReply(client.replyString)}")
             }
             if (client is FTPSClient) {
                 client.execPBSZ(0)
@@ -316,8 +345,13 @@ object RemoteNetworkClients {
             }
             val user = if (profile.isAnonymous) "anonymous" else profile.username
             val pass = if (profile.isAnonymous) "anonymous@openfile.local" else decryptedSecret
+            if (user.any { it == '\r' || it == '\n' || it == '\u0000' || it.code < 0x20 || it.code == 0x7F } ||
+                pass.any { it == '\r' || it == '\n' || it == '\u0000' || it.code < 0x20 || it.code == 0x7F }
+            ) {
+                throw SecurityException("FTP credentials contain prohibited control characters")
+            }
             if (!client.login(user, pass)) {
-                throw SecurityException("FTP login failed for user '$user': ${client.replyString}")
+                throw SecurityException("FTP login failed for user '$user': ${sanitizeRemoteServerReply(client.replyString)}")
             }
             if (profile.usePassiveMode) {
                 client.enterLocalPassiveMode()
@@ -358,7 +392,7 @@ object RemoteNetworkClients {
         val client = connectFtpClient(profile, decryptedSecret)
         try {
             val raw = client.retrieveFileStream(remotePath)
-                ?: throw IllegalStateException("FTP cannot retrieve '$remotePath': ${client.replyString}")
+                ?: throw IllegalStateException("FTP cannot retrieve '$remotePath': ${sanitizeRemoteServerReply(client.replyString)}")
             return object : java.io.FilterInputStream(raw) {
                 private var closed = false
                 override fun close() {
@@ -387,7 +421,7 @@ object RemoteNetworkClients {
         val client = connectFtpClient(profile, decryptedSecret)
         try {
             val raw = client.storeFileStream(remotePath)
-                ?: throw IllegalStateException("FTP cannot store '$remotePath': ${client.replyString}")
+                ?: throw IllegalStateException("FTP cannot store '$remotePath': ${sanitizeRemoteServerReply(client.replyString)}")
             return object : java.io.FilterOutputStream(raw) {
                 private var closed = false
                 override fun write(b: ByteArray, off: Int, len: Int) {
@@ -428,7 +462,7 @@ object RemoteNetworkClients {
         }
         val files = (rawFiles ?: emptyArray()).filterNotNull()
         if (files.isEmpty() && !FTPReply.isPositiveCompletion(client.replyCode)) {
-            throw IllegalStateException("FTP cannot list '$normalized': ${client.replyString.trim()}")
+            throw IllegalStateException("FTP cannot list '$normalized': ${sanitizeRemoteServerReply(client.replyString)}")
         }
         val provider = if (profile.protocol.equals("FTPS", true)) ProviderType.FTPS else ProviderType.FTP
         files.filter { isSafeRemoteEntryName(it.name) }.map { ftpFile ->
@@ -454,7 +488,7 @@ object RemoteNetworkClients {
     ) = withFtpClient(profile, decryptedSecret) { client ->
         localFile.outputStream().buffered(256 * 1024).use { out ->
             if (!client.retrieveFile(remotePath, out)) {
-                throw IllegalStateException("FTP download failed: ${client.replyString}")
+                throw IllegalStateException("FTP download failed: ${sanitizeRemoteServerReply(client.replyString)}")
             }
         }
     }
@@ -467,7 +501,7 @@ object RemoteNetworkClients {
     ) = withFtpClient(profile, decryptedSecret) { client ->
         localFile.inputStream().buffered(256 * 1024).use { input ->
             if (!client.storeFile(remotePath, input)) {
-                throw IllegalStateException("FTP upload failed: ${client.replyString}")
+                throw IllegalStateException("FTP upload failed: ${sanitizeRemoteServerReply(client.replyString)}")
             }
         }
     }
@@ -484,12 +518,17 @@ object RemoteNetworkClients {
         // If decryptedSecret looks like an OpenSSH/PEM private key, load as identity
         val isPrivateKey = decryptedSecret.contains("-----BEGIN ")
         if (isPrivateKey) {
-            jsch.addIdentity(
-                "openfile_key",
-                decryptedSecret.toByteArray(Charsets.UTF_8),
-                null,
-                null
-            )
+            val keyBytes = decryptedSecret.toByteArray(Charsets.UTF_8)
+            try {
+                jsch.addIdentity(
+                    "openfile_key",
+                    keyBytes,
+                    null,
+                    null
+                )
+            } finally {
+                keyBytes.fill(0)
+            }
         }
 
         val session = jsch.getSession(profile.username, profile.host, profile.port)
@@ -511,7 +550,11 @@ object RemoteNetworkClients {
                         mismatchWithPinned = false
                     )
                 }
-                return if (pinnedFingerprint.equals(actualFingerprint, ignoreCase = true)) {
+                return if (java.security.MessageDigest.isEqual(
+                        pinnedFingerprint.toByteArray(Charsets.UTF_8),
+                        actualFingerprint.toByteArray(Charsets.UTF_8)
+                    )
+                ) {
                     HostKeyRepository.OK
                 } else {
                     throw SshHostKeyVerificationRequiredException(
@@ -705,6 +748,9 @@ object RemoteNetworkClients {
     ): SmbResourceHolder {
         val shareName = profile.shareName.ifBlank {
             profile.remoteInitialPath.trim('/').substringBefore('/').ifBlank { "Public" }
+        }
+        if (!isSafeRemoteEntryName(shareName)) {
+            throw SecurityException("Invalid SMB share name: '$shareName'")
         }
         val smbConfig = SmbConfig.builder()
             .withTimeout(15, TimeUnit.SECONDS)

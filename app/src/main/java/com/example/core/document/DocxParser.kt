@@ -20,6 +20,11 @@ import java.util.zip.ZipFile
  */
 object DocxParser {
 
+    // Object-count caps: the byte budget alone still allows millions of tiny model objects.
+    private const val MAX_BLOCKS = 50_000
+    private const val MAX_RUNS_PER_PARAGRAPH = 20_000
+    private const val MAX_ELEMENT_TEXT_CHARS = 262_144
+
     private fun createXmlPullParser(): XmlPullParser {
         val parser = try {
             android.util.Xml.newPullParser()
@@ -77,6 +82,7 @@ object DocxParser {
     // =============================================================================================
 
     fun parseDocx(file: File): DocxDocumentModel {
+        val cumulativeBytes = java.util.concurrent.atomic.AtomicLong(0L)
         ZipFile(file).use { zip ->
             // 1. Resolve Document Relationships (word/_rels/document.xml.rels)
             val rels = mutableMapOf<String, String>()
@@ -84,7 +90,7 @@ object DocxParser {
             if (relsEntry != null) {
                 runCatching {
                     zip.getInputStream(relsEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         rels.putAll(parseRelationshipsXml(bounded))
                     }
                 }
@@ -96,7 +102,7 @@ object DocxParser {
             if (stylesEntry != null) {
                 runCatching {
                     zip.getInputStream(stylesEntry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         styleMap.putAll(parseStylesXml(bounded))
                     }
                 }
@@ -111,7 +117,7 @@ object DocxParser {
 
             runCatching {
                 zip.getInputStream(docEntry).use { stream ->
-                    val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                    val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                     parseDocumentXml(bounded, rels, styleMap, blocks, footnotes)
                 }
             }.onFailure { err ->
@@ -228,6 +234,7 @@ object DocxParser {
 
         var eventType = parser.eventType
         while (eventType != XmlPullParser.END_DOCUMENT) {
+            if (blocks.size >= MAX_BLOCKS) break
             val name = parser.name?.substringAfter(':') ?: ""
             if (eventType == XmlPullParser.START_TAG) {
                 when (name) {
@@ -365,7 +372,7 @@ object DocxParser {
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (inText) {
+                    if (inText && currentRunText.length < MAX_ELEMENT_TEXT_CHARS) {
                         currentRunText.append(parser.text ?: "")
                     }
                 }
@@ -375,7 +382,7 @@ object DocxParser {
                         "hyperlink" -> currentLinkUrl = null
                         "r" -> {
                             val t = currentRunText.toString()
-                            if (t.isNotEmpty()) {
+                            if (t.isNotEmpty() && runs.size < MAX_RUNS_PER_PARAGRAPH) {
                                 runs.add(
                                     DocxRun(
                                         text = t,
@@ -568,13 +575,14 @@ object DocxParser {
     // =============================================================================================
 
     fun parseOdt(file: File): DocxDocumentModel {
+        val cumulativeBytes = java.util.concurrent.atomic.AtomicLong(0L)
         val blocks = mutableListOf<DocxBlock>()
         ZipFile(file).use { zip ->
             val entry = zip.getEntry("content.xml")
             if (entry != null) {
                 runCatching {
                     zip.getInputStream(entry).use { stream ->
-                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream)
+                        val bounded = DocumentFormatDetector.createSafeBoundedStream(stream, cumulativeCounter = cumulativeBytes)
                         blocks.addAll(parseOdtContentXml(bounded))
                     }
                 }

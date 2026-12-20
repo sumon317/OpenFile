@@ -175,24 +175,42 @@ object VideoResumeStore {
     private const val PREFS_NAME = "openfile_video_resume"
     private const val MIN_RESUME_POSITION_MS = 3_000L
     private const val COMPLETE_THRESHOLD_FRACTION = 0.95f
+    private const val MAX_STORED_ENTRIES = 200
 
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
+    internal fun storageKeyFor(uriOrPath: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(uriOrPath.toByteArray(Charsets.UTF_8))
+        return "v2_" + digest.joinToString("") { "%02x".format(it) }
+    }
+
     fun recordProgress(context: Context, uriOrPath: String, positionMs: Long, durationMs: Long) {
         if (uriOrPath.isBlank()) return
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hashedKey = storageKeyFor(uriOrPath)
         val fraction = if (durationMs > 0L) positionMs.toFloat() / durationMs.toFloat() else 0f
         val shouldClear = durationMs <= 0L ||
             positionMs < MIN_RESUME_POSITION_MS ||
             fraction >= COMPLETE_THRESHOLD_FRACTION
         if (shouldClear) {
-            if (prefs.contains(uriOrPath)) {
-                prefs.edit().remove(uriOrPath).apply()
+            if (prefs.contains(hashedKey) || prefs.contains(uriOrPath)) {
+                prefs.edit().remove(hashedKey).remove(uriOrPath).apply()
                 _revision.value += 1
             }
         } else {
-            prefs.edit().putString(uriOrPath, "$positionMs:$durationMs").apply()
+            val editor = prefs.edit()
+                .remove(uriOrPath)
+                .putString(hashedKey, "$positionMs:$durationMs")
+            val allKeys = prefs.all.keys
+            if (allKeys.size >= MAX_STORED_ENTRIES) {
+                allKeys.asSequence()
+                    .filter { it != hashedKey }
+                    .take((allKeys.size - MAX_STORED_ENTRIES + 1).coerceAtLeast(1))
+                    .forEach { editor.remove(it) }
+            }
+            editor.apply()
             _revision.value += 1
         }
     }
@@ -200,7 +218,8 @@ object VideoResumeStore {
     fun getProgress(context: Context, uriOrPath: String): VideoResumeProgress? {
         if (uriOrPath.isBlank()) return null
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val raw = prefs.getString(uriOrPath, null) ?: return null
+        val hashedKey = storageKeyFor(uriOrPath)
+        val raw = prefs.getString(hashedKey, null) ?: prefs.getString(uriOrPath, null) ?: return null
         val parts = raw.split(':')
         if (parts.size != 2) return null
         val pos = parts[0].toLongOrNull() ?: return null
@@ -212,8 +231,9 @@ object VideoResumeStore {
 
     fun clearProgress(context: Context, uriOrPath: String) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.contains(uriOrPath)) {
-            prefs.edit().remove(uriOrPath).apply()
+        val hashedKey = storageKeyFor(uriOrPath)
+        if (prefs.contains(hashedKey) || prefs.contains(uriOrPath)) {
+            prefs.edit().remove(hashedKey).remove(uriOrPath).apply()
             _revision.value += 1
         }
     }

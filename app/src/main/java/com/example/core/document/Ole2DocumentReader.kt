@@ -93,9 +93,11 @@ object Ole2DocumentReader {
                     nextDifatSector = dbb.getInt((sectorSize - 4))
                 }
 
-                // 2. Read full FAT
+                // 2. Read full FAT (cap total entries to prevent 256MB+ OOM on 4096-byte sectors)
                 val intsPerSector = sectorSize / 4
-                val totalFatEntries = fatSectors.size * intsPerSector
+                val totalFatEntriesLong = fatSectors.size.toLong() * intsPerSector.toLong()
+                if (totalFatEntriesLong <= 0L || totalFatEntriesLong > 2_000_000L) return null
+                val totalFatEntries = totalFatEntriesLong.toInt()
                 val fat = IntArray(totalFatEntries) { ENDOFCHAIN }
                 val sectorBytes = ByteArray(sectorSize)
 
@@ -137,7 +139,11 @@ object Ole2DocumentReader {
                             (targetStreamName.equals("Workbook", ignoreCase = true) && entryName.equals("Book", ignoreCase = true))
                         ) {
                             streamStartSector = db.getInt(offset + 116)
-                            streamSize = db.getLong(offset + 120)
+                            streamSize = if (sectorSize == 512) {
+                                db.getInt(offset + 120).toLong() and 0xFFFF_FFFFL
+                            } else {
+                                db.getLong(offset + 120)
+                            }
                             break
                         }
                     }
@@ -145,8 +151,8 @@ object Ole2DocumentReader {
 
                 if (streamStartSector < 0 || streamSize <= 0) return null
 
-                // Cap stream size to 64MB for safety
-                val safeSize = streamSize.coerceAtMost(64L * 1024 * 1024).toInt()
+                // Cap stream size to min(fileLength, 64MB) for safety
+                val safeSize = streamSize.coerceAtMost(fileLength).coerceAtMost(64L * 1024 * 1024).toInt()
                 readChain(raf, streamStartSector, fat, sectorSize, safeSize)
             }
         } catch (_: Exception) {
@@ -161,8 +167,8 @@ object Ole2DocumentReader {
         sectorSize: Int,
         maxBytes: Int
     ): ByteArray? {
-        if (startSector < 0) return null
-        val result = ByteArray(maxBytes)
+        if (startSector < 0 || maxBytes <= 0) return null
+        val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
         var currentSector = startSector
         var bytesRead = 0
         val tempBuf = ByteArray(sectorSize)
@@ -176,25 +182,27 @@ object Ole2DocumentReader {
             raf.seek(fileOffset)
             val toRead = (maxBytes - bytesRead).coerceAtMost(sectorSize)
             raf.readFully(tempBuf, 0, toRead)
-            System.arraycopy(tempBuf, 0, result, bytesRead, toRead)
+            out.write(tempBuf, 0, toRead)
             bytesRead += toRead
 
             currentSector = if (currentSector in fat.indices) fat[currentSector] else ENDOFCHAIN
         }
 
-        return if (bytesRead > 0) result.copyOf(bytesRead) else null
+        return if (bytesRead > 0) out.toByteArray() else null
     }
 
     /**
      * Extracts readable text strings from a raw binary byte array (supports UTF-16LE and ASCII).
      */
     fun extractReadableText(data: ByteArray): List<String> {
+        val maxLines = 10_000
+        val maxLineChars = 16_384
         val lines = mutableListOf<String>()
         val sb = StringBuilder()
 
         // 1. Try UTF-16LE scan
         var i = 0
-        while (i < data.size - 1) {
+        while (i < data.size - 1 && lines.size < maxLines) {
             val b1 = data[i].toInt() and 0xFF
             val b2 = data[i + 1].toInt() and 0xFF
             val ch = (b2 shl 8) or b1
@@ -203,7 +211,7 @@ object Ole2DocumentReader {
                     val str = sb.toString().trim()
                     if (str.length >= 2) lines.add(str)
                     sb.setLength(0)
-                } else {
+                } else if (sb.length < maxLineChars) {
                     sb.append(ch.toChar())
                 }
             } else {
@@ -214,16 +222,17 @@ object Ole2DocumentReader {
             }
             i += 2
         }
-        if (sb.length >= 4) lines.add(sb.toString().trim())
+        if (sb.length >= 4 && lines.size < maxLines) lines.add(sb.toString().trim())
 
         // If UTF-16LE yielded little text, try ASCII scan
         if (lines.size < 3) {
             sb.setLength(0)
             val asciiLines = mutableListOf<String>()
             for (b in data) {
+                if (asciiLines.size >= maxLines) break
                 val c = b.toInt() and 0xFF
                 if (c in 32..126 || c == 9) {
-                    sb.append(c.toChar())
+                    if (sb.length < maxLineChars) sb.append(c.toChar())
                 } else if (c == 10 || c == 13) {
                     val str = sb.toString().trim()
                     if (str.length >= 3) asciiLines.add(str)
@@ -233,7 +242,7 @@ object Ole2DocumentReader {
                     sb.setLength(0)
                 }
             }
-            if (sb.length >= 4) asciiLines.add(sb.toString().trim())
+            if (sb.length >= 4 && asciiLines.size < maxLines) asciiLines.add(sb.toString().trim())
             if (asciiLines.size > lines.size) return asciiLines
         }
 

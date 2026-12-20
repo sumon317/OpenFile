@@ -10,6 +10,8 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,7 +31,8 @@ data class GitHubReleaseInfo(
     val apkAssetName: String,
     val apkDownloadUrl: String,
     val apkSizeBytes: Long,
-    val isPrerelease: Boolean = false
+    val isPrerelease: Boolean = false,
+    val apkSha256Digest: String? = null
 )
 
 data class AppUpdateUiState(
@@ -61,7 +64,14 @@ class AppUpdateEngine(private val context: Context) {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .followRedirects(true)
-        .followSslRedirects(true)
+        .followSslRedirects(false)
+        .addNetworkInterceptor { chain ->
+            val reqUrl = chain.request().url.toString()
+            if (!isTrustedReleaseDownloadUrl(reqUrl)) {
+                throw SecurityException("Blocked untrusted update request URL: $reqUrl")
+            }
+            chain.proceed(chain.request())
+        }
         .build()
 
     fun getCurrentVersionInfo(): Pair<String, Int> {
@@ -99,12 +109,12 @@ class AppUpdateEngine(private val context: Context) {
 
             httpClient.newCall(latestReq).execute().use { resp ->
                 if (resp.isSuccessful) {
-                    val bodyStr = resp.body?.string().orEmpty()
+                    val bodyStr = readBoundedUtf8(resp.body, MAX_API_JSON_BYTES)
                     parseReleaseJson(bodyStr)?.let { return@runCatching it }
                 }
             }
 
-            // Fallback to /releases list in case the latest release is marked pre-release or has no APK in /latest
+            // Fallback to /releases list in case the latest release has no APK in /latest
             val listReq = Request.Builder()
                 .url(ALL_RELEASES_API_URL)
                 .header("Accept", "application/vnd.github+json")
@@ -116,7 +126,7 @@ class AppUpdateEngine(private val context: Context) {
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("GitHub Releases API returned HTTP ${resp.code}")
                 }
-                val bodyStr = resp.body?.string().orEmpty()
+                val bodyStr = readBoundedUtf8(resp.body, MAX_API_JSON_BYTES)
                 parseReleasesArrayJson(bodyStr)
                     ?: throw IllegalStateException("No published APK releases found at $RELEASES_PAGE_URL")
             }
@@ -126,15 +136,41 @@ class AppUpdateEngine(private val context: Context) {
     /**
      * Downloads the `.apk` asset from GitHub Releases into the app's FileProvider-exposed updates folder.
      */
+    private val downloadMutex = Mutex()
+
+    private fun readBoundedUtf8(body: okhttp3.ResponseBody?, maxBytes: Long): String {
+        if (body == null) return ""
+        val declared = body.contentLength()
+        if (declared > maxBytes) {
+            throw SecurityException("GitHub API response exceeded safe size limit.")
+        }
+        val out = java.io.ByteArrayOutputStream()
+        body.byteStream().use { input ->
+            val buf = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) {
+                    throw SecurityException("GitHub API response exceeded safe size limit.")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     suspend fun downloadReleaseApk(
         release: GitHubReleaseInfo,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        downloadMutex.withLock {
         runCatching {
             if (!isTrustedReleaseDownloadUrl(release.apkDownloadUrl)) {
                 throw SecurityException("Blocked untrusted update download URL: ${release.apkDownloadUrl}")
             }
-            val updatesRoot = (context.getExternalFilesDir("updates") ?: File(context.cacheDir, "updates")).apply {
+            val updatesRoot = File(context.cacheDir, "updates").apply {
                 mkdirs()
             }
             val safeTagDirName = sanitizeUpdatePathSegment(release.tagName, fallback = "release")
@@ -149,11 +185,15 @@ class AppUpdateEngine(private val context: Context) {
             }
 
             if (targetApkFile.exists() && release.apkSizeBytes > 0L && targetApkFile.length() == release.apkSizeBytes) {
-                onProgress(release.apkSizeBytes, release.apkSizeBytes)
-                return@runCatching targetApkFile
+                if (runCatching { verifyDownloadedApkIntegrity(targetApkFile, release.apkSha256Digest) }.isSuccess) {
+                    onProgress(release.apkSizeBytes, release.apkSizeBytes)
+                    return@runCatching targetApkFile
+                } else {
+                    targetApkFile.delete()
+                }
             }
 
-            val partFile = File(updatesDir, "$safeApkName.part")
+            val partFile = File(updatesDir, "$safeApkName.${java.util.UUID.randomUUID().toString().take(8)}.part")
             if (partFile.exists()) partFile.delete()
 
             val request = Request.Builder()
@@ -186,8 +226,11 @@ class AppUpdateEngine(private val context: Context) {
                                 coroutineContext.ensureActive()
                                 val read = input.read(buffer)
                                 if (read <= 0) break
-                                output.write(buffer, 0, read)
                                 downloaded += read
+                                if (downloaded > 500L * 1024 * 1024) {
+                                    throw SecurityException("Downloaded APK exceeds maximum safe size limit (500 MB).")
+                                }
+                                output.write(buffer, 0, read)
                                 val now = System.currentTimeMillis()
                                 if (now - lastReportedMs >= 80L || downloaded == expectedTotal) {
                                     lastReportedMs = now
@@ -217,6 +260,12 @@ class AppUpdateEngine(private val context: Context) {
                 partFile.delete()
                 throw IllegalStateException("Downloaded APK is incomplete (expected $expectedBytes bytes, got $actualLen bytes).")
             }
+            try {
+                verifyDownloadedApkIntegrity(partFile, release.apkSha256Digest)
+            } catch (t: Throwable) {
+                runCatching { partFile.delete() }
+                throw t
+            }
             if (targetApkFile.exists()) targetApkFile.delete()
             if (!partFile.renameTo(targetApkFile)) {
                 partFile.copyTo(targetApkFile, overwrite = true)
@@ -224,6 +273,117 @@ class AppUpdateEngine(private val context: Context) {
             }
             targetApkFile
         }
+        }
+    }
+
+    private fun verifyDownloadedApkIntegrity(apkFile: File, expectedSha256: String?) {
+        if (!expectedSha256.isNullOrBlank()) {
+            val actualHex = computeFileSha256Hex(apkFile)
+            val normalizedExpected = expectedSha256.trim().removePrefix("sha256:").lowercase(Locale.ROOT)
+            if (!java.security.MessageDigest.isEqual(
+                    actualHex.toByteArray(Charsets.UTF_8),
+                    normalizedExpected.toByteArray(Charsets.UTF_8)
+                )
+            ) {
+                throw SecurityException("Downloaded APK SHA-256 digest mismatch.")
+            }
+        }
+        val pm = context.packageManager
+        val installedSigners = extractInstalledSigningDigests(pm, context.packageName)
+        if (installedSigners.isEmpty()) {
+            throw SecurityException("Unable to verify installed app signing certificate.")
+        }
+        run {
+            val archiveInfo = (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(
+                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                    )
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(
+                    apkFile.absolutePath,
+                    android.content.pm.PackageManager.GET_SIGNATURES
+                )
+            }) ?: throw SecurityException("Downloaded APK could not be parsed for package verification.")
+
+            if (archiveInfo.packageName != context.packageName) {
+                throw SecurityException("Downloaded APK package mismatch: ${archiveInfo.packageName}")
+            }
+            val archiveVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                archiveInfo.longVersionCode
+            } else {
+                @Suppress("DEPRECATION")
+                archiveInfo.versionCode.toLong()
+            }
+            val installedVersionCode = getCurrentVersionInfo().second.toLong()
+            if (installedVersionCode > 0L && archiveVersionCode <= installedVersionCode) {
+                throw SecurityException("Blocked APK downgrade or same-version install ($archiveVersionCode <= $installedVersionCode).")
+            }
+            val archiveSigners = extractPackageSigningDigests(archiveInfo)
+            if (archiveSigners.isEmpty() || archiveSigners.none { it in installedSigners }) {
+                throw SecurityException("Downloaded APK signing certificate does not match the installed app.")
+            }
+        }
+    }
+
+    private fun extractInstalledSigningDigests(
+        pm: android.content.pm.PackageManager,
+        pkgName: String
+    ): Set<String> = runCatching {
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(
+                pkgName,
+                android.content.pm.PackageManager.PackageInfoFlags.of(
+                    android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+                )
+            )
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(pkgName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(pkgName, android.content.pm.PackageManager.GET_SIGNATURES)
+        }
+        extractPackageSigningDigests(info)
+    }.getOrDefault(emptySet())
+
+    private fun extractPackageSigningDigests(info: android.content.pm.PackageInfo): Set<String> {
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            if (signingInfo == null) emptyList()
+            else if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners.toList()
+            else signingInfo.signingCertificateHistory.toList()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.toList().orEmpty()
+        }
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return sigs.map { sig ->
+            md.reset()
+            md.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
+    }
+
+    private fun computeFileSha256Hex(file: File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(32 * 1024)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     fun canRequestPackageInstalls(): Boolean {
@@ -293,7 +453,14 @@ class AppUpdateEngine(private val context: Context) {
             if (!parsed.scheme.equals("https", ignoreCase = true)) return false
             if (!parsed.userInfo.isNullOrBlank()) return false
             val host = parsed.host?.lowercase() ?: return false
-            return host in TRUSTED_RELEASE_DOWNLOAD_HOSTS
+            if (host !in TRUSTED_RELEASE_DOWNLOAD_HOSTS) return false
+            val path = parsed.rawPath.orEmpty()
+            return when (host) {
+                "github.com" -> path.startsWith("/$GITHUB_OWNER/$GITHUB_REPO/", ignoreCase = true) ||
+                    path.equals("/$GITHUB_OWNER/$GITHUB_REPO/releases", ignoreCase = true)
+                "api.github.com" -> path.startsWith("/repos/$GITHUB_OWNER/$GITHUB_REPO/", ignoreCase = true)
+                else -> true
+            }
         }
 
         /**
@@ -373,7 +540,22 @@ class AppUpdateEngine(private val context: Context) {
             if (!remoteHasSuffix && currentHasSuffix) return true
             if (remoteHasSuffix && !currentHasSuffix) return false
 
-            return remoteClean > currentClean
+            val remotePre = remoteClean.substringAfter('-', "").split('.', '-')
+            val currentPre = currentClean.substringAfter('-', "").split('.', '-')
+            val preLen = maxOf(remotePre.size, currentPre.size)
+            for (i in 0 until preLen) {
+                val rSeg = remotePre.getOrNull(i) ?: return false
+                val cSeg = currentPre.getOrNull(i) ?: return true
+                val rNum = rSeg.toIntOrNull()
+                val cNum = cSeg.toIntOrNull()
+                if (rNum != null && cNum != null) {
+                    if (rNum != cNum) return rNum > cNum
+                } else {
+                    val cmp = rSeg.compareTo(cSeg, ignoreCase = true)
+                    if (cmp != 0) return cmp > 0
+                }
+            }
+            return false
         }
 
         private val moshi: Moshi = Moshi.Builder().build()
@@ -392,19 +574,26 @@ class AppUpdateEngine(private val context: Context) {
             }.getOrNull()
         }
 
+        private const val MAX_API_JSON_BYTES = 2L * 1024L * 1024L
+
         fun parseReleasesArrayJson(
             jsonArrayStr: String,
-            deviceAbis: List<String> = currentDeviceAbis()
+            deviceAbis: List<String> = currentDeviceAbis(),
+            includePrereleases: Boolean = false
         ): GitHubReleaseInfo? {
             if (jsonArrayStr.isBlank()) return null
             return runCatching {
                 val adapter = moshi.adapter<List<Map<String, Any?>>>(listType)
                 val list = adapter.fromJson(jsonArrayStr) ?: return null
+                var best: GitHubReleaseInfo? = null
                 for (obj in list) {
-                    val parsed = parseReleaseMap(obj, deviceAbis)
-                    if (parsed != null) return@runCatching parsed
+                    val parsed = parseReleaseMap(obj, deviceAbis) ?: continue
+                    if (!includePrereleases && parsed.isPrerelease) continue
+                    if (best == null || isNewerVersion(parsed.tagName, best.tagName)) {
+                        best = parsed
+                    }
                 }
-                null
+                best
             }.getOrNull()
         }
 
@@ -418,6 +607,7 @@ class AppUpdateEngine(private val context: Context) {
             var chosenName = ""
             var chosenUrl = ""
             var chosenSize = 0L
+            var chosenDigest: String? = null
             var bestScore = 0
 
             for (asset in assets) {
@@ -447,6 +637,7 @@ class AppUpdateEngine(private val context: Context) {
                     chosenName = name
                     chosenUrl = downloadUrl
                     chosenSize = (asset["size"] as? Number)?.toLong() ?: 0L
+                    chosenDigest = (asset["digest"] as? String)?.trim()?.takeIf { it.isNotBlank() }
                 }
             }
 
@@ -469,7 +660,8 @@ class AppUpdateEngine(private val context: Context) {
                 apkAssetName = chosenName,
                 apkDownloadUrl = chosenUrl,
                 apkSizeBytes = chosenSize,
-                isPrerelease = isPrerelease
+                isPrerelease = isPrerelease,
+                apkSha256Digest = chosenDigest
             )
         }
     }
