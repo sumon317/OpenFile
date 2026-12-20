@@ -877,7 +877,8 @@ fun CustomizeFolderBottomSheet(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
-            for (uri in uris) {
+            val cappedUris = uris.distinctBy { it.toString() }.take(4)
+            for (uri in cappedUris) {
                 runCatching {
                     context.contentResolver.takePersistableUriPermission(
                         uri,
@@ -885,7 +886,7 @@ fun CustomizeFolderBottomSheet(
                     )
                 }
             }
-            val uriStrings = uris.map { it.toString() }.distinct().take(4)
+            val uriStrings = cappedUris.map { it.toString() }
             selectedPhotoPaths.clear()
             selectedPhotoPaths.addAll(uriStrings)
         }

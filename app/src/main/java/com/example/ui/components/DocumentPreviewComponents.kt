@@ -1015,7 +1015,28 @@ fun MarkdownDocumentPreview(
     LaunchedEffect(file) {
         withContext(Dispatchers.IO) {
             val localFile = resolveOrCacheLocalFile(file, context)
-            val content = localFile?.readText(Charsets.UTF_8) ?: ""
+            val maxBytes = 2 * 1024 * 1024
+            val content = if (localFile != null && localFile.exists()) {
+                runCatching {
+                    val truncated = localFile.length() > maxBytes
+                    val text = localFile.inputStream().use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(16 * 1024)
+                        var total = 0
+                        while (total < maxBytes) {
+                            val toRead = minOf(buf.size, maxBytes - total)
+                            val n = input.read(buf, 0, toRead)
+                            if (n <= 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                        }
+                        out.toString("UTF-8")
+                    }
+                    if (truncated) "$text\n\n---\n*(Preview truncated at 2 MB for memory safety)*" else text
+                }.getOrDefault("")
+            } else {
+                ""
+            }
             rawText = content
             editText = content
         }
@@ -1291,8 +1312,13 @@ fun MarkdownDocumentPreview(
                                         modifier = Modifier.padding(8.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally
                                     ) {
+                                        val safeImageUrl = node.url.takeIf {
+                                            DocumentFormatDetector.isSafeExternalLinkUrl(it) &&
+                                                (it.startsWith("https://", ignoreCase = true) || it.startsWith("http://", ignoreCase = true))
+                                        }
+                                        if (safeImageUrl != null) {
                                         AsyncImage(
-                                            model = node.url,
+                                            model = safeImageUrl,
                                             contentDescription = node.alt,
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1300,6 +1326,7 @@ fun MarkdownDocumentPreview(
                                                 .clip(RoundedCornerShape(8.dp)),
                                             contentScale = ContentScale.Fit
                                         )
+                                        }
                                         if (node.alt.isNotBlank()) {
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Text(
@@ -1596,8 +1623,15 @@ class PdfDocumentSession(
                     if (resolvedDimensions[pageIndex] != actualDim) {
                         resolvedDimensions[pageIndex] = actualDim
                     }
-                    val targetH = (targetWidthPx / actualDim.aspectRatio).toInt().coerceIn(100, 4096)
-                    val bmp = Bitmap.createBitmap(targetWidthPx, targetH, Bitmap.Config.ARGB_8888)
+                    val clampedW = targetWidthPx.coerceIn(64, 2400)
+                    val rawH = (clampedW / actualDim.aspectRatio).toInt().coerceIn(100, 4096)
+                    val maxPixels = 4_000_000L
+                    val scale = if (clampedW.toLong() * rawH.toLong() > maxPixels) {
+                        kotlin.math.sqrt(maxPixels.toDouble() / (clampedW.toDouble() * rawH.toDouble()))
+                    } else 1.0
+                    val finalW = (clampedW * scale).toInt().coerceAtLeast(64)
+                    val finalH = (rawH * scale).toInt().coerceAtLeast(64)
+                    val bmp = Bitmap.createBitmap(finalW, finalH, Bitmap.Config.ARGB_8888)
                     bmp.eraseColor(android.graphics.Color.WHITE)
                     page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                     if (!isClosed.get()) {

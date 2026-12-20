@@ -290,7 +290,16 @@ fun SpreadsheetCanvasGrid(
                         if (sheet.isCoveredMergedCell(r, c)) continue
 
                         val mergedRange = sheet.getMergedRangeFor(r, c)
-                        val (effectiveWidth, effectiveHeight) = if (mergedRange != null) {
+                        val validMerged = mergedRange != null &&
+                            mergedRange.firstCol in colWidths.indices &&
+                            mergedRange.lastCol in colWidths.indices &&
+                            mergedRange.lastCol >= mergedRange.firstCol &&
+                            mergedRange.firstRow in rowHeights.indices &&
+                            mergedRange.lastRow in rowHeights.indices &&
+                            mergedRange.lastRow >= mergedRange.firstRow &&
+                            (mergedRange.lastCol + 1) < cumulativeColPositions.size &&
+                            (mergedRange.lastRow + 1) < cumulativeRowPositions.size
+                        val (effectiveWidth, effectiveHeight) = if (validMerged && mergedRange != null) {
                             val mWidth = (cumulativeColPositions[mergedRange.lastCol + 1] - cumulativeColPositions[mergedRange.firstCol]) * zoomScale
                             val mHeight = (cumulativeRowPositions[mergedRange.lastRow + 1] - cumulativeRowPositions[mergedRange.firstRow]) * zoomScale
                             mWidth to mHeight

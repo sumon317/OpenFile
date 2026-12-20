@@ -26,7 +26,26 @@ class ApkInstallSessionReceiver : BroadcastReceiver() {
                     Intent::class.java
                 )
                 if (confirmIntent != null) {
-                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    val resolved = context.packageManager.resolveActivity(confirmIntent, 0)
+                    val resolvedPkg = resolved?.activityInfo?.packageName.orEmpty()
+                    val isSystemApp = resolved?.activityInfo?.applicationInfo?.let { appInfo ->
+                        (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+                    } == true
+                    val isInstallerPkg = resolvedPkg.contains("packageinstaller", ignoreCase = true) ||
+                        resolvedPkg == "com.android.vending" ||
+                        resolvedPkg == "com.miui.packageinstaller" ||
+                        resolvedPkg == "com.samsung.android.packageinstaller"
+                    if (!isSystemApp || !isInstallerPkg) {
+                        emitStatus("Blocked untrusted installer confirmation intent.")
+                        return
+                    }
+                    confirmIntent.selector = null
+                    confirmIntent.flags = (confirmIntent.flags and
+                        (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                            Intent.FLAG_GRANT_PREFIX_URI_PERMISSION).inv()) or
+                        Intent.FLAG_ACTIVITY_NEW_TASK
                     runCatching { context.startActivity(confirmIntent) }
                         .onFailure { err ->
                             emitStatus("Unable to open system installer confirmation: ${err.message}")

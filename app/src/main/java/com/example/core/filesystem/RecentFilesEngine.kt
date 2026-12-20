@@ -24,20 +24,26 @@ object RecentFilesEngine {
     /**
      * Returns true if a device-indexed file should be excluded from Recent / New Files.
      */
+    private fun isSensitiveTempOrSystemPath(lowerPath: String, lowerName: String): Boolean {
+        return lowerPath.contains("/android/data/") ||
+            lowerPath.contains("/android/obb/") ||
+            lowerPath.contains("/.openfile_trash/") ||
+            lowerPath.contains("/.thumbnails/") ||
+            lowerPath.contains("/oflock_unlocked/") ||
+            lowerPath.contains("/pdf_unlocked/") ||
+            lowerPath.contains("/protected_cache/") ||
+            lowerName.startsWith(".trashed-") ||
+            lowerName.startsWith(".pending-")
+    }
+
     fun isExcludedFromDeviceRecent(ref: FileReference, showHidden: Boolean): Boolean {
         if (ref.isDirectory) return true
         val normalizedPath = ref.uriOrPath.replace('\\', '/')
         val lowerPath = normalizedPath.lowercase()
         val lowerName = ref.displayName.lowercase()
 
-        // Always exclude internal app caches, trash folders, and Android pending/trashed placeholders
-        if (lowerPath.contains("/android/data/") ||
-            lowerPath.contains("/android/obb/") ||
-            lowerPath.contains("/.openfile_trash/") ||
-            lowerPath.contains("/.thumbnails/") ||
-            lowerName.startsWith(".trashed-") ||
-            lowerName.startsWith(".pending-")
-        ) {
+        // Always exclude internal app caches, unlocked temp folders, trash folders, and Android pending/trashed placeholders
+        if (isSensitiveTempOrSystemPath(lowerPath, lowerName)) {
             return true
         }
         if (!showHidden && (ref.isHidden || ref.displayName.startsWith(".") || isPathInsideHiddenDirectory(normalizedPath))) {
@@ -78,6 +84,8 @@ object RecentFilesEngine {
         // 1. Add opened files first with their exact lastAccessedAt metadata
         for ((ref, accessedAt) in openedFiles) {
             if (ref.isDirectory) continue
+            val lowerOpenedPath = ref.uriOrPath.replace('\\', '/').lowercase()
+            if (isSensitiveTempOrSystemPath(lowerOpenedPath, ref.displayName.lowercase())) continue
             if (!showHidden && (ref.isHidden || ref.displayName.startsWith(".") || isPathInsideHiddenDirectory(ref.uriOrPath))) {
                 continue
             }

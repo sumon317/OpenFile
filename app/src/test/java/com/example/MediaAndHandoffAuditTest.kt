@@ -155,15 +155,18 @@ class MediaAndHandoffAuditTest {
     @Test
     fun appManagerEngine_apkStagingUsesCachePathAndExternalIntentGrantsClipData() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val tempDir = File(app.cacheDir, "handoff_audit_test").apply { mkdirs() }
-        val apkFile = File(tempDir, "Test App (v1).apk").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
-        val pdfFile = File(tempDir, "Report 2026.pdf").apply { writeText("%PDF-1.4") }
+        // Use the same cache subdirs the app stages into: the app-private file guard
+        // intentionally rejects arbitrary app-private paths.
+        val apkDir = File(app.cacheDir, "apk_install").apply { mkdirs() }
+        val shareDir = File(app.cacheDir, "shared_open").apply { mkdirs() }
+        val apkFile = File(apkDir, "Test App (v1).apk").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val pdfFile = File(shareDir, "Report 2026.pdf").apply { writeText("%PDF-1.4") }
         try {
             val apkUri = AppManagerEngine.resolveApkUriForSystemInstaller(app, apkFile)
             assertNotNull(apkUri)
             assertTrue(
-                "APK URI should be staged under cache_files for reliable OEM PackageInstaller handoff: $apkUri",
-                apkUri.toString().contains("cache_files") && apkUri.toString().contains("apk_install")
+                "APK URI should be staged under the app cache apk_install root for reliable OEM PackageInstaller handoff: $apkUri",
+                apkUri.toString().contains("fileprovider") && apkUri.toString().contains("apk_install")
             )
 
             val pdfUri = AppManagerEngine.resolveShareableUri(app, pdfFile)
@@ -189,7 +192,8 @@ class MediaAndHandoffAuditTest {
             assertEquals(Intent.ACTION_CHOOSER, chooserIntent.action)
             assertTrue((chooserIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
         } finally {
-            tempDir.deleteRecursively()
+            apkFile.delete()
+            pdfFile.delete()
         }
     }
 

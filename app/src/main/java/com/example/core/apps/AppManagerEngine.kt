@@ -252,7 +252,7 @@ class AppManagerEngine(
 
             if (sourceApks.size == 1) {
                 val out = File(targetDir, "$baseName.apk")
-                val tmp = File(targetDir, ".$baseName.apk.tmp")
+                val tmp = File(targetDir, ".${baseName}_${java.util.UUID.randomUUID().toString().take(8)}.apk.tmp")
                 try {
                     sourceApks.first().copyTo(tmp, overwrite = true)
                     if (out.exists()) out.delete()
@@ -267,7 +267,7 @@ class AppManagerEngine(
                 listOf(out)
             } else {
                 val out = File(targetDir, "$baseName.apks")
-                val tmp = File(targetDir, ".$baseName.apks.tmp")
+                val tmp = File(targetDir, ".${baseName}_${java.util.UUID.randomUUID().toString().take(8)}.apks.tmp")
                 try {
                     ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zip ->
                         // Split APKs are already zip-compressed; avoid burning CPU re-deflating.
@@ -300,18 +300,27 @@ class AppManagerEngine(
     suspend fun stageApkFromReference(item: FileReference): File = withContext(Dispatchers.IO) {
         val localBacking = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }?.let(::File)
         if (localBacking != null && localBacking.exists() && localBacking.isFile && localBacking.length() > 0L) {
+            if (isBlockedAppPrivateFile(context, localBacking)) {
+                throw SecurityException("Refusing to stage APK from app-private directory.")
+            }
             return@withContext localBacking
         }
         if (item.providerType == ProviderType.LOCAL) {
             val directFile = File(item.uriOrPath)
             if (directFile.exists() && directFile.isFile && directFile.length() > 0L) {
+                if (isBlockedAppPrivateFile(context, directFile)) {
+                    throw SecurityException("Refusing to stage APK from app-private directory.")
+                }
                 return@withContext directFile
             }
         }
         val uri = Uri.parse(item.uriOrPath)
         val uriPath = uri.path
-        if (uri.scheme == "file" && !uriPath.isNullOrBlank()) {
+        if (uri.scheme.equals("file", ignoreCase = true) && !uriPath.isNullOrBlank()) {
             val schemeFile = File(uriPath)
+            if (isBlockedAppPrivateFile(context, schemeFile)) {
+                throw SecurityException("Refusing to stage APK from app-private directory.")
+            }
             if (schemeFile.exists() && schemeFile.isFile && schemeFile.length() > 0L) {
                 return@withContext schemeFile
             }
@@ -320,14 +329,32 @@ class AppManagerEngine(
         val safeName = item.displayName
             .ifBlank { "staged_package.apk" }
             .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .trimStart('.')
+            .take(100)
             .let { if (it.lowercase().endsWith(".apk")) it else "$it.apk" }
-        val stagedFile = File(cacheDir, "${System.currentTimeMillis()}_$safeName")
+        val stagedFile = File(cacheDir, "${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
         val inputStream = context.contentResolver.openInputStream(uri)
             ?: throw IllegalStateException("Cannot open APK stream for ${item.displayName}")
-        inputStream.use { input ->
-            stagedFile.outputStream().use { output ->
-                input.copyTo(output)
+        val maxApkBytes = 500L * 1024L * 1024L
+        try {
+            inputStream.use { input ->
+                stagedFile.outputStream().use { output ->
+                    val buf = ByteArray(64 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read <= 0) break
+                        copied += read
+                        if (copied > maxApkBytes) {
+                            throw SecurityException("APK staging aborted: exceeded maximum allowed size of 500 MB.")
+                        }
+                        output.write(buf, 0, read)
+                    }
+                }
             }
+        } catch (t: Throwable) {
+            runCatching { stagedFile.delete() }
+            throw t
         }
         require(stagedFile.exists() && stagedFile.length() > 0L) {
             "Staged APK file is empty for ${item.displayName}"
@@ -441,7 +468,26 @@ class AppManagerEngine(
          * Resolves a safe `content://` FileProvider URI for sharing or opening [file] with external apps.
          * Never falls back to `Uri.fromFile`, which throws `FileUriExposedException` on Android 7.0+.
          */
+        internal fun isBlockedAppPrivateFile(context: Context, file: File): Boolean {
+            val canonicalFile = runCatching { file.canonicalPath }.getOrNull() ?: return true
+            val dataDir = runCatching { File(context.applicationInfo.dataDir).canonicalPath }.getOrNull() ?: return true
+            val dataPrefix = dataDir.trimEnd(File.separatorChar) + File.separator
+            if (canonicalFile != dataDir && !canonicalFile.startsWith(dataPrefix)) {
+                return false
+            }
+            val allowedCacheSubdirs = listOf("shared_files", "shared_open", "apk_install", "updates", "archive_preview", "opened_externally", "root_staged", "shizuku_staged")
+            val cacheCanonical = runCatching { context.cacheDir.canonicalPath }.getOrNull() ?: return true
+            return allowedCacheSubdirs.none { sub ->
+                val subCanonical = runCatching { File(cacheCanonical, sub).canonicalPath }.getOrNull() ?: return@none false
+                val subPrefix = subCanonical.trimEnd(File.separatorChar) + File.separator
+                canonicalFile == subCanonical || canonicalFile.startsWith(subPrefix)
+            }
+        }
+
         fun resolveShareableUri(context: Context, file: File): Uri {
+            if (isBlockedAppPrivateFile(context, file)) {
+                throw SecurityException("Refusing to share app-private internal file.")
+            }
             val authority = "${context.packageName}.fileprovider"
             return runCatching {
                 FileProvider.getUriForFile(context, authority, file)
@@ -459,6 +505,9 @@ class AppManagerEngine(
         }
 
         private fun stageFileForShareProvider(context: Context, file: File): Uri {
+            if (isBlockedAppPrivateFile(context, file)) {
+                throw SecurityException("Refusing to stage app-private internal file for sharing.")
+            }
             val authority = "${context.packageName}.fileprovider"
             val stagingDir = prepareShareStagingDir(context)
             val safeName = file.name
@@ -466,7 +515,7 @@ class AppManagerEngine(
                 .trimStart('.')
                 .take(100)
                 .ifBlank { "shared_file" }
-            val staged = File(stagingDir, "${System.currentTimeMillis()}_$safeName")
+            val staged = File(stagingDir, "${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}_$safeName")
             if (staged.canonicalFile != file.canonicalFile) {
                 file.copyTo(staged, overwrite = true)
             }
@@ -474,6 +523,9 @@ class AppManagerEngine(
         }
 
         fun resolveApkUriForSystemInstaller(context: Context, apkFile: File): Uri {
+            if (isBlockedAppPrivateFile(context, apkFile)) {
+                throw SecurityException("Refusing to expose app-private file to package installer.")
+            }
             val authority = "${context.packageName}.fileprovider"
             // Always stage into app cache (<cache-path>) with a clean ASCII .apk filename when
             // possible so OEM PackageInstallers (ColorOS, MIUI, OneUI, Pixel Android 14-16)
@@ -491,7 +543,7 @@ class AppManagerEngine(
                         .trimStart('.')
                         .take(80)
                         .ifBlank { "staged_install" }
-                    val staged = File(stagingDir, "${baseSafe}_${apkFile.length()}.apk")
+                    val staged = File(stagingDir, "${baseSafe}_${apkFile.length()}_${apkFile.lastModified()}.apk")
                     if (!staged.exists() || staged.length() != apkFile.length()) {
                         apkFile.copyTo(staged, overwrite = true)
                     }
@@ -540,6 +592,12 @@ class AppManagerEngine(
 
                     val appFlags = activityInfo.applicationInfo?.flags ?: 0
                     val isSystem = (appFlags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+                    // Never hand the user's APK (or a read grant) to an arbitrary third-party
+                    // handler: only system components or packages holding INSTALL_PACKAGES.
+                    val holdsInstallPermission = runCatching {
+                        pm.checkPermission(android.Manifest.permission.INSTALL_PACKAGES, pkg) == PackageManager.PERMISSION_GRANTED
+                    }.getOrDefault(false)
+                    if (!isSystem && !holdsInstallPermission) continue
                     var score = 0
                     if (pkg in KNOWN_SYSTEM_INSTALLER_PACKAGES) score += 1000
                     if (isSystem) score += 500
@@ -628,12 +686,13 @@ class AppManagerEngine(
                 }
             }
 
-            // Explicitly grant read permission to every external candidate so OEM choosers
-            // and PackageInstallers on Android 11-16 never fail reading FileProvider URIs.
-            if (uri.scheme.equals("content", ignoreCase = true)) {
-                externalMatches.mapNotNull { it.activityInfo?.packageName }.distinct().forEach { pkg ->
+            // Rely on ClipData + FLAG_GRANT_READ_URI_PERMISSION on the launched Intent/chooser so
+            // Android grants read access exclusively to the single target app the user selects,
+            // rather than pre-granting persistent URI access to every installed handler.
+            if (uri.scheme.equals("content", ignoreCase = true) && !forceChooser && externalMatches.size == 1) {
+                externalMatches.firstOrNull()?.activityInfo?.packageName?.let { singlePkg ->
                     runCatching {
-                        context.grantUriPermission(pkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        context.grantUriPermission(singlePkg, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                 }
             }
@@ -741,14 +800,12 @@ class AppManagerEngine(
 
             apkUriAttempt.getOrNull()?.let { apkUri ->
                 val candidates = resolveSystemInstallerCandidates(context, apkUri)
-                // Grant read permission to all discovered installer packages upfront
-                candidates.map { it.component.packageName }.distinct().forEach { pkg ->
-                    runCatching {
-                        context.grantUriPermission(pkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                }
                 for (candidate in candidates) {
+                    val targetPkg = candidate.component.packageName
                     val attempt = runCatching {
+                        runCatching {
+                            context.grantUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
                         val installIntent = buildTargetedInstallIntent(
                             action = candidate.action,
                             apkUri = apkUri,
@@ -758,8 +815,11 @@ class AppManagerEngine(
                     }
                     if (attempt.isSuccess) {
                         return@runCatching ApkInstallLaunchOutcome.Launched(
-                            "activity:${candidate.component.packageName}"
+                            "activity:$targetPkg"
                         )
+                    }
+                    runCatching {
+                        context.revokeUriPermission(targetPkg, apkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     lastLaunchError = attempt.exceptionOrNull()
                 }

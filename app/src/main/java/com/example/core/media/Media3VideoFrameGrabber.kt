@@ -111,7 +111,7 @@ object Media3VideoFrameGrabber {
                     player.prepare()
                     player.playWhenReady = true
                 } catch (t: Throwable) {
-                    Log.d(TAG, "Frame grab setup failed for $path: ${t.message}")
+                    Log.d(TAG, "Frame grab setup failed: ${t.javaClass.simpleName}")
                     latch.countDown()
                 }
             }
@@ -119,7 +119,7 @@ object Media3VideoFrameGrabber {
                 latch.await(timeoutMs, TimeUnit.MILLISECONDS)
             }
         } catch (t: Throwable) {
-            Log.d(TAG, "Frame grab failed for $path: ${t.message}")
+            Log.d(TAG, "Frame grab failed: ${t.javaClass.simpleName}")
         } finally {
             val releaseLatch = CountDownLatch(1)
             val postedRelease = handler.post {
@@ -136,7 +136,7 @@ object Media3VideoFrameGrabber {
             runCatching { handlerThread.quitSafely() }
         }
         val result = resultRef.get()
-        Log.d(TAG, if (result != null) "Frame grabbed for $path" else "No frame for $path")
+        Log.d(TAG, if (result != null) "Frame grabbed" else "No frame extracted")
         return result
     }
 

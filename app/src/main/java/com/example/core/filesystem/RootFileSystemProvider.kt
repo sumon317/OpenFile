@@ -50,18 +50,25 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
         return findSuBinary() ?: throw SecurityException("Root (su) binary not found on this device.")
     }
 
-    private fun execSu(command: String, timeoutMs: Long = 10_000L): Pair<Int, String> {
+    private fun execSu(command: String, timeoutMs: Long = 10_000L, maxOutputChars: Int = 4 * 1024 * 1024): Pair<Int, String> {
         val su = requireSuBinary()
         val process = ProcessBuilder(su, "-c", command)
             .redirectErrorStream(true)
             .start()
-        val output = StringBuilder()
+        val output = StringBuffer()
         val readerThread = Thread {
             runCatching {
                 process.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
+                    for (line in lines) {
+                        if (output.length >= maxOutputChars) break
                         if (output.isNotEmpty()) output.append('\n')
-                        output.append(line)
+                        val remaining = maxOutputChars - output.length
+                        if (line.length <= remaining) {
+                            output.append(line)
+                        } else {
+                            output.append(line, 0, remaining)
+                            break
+                        }
                     }
                 }
             }
@@ -185,7 +192,9 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
             val srcPath = validateShellPath(normalizeRootPath(target.uriOrPath))
             val parentPath = if (srcPath.lastIndexOf('/') <= 0) "/" else srcPath.substringBeforeLast('/')
             val destPath = if (parentPath == "/") "/$sanitized" else "$parentPath/$sanitized"
-            val (code, out) = execSu("mv -f -- ${shellSingleQuote(srcPath)} ${shellSingleQuote(destPath)}")
+            val qSrc = shellSingleQuote(srcPath)
+            val qDst = shellSingleQuote(destPath)
+            val (code, out) = execSu("if [ -e $qDst ] || [ -L $qDst ]; then echo 'Destination already exists'; exit 17; fi; mv -- $qSrc $qDst")
             if (code != 0) {
                 throw IOException("Root rename failed: ${out.ifBlank { "exit $code" }}")
             }
@@ -216,6 +225,10 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
         runCatching {
             val su = requireSuBinary()
             val path = validateShellPath(normalizeRootPath(target.uriOrPath))
+            val (linkCode, _) = execSu("test -L ${shellSingleQuote(path)}")
+            if (linkCode == 0) {
+                throw SecurityException("Refusing to read symbolic link as root: '$path'")
+            }
             val process = ProcessBuilder(su, "-c", "cat -- ${shellSingleQuote(path)}")
                 .start()
             object : FilterInputStream(process.inputStream) {
@@ -241,6 +254,10 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
             val sanitized = LocalFileSystemProvider.sanitizeFileName(fileName)
             val parentPath = validateShellPath(normalizeRootPath(parent.uriOrPath))
             val targetPath = if (parentPath == "/") "/$sanitized" else "$parentPath/$sanitized"
+            val (linkCode, _) = execSu("test -L ${shellSingleQuote(targetPath)}")
+            if (linkCode == 0) {
+                throw SecurityException("Refusing to write through symbolic link as root: '$targetPath'")
+            }
             val redirectOp = if (append) ">>" else ">"
             val process = ProcessBuilder(su, "-c", "cat $redirectOp ${shellSingleQuote(targetPath)}")
                 .redirectErrorStream(true)
@@ -279,7 +296,8 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
     override suspend fun exists(parent: FileReference, childName: String): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val parentPath = validateShellPath(normalizeRootPath(parent.uriOrPath))
-            val targetPath = if (parentPath == "/") "/$childName" else "$parentPath/$childName"
+            val safeChild = LocalFileSystemProvider.sanitizeFileName(childName)
+            val targetPath = if (parentPath == "/") "/$safeChild" else "$parentPath/$safeChild"
             val (code, _) = execSu("test -e ${shellSingleQuote(targetPath)}")
             code == 0
         }.getOrDefault(false)
@@ -291,31 +309,48 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
         maxBytes: Long = 256L * 1024L * 1024L
     ): File? = withContext(Dispatchers.IO) {
         runCatching {
-            val dir = File(context.cacheDir, cacheSubDir).apply { mkdirs() }
+            val safeSubDir = LocalFileSystemProvider.sanitizeFileName(cacheSubDir)
+            val cacheRootPrefix = context.cacheDir.canonicalPath.trimEnd(File.separatorChar) + File.separator
+            val dir = File(context.cacheDir, safeSubDir).apply { mkdirs() }
+            if (!dir.canonicalPath.startsWith(cacheRootPrefix)) {
+                throw SecurityException("Staging directory escapes app cache.")
+            }
             val safeName = target.displayName
                 .replace(Regex("[^a-zA-Z0-9._-]"), "_")
                 .trimStart('.')
                 .take(80)
                 .ifBlank { "root_file" }
-            val keyHash = "${target.uriOrPath}|${target.sizeBytes}|${target.lastModifiedEpochMs}".hashCode()
-            val outFile = File(dir, "${keyHash}_$safeName")
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest("${target.uriOrPath}|${target.sizeBytes}|${target.lastModifiedEpochMs}".toByteArray(Charsets.UTF_8))
+                .take(16).joinToString("") { "%02x".format(it) }
+            val outFile = File(dir, "${digest}_$safeName")
             if (outFile.exists() && outFile.length() > 0L && (target.sizeBytes <= 0L || outFile.length() == target.sizeBytes)) {
                 return@runCatching outFile
             }
+            val tmpFile = File(dir, ".${digest}_${java.util.UUID.randomUUID().toString().take(8)}.tmp")
             var copied = 0L
-            openInputStream(target).getOrThrow().use { input ->
-                outFile.outputStream().use { output ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read < 0) break
-                        copied += read
-                        if (copied > maxBytes) {
-                            throw IOException("File exceeds staging limit (${maxBytes / (1024 * 1024)} MB)")
+            try {
+                openInputStream(target).getOrThrow().use { input ->
+                    tmpFile.outputStream().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read < 0) break
+                            copied += read
+                            if (copied > maxBytes) {
+                                throw IOException("File exceeds staging limit (${maxBytes / (1024 * 1024)} MB)")
+                            }
+                            output.write(buf, 0, read)
                         }
-                        output.write(buf, 0, read)
                     }
                 }
+                if (!tmpFile.renameTo(outFile)) {
+                    tmpFile.copyTo(outFile, overwrite = true)
+                    tmpFile.delete()
+                }
+            } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
+                throw t
             }
             if (outFile.exists()) outFile else null
         }.getOrNull()
@@ -331,8 +366,16 @@ class RootFileSystemProvider(private val context: Context) : VirtualFileSystemPr
         )
 
         fun normalizeRootPath(path: String): String {
-            val norm = path.replace('\\', '/').trimEnd('/')
-            return if (norm.isEmpty()) "/" else if (norm.startsWith("/")) norm else "/$norm"
+            val raw = path.replace('\\', '/')
+            val stack = ArrayDeque<String>()
+            for (seg in raw.split('/')) {
+                when {
+                    seg.isEmpty() || seg == "." -> Unit
+                    seg == ".." -> if (stack.isNotEmpty()) stack.removeLast()
+                    else -> stack.addLast(seg)
+                }
+            }
+            return if (stack.isEmpty()) "/" else "/" + stack.joinToString("/")
         }
 
         fun validateShellPath(path: String): String {

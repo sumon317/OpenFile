@@ -425,7 +425,7 @@ object PhotoCollageEngine {
 
         var sample = 1
         val maxSide = max(bounds.outWidth, bounds.outHeight)
-        while (maxSide / (sample * 2) >= maxDimPx) sample *= 2
+        while (maxSide / sample > maxDimPx) sample *= 2
 
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
@@ -451,7 +451,7 @@ object PhotoCollageEngine {
 
         var sample = 1
         val maxSide = max(bounds.outWidth, bounds.outHeight)
-        while (maxSide / (sample * 2) >= maxDimPx) sample *= 2
+        while (maxSide / sample > maxDimPx) sample *= 2
 
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
@@ -702,7 +702,7 @@ object PhotoCollageEngine {
             val dir = resolveOutputDirectory(context, outputDir, "OpenFile Collages")
             val timestamp = System.currentTimeMillis()
             val outFile = uniqueFile(dir, "Collage_$timestamp", format.extension)
-            val tmpFile = File(dir, ".tmp_${outFile.name}")
+            val tmpFile = File(dir, ".tmp_${java.util.UUID.randomUUID().toString().take(8)}_${outFile.name}")
             try {
                 FileOutputStream(tmpFile).use { fos ->
                     val ok = bitmap.compress(resolveCompressFormat(format), quality.coerceIn(50, 100), fos)

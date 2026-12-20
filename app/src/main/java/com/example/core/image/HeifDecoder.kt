@@ -37,7 +37,7 @@ class HeifDecoder(
         val decoderSource = if (file != null && file.exists() && file.canRead()) {
             ImageDecoder.createSource(file)
         } else {
-            val bytes = source.source.source().use { it.readByteArray() }
+            val bytes = readBoundedBytes(source.source.source(), MAX_HEIF_BYTES) ?: return@withContext null
             ImageDecoder.createSource(ByteBuffer.wrap(bytes))
         }
 
@@ -59,8 +59,6 @@ class HeifDecoder(
                     )
                 }
             }
-        }.onFailure {
-            android.util.Log.e("HeifDecoder", "HEIF decode failed", it)
         }.getOrNull() ?: return@withContext null
 
         DecodeResult(
@@ -68,6 +66,22 @@ class HeifDecoder(
             isSampled = true
         )
     }
+
+    private fun readBoundedBytes(buffered: okio.BufferedSource, maxBytes: Int): ByteArray? = runCatching {
+        buffered.use { src ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = src.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) return@runCatching null
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
+    }.getOrNull()
 
     private fun looksLikeHeif(): Boolean = runCatching {
         val peeked = source.source.source().peek()
@@ -93,5 +107,6 @@ class HeifDecoder(
 
         /** Cap for requests without an explicit size (e.g. full-screen previews). */
         const val MAX_PREVIEW_EDGE = 2048
+        const val MAX_HEIF_BYTES = 32 * 1024 * 1024
     }
 }

@@ -50,6 +50,7 @@ object SlideMediaCache {
     }
 
     fun getOrDecode(zipFile: File, entryPath: String, targetWidth: Int, targetHeight: Int): Bitmap? {
+        if (com.example.core.document.DocumentFormatDetector.isZipSlipAttempt(entryPath)) return null
         val cacheKey = "${zipFile.absolutePath}::$entryPath"
         val cached = lruCache.get(cacheKey)
         if (cached != null && !cached.isRecycled) return cached
@@ -57,8 +58,12 @@ object SlideMediaCache {
         return try {
             ZipFile(zipFile).use { zip ->
                 val entry = zip.getEntry(entryPath) ?: return null
-                zip.getInputStream(entry).use { stream ->
-                    val bytes = stream.readBytes()
+                val maxBytes = com.example.core.document.DocumentFormatDetector.MAX_MEDIA_ENTRY_BYTES
+                if (entry.size > maxBytes) return null
+                zip.getInputStream(entry).use { rawStream ->
+                    val bytes = com.example.core.document.DocumentFormatDetector
+                        .createSafeBoundedStream(rawStream, maxBytes)
+                        .use { it.readBytes() }
 
                     // Sample size calculation
                     val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -67,7 +72,7 @@ object SlideMediaCache {
                     var sample = 1
                     val reqW = targetWidth.coerceAtLeast(1)
                     val reqH = targetHeight.coerceAtLeast(1)
-                    while (options.outWidth / (sample * 2) >= reqW && options.outHeight / (sample * 2) >= reqH) {
+                    while (options.outWidth / (sample * 2) >= reqW || options.outHeight / (sample * 2) >= reqH) {
                         sample *= 2
                     }
 
@@ -83,6 +88,8 @@ object SlideMediaCache {
                 }
             }
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
     }

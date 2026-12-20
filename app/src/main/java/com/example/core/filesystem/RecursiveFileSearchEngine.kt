@@ -676,6 +676,11 @@ object RecursiveFileSearchEngine {
         cacheTruncated: AtomicBoolean,
         onHitAdded: () -> Unit
     ): Boolean {
+        // Containment checks compare against canonical paths (e.g. /sdcard -> /storage/emulated/0),
+        // otherwise every child under a symlinked root is rejected as escaping.
+        val canonicalRootPath = normalizePath(
+            runCatching { rootDir.canonicalPath }.getOrDefault(rootDir.absolutePath)
+        )
         val visitedCanonicalDirs = ConcurrentHashMap.newKeySet<String>()
         runCatching { rootDir.canonicalPath }.getOrNull()?.let { visitedCanonicalDirs.add(it) }
 
@@ -721,7 +726,7 @@ object RecursiveFileSearchEngine {
             }
 
             if (isDir) {
-                if (!markDirVisitedIfSafe(child, visitedCanonicalDirs)) continue
+                if (!markDirVisitedIfSafe(child, visitedCanonicalDirs, canonicalRootPath)) continue
                 val work = DirWorkItem(
                     dir = child,
                     relativeParentLower = name.lowercase(),
@@ -802,7 +807,7 @@ object RecursiveFileSearchEngine {
                             }
 
                             if (isDir && current.depth < MAX_WALK_DEPTH) {
-                                if (!markDirVisitedIfSafe(child, visitedCanonicalDirs)) continue
+                                if (!markDirVisitedIfSafe(child, visitedCanonicalDirs, canonicalRootPath)) continue
                                 val nextRelParent = if (current.relativeParentLower.isEmpty()) {
                                     name.lowercase()
                                 } else {
@@ -864,7 +869,8 @@ object RecursiveFileSearchEngine {
 
     private fun markDirVisitedIfSafe(
         dir: File,
-        visitedCanonicalDirs: MutableSet<String>
+        visitedCanonicalDirs: MutableSet<String>,
+        rootCanonicalNorm: String
     ): Boolean {
         val isSymlink = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             runCatching { Files.isSymbolicLink(dir.toPath()) }.getOrDefault(false)
@@ -879,6 +885,10 @@ object RecursiveFileSearchEngine {
         val canonical = runCatching { dir.canonicalPath }.getOrNull() ?: return false
         val canonNorm = normalizePath(canonical)
         val dirNorm = normalizePath(dir.absolutePath)
+        val rootNorm = normalizePath(rootCanonicalNorm)
+        if (canonNorm != rootNorm && !canonNorm.startsWith("$rootNorm/")) {
+            return false
+        }
         if (dirNorm == canonNorm || dirNorm.startsWith("$canonNorm/")) {
             return false
         }

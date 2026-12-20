@@ -155,7 +155,7 @@ object FilePasswordEngine {
     private val MAGIC = byteArrayOf(0x4F, 0x46, 0x4C, 0x4B) // "OFLK"
     private const val FORMAT_VERSION: Byte = 1
     private const val FLAG_DIRECTORY: Byte = 1
-    private const val PBKDF2_ITERATIONS = 100_000
+    private const val PBKDF2_ITERATIONS = 600_000
     private const val SALT_BYTES = 16
     private const val NONCE_BYTES = 12
     private const val GCM_TAG_BITS = 128
@@ -297,7 +297,8 @@ object FilePasswordEngine {
                 doc.use { document ->
                     val ap = AccessPermission()
                     val policy = StandardProtectionPolicy(newPassword, newPassword, ap).apply {
-                        encryptionKeyLength = 128
+                        encryptionKeyLength = 256
+                        isPreferAES = true
                     }
                     document.protect(policy)
                     document.save(tempFile)
@@ -646,6 +647,14 @@ object FilePasswordEngine {
     fun cleanupTempUnlockedFiles(cacheDir: File) {
         runCatching { File(cacheDir, "pdf_unlocked").deleteRecursively() }
         runCatching { File(cacheDir, "oflock_unlocked").deleteRecursively() }
+        runCatching { File(cacheDir, "protected_cache").deleteRecursively() }
+        runCatching {
+            cacheDir.listFiles()?.forEach { child ->
+                if (child.name.startsWith("oflock_dir_") || child.name.startsWith("oflock_rekey_")) {
+                    child.deleteRecursively()
+                }
+            }
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -983,6 +992,7 @@ object FilePasswordEngine {
                         zos.closeEntry()
                     }
                     for (child in children) {
+                        if (isSymbolicLinkFile(child)) continue
                         val nextRel = if (relPath.isEmpty()) child.name else "$relPath/${child.name}"
                         addRec(child, nextRel)
                     }
@@ -996,12 +1006,31 @@ object FilePasswordEngine {
         }
     }
 
+    private fun isSymbolicLinkFile(file: File): Boolean {
+        return runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                java.nio.file.Files.isSymbolicLink(file.toPath())
+            } else {
+                val parentCanonical = file.parentFile?.canonicalFile ?: return@runCatching false
+                File(parentCanonical, file.name).canonicalFile != File(parentCanonical, file.name)
+            }
+        }.getOrDefault(false)
+    }
+
     private suspend fun unzipFileSafely(zipFile: File, targetDir: File) {
+        val maxEntries = ArchiveEngine.MAX_EXTRACT_ENTRIES
+        val maxBytes = 16L * 1024L * 1024L * 1024L
+        var entryCount = 0
+        var totalWritten = 0L
         val buffer = ByteArray(64 * 1024)
         ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
                 coroutineContext.ensureActive()
+                entryCount++
+                if (entryCount > maxEntries) {
+                    throw SecurityException("Unlock aborted: container exceeded maximum entry count ($maxEntries).")
+                }
                 val safeTarget = ArchiveEngine.validateSafeTargetFile(targetDir, entry.name)
                 if (entry.isDirectory) {
                     safeTarget.mkdirs()
@@ -1011,6 +1040,10 @@ object FilePasswordEngine {
                         var r = zis.read(buffer)
                         while (r > 0) {
                             coroutineContext.ensureActive()
+                            totalWritten += r
+                            if (totalWritten > maxBytes) {
+                                throw SecurityException("Unlock aborted: container exceeded maximum safe uncompressed size.")
+                            }
                             out.write(buffer, 0, r)
                             r = zis.read(buffer)
                         }
@@ -1051,8 +1084,11 @@ object FilePasswordEngine {
     }
 
     private fun atomicReplace(sourceTemp: File, destination: File) {
+        if (isSymbolicLinkFile(destination)) {
+            throw SecurityException("Refusing to overwrite symbolic link destination: ${destination.name}")
+        }
         if (destination.exists()) {
-            val backup = File(destination.parentFile, ".${destination.name}.bak_${UUID.randomUUID().toString().take(4)}")
+            val backup = File(destination.parentFile, ".${destination.name}.bak_${UUID.randomUUID().toString().replace("-", "").take(12)}")
             val movedOld = destination.renameTo(backup)
             if (sourceTemp.renameTo(destination)) {
                 if (movedOld) runCatching { backup.delete() }

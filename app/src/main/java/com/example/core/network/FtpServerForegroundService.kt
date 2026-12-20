@@ -234,6 +234,7 @@ class FtpServerForegroundService : Service() {
             .setContentTitle(getString(R.string.ftp_notification_title))
             .setContentText("ftp://$ip:$port/ ($modeText)")
             .setOngoing(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(openPending)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,

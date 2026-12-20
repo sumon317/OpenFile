@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
             else -> initialPreset.previewSurfaceLight.toInt()
         }
         window.decorView.setBackgroundColor(bgColor)
+        window.decorView.filterTouchesWhenObscured = true
         super.onCreate(savedInstanceState)
         window.setFlags(
             WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
@@ -149,6 +150,17 @@ class MainActivity : ComponentActivity() {
         }
 
         val targetUri = uris.firstOrNull() ?: return
+
+        val scheme = targetUri.scheme?.lowercase(java.util.Locale.ROOT)
+        if (scheme != "content" && scheme != "file") {
+            viewModel.showStatus("Unsupported external URI scheme.")
+            return
+        }
+
+        if (isSelfFileProviderUri(targetUri, packageName)) {
+            viewModel.showStatus("Access to protected app-internal files is not permitted.")
+            return
+        }
 
         lifecycleScope.launch(Dispatchers.IO) {
             var name = "Document"
@@ -356,6 +368,21 @@ class MainActivity : ComponentActivity() {
 
         @Volatile
         private var imageLoaderConfigured = false
+
+        internal fun isSelfFileProviderAuthority(
+            scheme: String?,
+            authority: String?,
+            ownPackageName: String
+        ): Boolean {
+            if (!scheme.equals("content", ignoreCase = true)) return false
+            if (authority.isNullOrBlank() || ownPackageName.isBlank()) return false
+            val hostAuthority = authority.substringAfterLast('@').trim()
+            return hostAuthority.equals("$ownPackageName.fileprovider", ignoreCase = true)
+        }
+
+        internal fun isSelfFileProviderUri(uri: Uri, ownPackageName: String): Boolean {
+            return isSelfFileProviderAuthority(uri.scheme, uri.authority, ownPackageName)
+        }
 
         private fun isGenericMime(mime: String?): Boolean {
             if (mime.isNullOrBlank()) return true

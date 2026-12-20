@@ -43,9 +43,29 @@ object BatchRenameEngine {
      * each other or with existing files outside the batch - colliding names get a
      * ` (1)`, ` (2)` … suffix.
      */
+    internal fun sanitizeSegment(raw: String, fallback: String): String {
+        val cleaned = raw
+            .trim()
+            .replace('\u0000', '_')
+            .replace('/', '_')
+            .replace('\\', '_')
+            .replace("..", "_")
+            .filter { ch -> ch >= ' ' && ch != '\u007F' }
+            .trim()
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") fallback else cleaned
+    }
+
+    private fun verifySameParentDir(parent: File, candidate: File) {
+        val parentCanon = parent.canonicalFile.path
+        val candParentCanon = candidate.canonicalFile.parentFile?.canonicalFile?.path
+        if (candParentCanon != parentCanon) {
+            throw SecurityException("Batch rename target escapes source directory: '${candidate.name}'")
+        }
+    }
+
     fun buildPlan(files: List<File>, request: BatchRenameRequest): List<BatchRenameItem> {
         if (files.isEmpty()) return emptyList()
-        val base = request.baseName.trim().ifBlank { "file" }
+        val base = sanitizeSegment(request.baseName, fallback = "file")
         val padding = request.padding.coerceIn(1, 6)
         val sourcePaths = files.mapNotNull { runCatching { it.canonicalPath }.getOrNull() }.toSet()
         val usedTargets = HashSet<String>()
@@ -55,14 +75,15 @@ object BatchRenameEngine {
             val number = request.startNumber + index
             val numbered = "$base${number.toString().padStart(padding, '0')}"
             val extension = if (request.keepExtension) {
-                source.extension
+                sanitizeSegment(source.extension, fallback = "")
             } else {
-                request.newExtension.trim().removePrefix(".")
+                sanitizeSegment(request.newExtension.trim().removePrefix("."), fallback = "")
             }
             val fileName = if (extension.isBlank()) numbered else "$numbered.$extension"
 
             val parent = source.parentFile ?: File("/")
             var candidate = File(parent, fileName)
+            verifySameParentDir(parent, candidate)
             var suffix = 1
             while (true) {
                 val candidatePath = runCatching { candidate.canonicalPath }.getOrNull()
@@ -80,6 +101,7 @@ object BatchRenameEngine {
                     (request.replaceOriginal || !isSelfTarget)
                 if (allowed) break
                 candidate = File(parent, "${numbered}_$suffix" + if (extension.isBlank()) "" else ".$extension")
+                verifySameParentDir(parent, candidate)
                 suffix++
             }
             usedTargets += runCatching { candidate.canonicalPath }.getOrDefault(candidate.absolutePath)
@@ -101,6 +123,12 @@ object BatchRenameEngine {
             runCatching { it.source.canonicalPath != it.target.canonicalPath }.getOrDefault(true)
         }
         if (effective.isEmpty()) return@withContext BatchRenameResult(0, emptyList())
+
+        // Defense-in-depth: validate containment of every item in execute() as well.
+        for (item in effective) {
+            val parent = item.source.parentFile ?: throw SecurityException("Missing source parent directory")
+            verifySameParentDir(parent, item.target)
+        }
 
         if (!replaceOriginal) {
             val failures = mutableListOf<String>()
@@ -134,24 +162,43 @@ object BatchRenameEngine {
         var renamed = 0
 
         if (needsStaging) {
-            val staged = ArrayList<Pair<File, File>>(effective.size)
-            for (item in effective) {
-                coroutineContext.ensureActive()
-                val temp = File(item.source.parentFile, ".openfile_rename_${System.nanoTime()}_${item.source.name}")
-                if (runCatching { item.source.renameTo(temp) }.getOrDefault(false)) {
-                    staged += temp to item.target
-                } else {
-                    failures += "${item.source.name}: could not stage"
+            val staged = ArrayList<Triple<File, File, File>>(effective.size)
+            try {
+                for (item in effective) {
+                    coroutineContext.ensureActive()
+                    val temp = File(item.source.parentFile, ".openfile_rename_${System.nanoTime()}_${item.source.name}")
+                    if (runCatching { item.source.renameTo(temp) }.getOrDefault(false)) {
+                        staged += Triple(item.source, temp, item.target)
+                    } else {
+                        failures += "${item.source.name}: could not stage"
+                    }
                 }
-            }
-            for ((temp, target) in staged) {
-                coroutineContext.ensureActive()
-                if (runCatching { temp.renameTo(target) }.getOrDefault(false)) renamed++ else failures += "${temp.name}: could not rename to ${target.name}"
+                for ((orig, temp, target) in staged) {
+                    coroutineContext.ensureActive()
+                    val moved = runCatching {
+                        if (target.exists()) false else temp.renameTo(target)
+                    }.getOrDefault(false)
+                    if (moved) {
+                        renamed++
+                    } else {
+                        // Roll back staged temp file to original location on failure
+                        runCatching { if (temp.exists() && !orig.exists()) temp.renameTo(orig) }
+                        failures += "${orig.name}: could not rename to ${target.name}"
+                    }
+                }
+            } catch (t: Throwable) {
+                for ((orig, temp, _) in staged) {
+                    runCatching { if (temp.exists() && !orig.exists()) temp.renameTo(orig) }
+                }
+                throw t
             }
         } else {
             for (item in effective) {
                 coroutineContext.ensureActive()
-                if (runCatching { item.source.renameTo(item.target) }.getOrDefault(false)) {
+                val moved = runCatching {
+                    if (item.target.exists()) false else item.source.renameTo(item.target)
+                }.getOrDefault(false)
+                if (moved) {
                     renamed++
                 } else {
                     failures += "${item.source.name}: rename failed"

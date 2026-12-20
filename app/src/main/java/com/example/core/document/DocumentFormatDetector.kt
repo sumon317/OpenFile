@@ -235,7 +235,9 @@ object DocumentFormatDetector {
      */
     fun createSafeBoundedStream(
         rawStream: InputStream,
-        maxBytes: Long = MAX_XML_ENTRY_BYTES
+        maxBytes: Long = MAX_XML_ENTRY_BYTES,
+        cumulativeCounter: java.util.concurrent.atomic.AtomicLong? = null,
+        maxTotalBytes: Long = MAX_TOTAL_DECOMPRESSED_BYTES
     ): InputStream {
         return object : BufferedInputStream(rawStream) {
             private var totalRead = 0L
@@ -244,7 +246,7 @@ object DocumentFormatDetector {
                 val b = super.read()
                 if (b != -1) {
                     totalRead++
-                    checkLimit()
+                    checkLimit(1L)
                 }
                 return b
             }
@@ -253,14 +255,17 @@ object DocumentFormatDetector {
                 val count = super.read(b, off, len)
                 if (count > 0) {
                     totalRead += count
-                    checkLimit()
+                    checkLimit(count.toLong())
                 }
                 return count
             }
 
-            private fun checkLimit() {
+            private fun checkLimit(delta: Long) {
                 if (totalRead > maxBytes) {
                     throw IllegalStateException("Decompressed entry exceeded safe threshold of ${maxBytes / (1024 * 1024)} MB")
+                }
+                if (cumulativeCounter != null && cumulativeCounter.addAndGet(delta) > maxTotalBytes) {
+                    throw IllegalStateException("Document exceeded total decompressed budget of ${maxTotalBytes / (1024 * 1024)} MB")
                 }
             }
         }

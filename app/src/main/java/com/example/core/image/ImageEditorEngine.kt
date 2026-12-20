@@ -990,7 +990,7 @@ object ImageEditorEngine {
         if (rawMax <= 0) return null
 
         var sample = 1
-        while (rawMax / (sample * 2) >= maxDim) {
+        while (rawMax / sample > maxDim) {
             sample *= 2
         }
         val opts = BitmapFactory.Options().apply {

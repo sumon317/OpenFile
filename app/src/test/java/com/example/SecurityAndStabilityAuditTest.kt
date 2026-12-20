@@ -157,7 +157,7 @@ class SecurityAndStabilityAuditTest {
     fun testAppUpdateEngineTrustsOnlyHttpsGitHubReleaseHosts() {
         assertTrue(
             AppUpdateEngine.isTrustedReleaseDownloadUrl(
-                "https://github.com/dinkarkohli/openfile-manager/releases/download/v2.2.12/OpenFile-v2.2.12.apk"
+                "https://github.com/sumon317/OpenFile/releases/download/v2.2.12/OpenFile-v2.2.12.apk"
             )
         )
         assertTrue(
@@ -168,7 +168,7 @@ class SecurityAndStabilityAuditTest {
         // Reject cleartext HTTP, arbitrary hosts, lookalike domains, and userinfo spoofing
         assertFalse(
             AppUpdateEngine.isTrustedReleaseDownloadUrl(
-                "http://github.com/dinkarkohli/openfile-manager/releases/download/v2.2.12/OpenFile.apk"
+                "http://github.com/sumon317/OpenFile/releases/download/v2.2.12/OpenFile.apk"
             )
         )
         assertFalse(

@@ -239,22 +239,36 @@ object ChecksumAndDuplicateEngine {
 
         for ((sizeBytes, group) in sizeGroups) {
             coroutineContext.ensureActive()
+            // Skip symbolic links and deduplicate by canonical path so a symlink is never flagged as a duplicate of its target
+            val seenCanonPaths = HashSet<String>()
+            val uniqueGroup = group.filter { ref ->
+                val file = File(ref.uriOrPath)
+                val isSymlink = runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                        java.nio.file.Files.isSymbolicLink(file.toPath())
+                    } else false
+                }.getOrDefault(false)
+                if (isSymlink) return@filter false
+                val canon = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+                seenCanonPaths.add(canon)
+            }
+            if (uniqueGroup.size < 2) continue
             // Stage 1: Fast partial fingerprint for local files (parallelized across worker permits)
             val fingerprintedPairs = coroutineScope {
-                group.map { ref ->
+                uniqueGroup.map { ref ->
                     async {
                         semaphore.withPermit {
                             coroutineContext.ensureActive()
                             val file = File(ref.uriOrPath)
                             val fp = if (file.exists() && file.canRead()) {
-                                runCatching { computeHeadTailFingerprint(file) }.getOrDefault("full_required")
+                                runCatching { computeHeadTailFingerprint(file) }.getOrNull()
                             } else {
-                                "full_required"
+                                null
                             }
-                            fp to ref
+                            if (fp != null) fp to ref else null
                         }
                     }
-                }.awaitAll()
+                }.awaitAll().filterNotNull()
             }
 
             val partialGroups = fingerprintedPairs

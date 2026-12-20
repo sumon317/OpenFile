@@ -149,7 +149,7 @@ fun NetworkScreen(
     onTrustSshHostKey: (SshHostKeyPrompt) -> Unit,
     onDismissSshPrompt: () -> Unit,
     initialTab: Int = 0,
-    savedFtpPassword: String = "openfile123",
+    savedFtpPassword: String = "",
     onSaveFtpConfig: (Int, Int, Int, String, String, Boolean, Boolean, Boolean, Int, String) -> Unit =
         { port, pStart, pEnd, user, _, anon, write, tls, timeout, root ->
             onUpdateFtpConfig(port, pStart, pEnd, user, anon, write, tls, timeout, root)
@@ -339,7 +339,7 @@ fun NetworkScreen(
 private fun FtpServerControlTab(
     ftpState: FtpServerRuntimeState,
     settings: AppSettingsState,
-    initialPassword: String = "openfile123",
+    initialPassword: String = "",
     onStartFtpServer: (String) -> Unit,
     onStopFtpServer: () -> Unit,
     onUpdateFtpConfig: (Int, Int, Int, String, Boolean, Boolean, Boolean, Int, String) -> Unit,
@@ -1261,9 +1261,9 @@ private fun AddNetworkProfileDialog(
     onSave: (String, String, String, Int, String, String, String, String, Boolean, Boolean) -> Unit
 ) {
     var displayName by remember { mutableStateOf("") }
-    var protocol by remember { mutableStateOf("FTP") }
+    var protocol by remember { mutableStateOf("SFTP") }
     var host by remember { mutableStateOf("127.0.0.1") }
-    var portText by remember { mutableStateOf("2121") }
+    var portText by remember { mutableStateOf("22") }
     var username by remember { mutableStateOf("openfile") }
     var secret by remember { mutableStateOf("") }
     var remotePath by remember { mutableStateOf("/") }

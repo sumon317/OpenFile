@@ -96,7 +96,8 @@ object MediaVisibilityEngine {
                 .filter { it.isDirectory && !it.name.startsWith(".") }
                 .forEach { child ->
                     val key = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
-                    if (seenCanonical.add(key)) {
+                    val rootPrefix = rootKey.trimEnd(File.separatorChar) + File.separator
+                    if ((key == rootKey || key.startsWith(rootPrefix)) && seenCanonical.add(key)) {
                         queue.add(child to depth + 1)
                     }
                 }

@@ -74,7 +74,9 @@ class StorageAnalyzerEngine(
                     if (child.isDirectory) {
                         if (!localProvider.isRestrictedAndroidDirectory(child)) {
                             val childCanonical = runCatching { child.canonicalPath }.getOrNull()
-                            if (childCanonical != null && visitedCanonicalDirs.add(childCanonical)) {
+                            val rootPrefix = rootCanonical.trimEnd(File.separatorChar) + File.separator
+                            val withinRoot = childCanonical != null && (childCanonical == rootCanonical || childCanonical.startsWith(rootPrefix))
+                            if (withinRoot && visitedCanonicalDirs.add(childCanonical!!)) {
                                 stack.add(child)
                             }
                         } else if (child.name.equals("obb", ignoreCase = true)) {

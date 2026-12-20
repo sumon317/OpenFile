@@ -63,6 +63,13 @@ data class TextSearchMatch(
  */
 object DocumentOcrAndTextEngine {
 
+    // Per-page budgets enforced *during* stripper output, before text is materialized.
+    private const val MAX_PAGE_TEXT_CHARS = 1_000_000L
+    private const val MAX_PAGE_WORDS = 20_000
+    private const val MAX_WORD_CHARS = 256
+
+    private class PageTextBudgetExceededException : RuntimeException()
+
     /**
      * Extracts embedded selectable text and word-level normalized bounding boxes from a single
      * 0-indexed [pageIndex] of a PDF file.
@@ -96,12 +103,16 @@ object DocumentOcrAndTextEngine {
             val result = LinkedHashMap<Int, PageTextContent>()
             val doc = if (password.isEmpty()) PDDocument.load(pdfFile) else PDDocument.load(pdfFile, password)
             doc.use { document ->
-                val count = document.numberOfPages
+                val count = document.numberOfPages.coerceAtMost(500)
+                var totalChars = 0L
+                val maxTotalChars = 4_000_000L
                 for (i in 0 until count) {
                     coroutineContext.ensureActive()
                     val pageContent = extractPageFromOpenDocument(document, i)
                     result[i] = pageContent
                     onPageExtracted(pageContent)
+                    totalChars += pageContent.fullText.length
+                    if (totalChars >= maxTotalChars) break
                 }
             }
             result
@@ -126,8 +137,14 @@ object DocumentOcrAndTextEngine {
         val effectiveHeight = if (rotation == 90 || rotation == 270) pageWidth else pageHeight
 
         val capturedWords = mutableListOf<DocumentWordBox>()
+        var pageChars = 0L
         val stripper = object : PDFTextStripper() {
             override fun writeString(text: String?, textPositions: MutableList<TextPosition>?) {
+                if (pageChars >= MAX_PAGE_TEXT_CHARS || capturedWords.size >= MAX_PAGE_WORDS) {
+                    // Abort the stripper instead of materializing an unbounded page.
+                    throw PageTextBudgetExceededException()
+                }
+                pageChars += (text?.length ?: 0).toLong()
                 super.writeString(text, textPositions)
                 if (text.isNullOrBlank() || textPositions.isNullOrEmpty()) return
                 val wordBuilder = StringBuilder()
@@ -143,15 +160,17 @@ object DocumentOcrAndTextEngine {
                         val normT = (minY / effectiveHeight).coerceIn(0f, 0.996f)
                         val normR = (maxX / effectiveWidth).coerceIn((normL + 0.004f).coerceAtMost(1f), 1f)
                         val normB = (maxY / effectiveHeight).coerceIn((normT + 0.004f).coerceAtMost(1f), 1f)
-                        capturedWords.add(
-                            DocumentWordBox(
-                                text = w,
-                                left = normL,
-                                top = normT,
-                                right = normR,
-                                bottom = normB
+                        if (capturedWords.size < MAX_PAGE_WORDS) {
+                            capturedWords.add(
+                                DocumentWordBox(
+                                    text = w,
+                                    left = normL,
+                                    top = normT,
+                                    right = normR,
+                                    bottom = normB
+                                )
                             )
-                        )
+                        }
                     }
                     wordBuilder.clear()
                     minX = Float.MAX_VALUE
@@ -165,7 +184,7 @@ object DocumentOcrAndTextEngine {
                     if (unicode.isBlank()) {
                         flushWord()
                     } else {
-                        wordBuilder.append(unicode)
+                        if (wordBuilder.length < MAX_WORD_CHARS) wordBuilder.append(unicode)
                         val x = tp.xDirAdj
                         val w = tp.widthDirAdj.coerceAtLeast(1f)
                         val h = tp.heightDir.coerceAtLeast(tp.fontSizeInPt.coerceAtLeast(6f))
@@ -184,8 +203,12 @@ object DocumentOcrAndTextEngine {
         stripper.startPage = pageIndex + 1
         stripper.endPage = pageIndex + 1
         val writer = StringWriter()
-        stripper.writeText(document, writer)
-        val fullText = writer.toString().trim()
+        try {
+            stripper.writeText(document, writer)
+        } catch (_: PageTextBudgetExceededException) {
+            // Keep the bounded partial page rather than failing the whole document.
+        }
+        val fullText = writer.toString().trim().take(MAX_PAGE_TEXT_CHARS.toInt())
         return PageTextContent(
             pageIndex = pageIndex,
             fullText = fullText,
@@ -203,11 +226,24 @@ object DocumentOcrAndTextEngine {
         pageIndex: Int = 0
     ): Result<PageTextContent> = withContext(Dispatchers.Default) {
         runCatching {
-            val width = bitmap.width.coerceAtLeast(1).toFloat()
-            val height = bitmap.height.coerceAtLeast(1).toFloat()
+            require(!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+                "Bitmap is unavailable for OCR"
+            }
+            val maxOcrDim = 2048
+            val maxDim = maxOf(bitmap.width, bitmap.height)
+            val ocrBitmap = if (maxDim > maxOcrDim) {
+                val scale = maxOcrDim.toFloat() / maxDim.toFloat()
+                val targetW = (bitmap.width * scale).toInt().coerceAtLeast(1)
+                val targetH = (bitmap.height * scale).toInt().coerceAtLeast(1)
+                Bitmap.createScaledBitmap(bitmap, targetW, targetH, true)
+            } else {
+                bitmap
+            }
+            val width = ocrBitmap.width.coerceAtLeast(1).toFloat()
+            val height = ocrBitmap.height.coerceAtLeast(1).toFloat()
             val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
             try {
-                val inputImage = InputImage.fromBitmap(bitmap, 0)
+                val inputImage = InputImage.fromBitmap(ocrBitmap, 0)
                 val visionText = suspendCancellableCoroutine { cont ->
                     recognizer.process(inputImage)
                         .addOnSuccessListener { result ->
@@ -248,6 +284,9 @@ object DocumentOcrAndTextEngine {
                 )
             } finally {
                 runCatching { recognizer.close() }
+                if (ocrBitmap !== bitmap && !ocrBitmap.isRecycled) {
+                    runCatching { ocrBitmap.recycle() }
+                }
             }
         }
     }
