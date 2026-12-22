@@ -3,20 +3,27 @@ package com.example.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.ImageBitmap
 import com.example.core.media.FolderCollageCache
+import com.example.core.media.DefaultSoundType
 import com.example.core.media.ImageMetadataCache
 import com.example.core.media.MediaDetails
 import com.example.core.media.MediaDetailsEngine
+import com.example.core.media.MediaSetterEngine
 import com.example.core.media.FolderCollageSummary
 import com.example.core.media.FolderCollageTile
 import com.example.core.media.VideoAnimatedFramesCache
 import com.example.core.media.VideoCardMetadata
 import com.example.core.media.VideoMetadataCache
 import com.example.core.media.VideoResumeStore
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.materials.HazeMaterials
 import kotlinx.coroutines.delay
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -28,13 +35,17 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.widget.Toast
 import com.example.core.datastore.MusicPlayerCustomSettings
 import com.example.core.datastore.FolderCollageStyle
 import com.example.core.datastore.FolderCustomization
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -104,6 +115,10 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
@@ -171,9 +186,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -1097,6 +1115,7 @@ fun FileItemGridCard(
     val isVideoFile = !file.isDirectory && extLower in FileCategory.VIDEOS.extensions
     val isVideoMedia = showThumbnails && isVideoFile
     val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
+    val isAudioFile = !file.isDirectory && extLower in FileCategory.AUDIO.extensions
     val isPdfMedia = showThumbnails && showPdfThumbnails && !file.isDirectory && extLower == "pdf"
     val isImageFile = !file.isDirectory && extLower in FileCategory.IMAGES.extensions
     val showRichVideoUi = isVideoFile && richVideoCards && !isSelected
@@ -1132,6 +1151,7 @@ fun FileItemGridCard(
     }
     var showCardOverflowMenu by remember(file.uriOrPath) { mutableStateOf(false) }
     var showMoreOverflowOptions by remember(file.uriOrPath) { mutableStateOf(false) }
+    val cardScope = rememberCoroutineScope()
 
     // Smart folder collage previews (loose files, mixed files+subfolders, 1..4 subfolders, or big empty folder)
     val customFolderPhotos = folderCustomization?.customPhotoPaths.orEmpty()
@@ -1611,6 +1631,73 @@ fun FileItemGridCard(
                                                 onPasswordProtect()
                                             }
                                         )
+                                    }
+                                    if (isImageFile) {
+                                        DropdownMenuItem(
+                                            text = { Text("Set as Home Wallpaper") },
+                                            leadingIcon = { Icon(Icons.Filled.Wallpaper, contentDescription = null) },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                cardScope.launch {
+                                                    val res = MediaSetterEngine.setWallpaper(context, file, lockScreen = false)
+                                                    Toast.makeText(
+                                                        context,
+                                                        res.fold({ "Home screen wallpaper set" }, { "Could not set wallpaper: ${it.message}" }),
+                                                        Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
+                                            }
+                                        )
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                                            DropdownMenuItem(
+                                                text = { Text("Set as Lock Screen Wallpaper") },
+                                                leadingIcon = { Icon(Icons.Filled.Wallpaper, contentDescription = null) },
+                                                onClick = {
+                                                    showCardOverflowMenu = false
+                                                    cardScope.launch {
+                                                        val res = MediaSetterEngine.setWallpaper(context, file, lockScreen = true)
+                                                        Toast.makeText(
+                                                            context,
+                                                            res.fold({ "Lock screen wallpaper set" }, { "Could not set wallpaper: ${it.message}" }),
+                                                            Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                    if (isAudioFile) {
+                                        DefaultSoundType.entries.forEach { soundType ->
+                                            val soundIcon = when (soundType) {
+                                                DefaultSoundType.RINGTONE -> Icons.Filled.MusicNote
+                                                DefaultSoundType.NOTIFICATION -> Icons.Filled.Notifications
+                                                DefaultSoundType.ALARM -> Icons.Filled.Alarm
+                                            }
+                                            DropdownMenuItem(
+                                                text = { Text("Set as ${soundType.label}") },
+                                                leadingIcon = { Icon(soundIcon, contentDescription = null) },
+                                                onClick = {
+                                                    showCardOverflowMenu = false
+                                                    if (MediaSetterEngine.needsWriteSettings(context)) {
+                                                        Toast.makeText(
+                                                            context,
+                                                            "Allow OpenFile to modify system settings, then try again",
+                                                            Toast.LENGTH_LONG
+                                                        ).show()
+                                                        MediaSetterEngine.openWriteSettingsPermission(context)
+                                                    } else {
+                                                        cardScope.launch {
+                                                            val res = MediaSetterEngine.setDefaultSound(context, file, soundType)
+                                                            Toast.makeText(
+                                                                context,
+                                                                res.fold({ "${soundType.label} set" }, { "Could not set ${soundType.label}: ${it.message}" }),
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    }
+                                                }
+                                            )
+                                        }
                                     }
                                     if (onToggleNoMedia != null && file.isDirectory) {
                                         DropdownMenuItem(
@@ -2318,6 +2405,7 @@ fun FilePreviewScreen(
     onTogglePdfPageWiseZoom: ((Boolean) -> Unit)? = null,
     dictionaryEngine: DictionaryEngine? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
+    onOpenProperties: ((FileReference) -> Unit)? = null,
     onImageEdited: ((File, Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -2669,6 +2757,18 @@ fun FilePreviewScreen(
                                         )
                                     }
 
+                                    if (onOpenProperties != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Properties") },
+                                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onOpenProperties(file)
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_properties")
+                                        )
+                                    }
+
                                     // Dictionary lookup only makes sense where text selection applies
                                     // (PDF/text/documents) - not in the image or media viewer (#29).
                                     if (dictionaryEngine != null && !isImageOrDarkMedia) {
@@ -2725,7 +2825,12 @@ fun FilePreviewScreen(
                                 editorInitialTab = ImageEditorTab.FILTERS
                                 editorAutoRunBgRemoval = false
                                 isEditingImage = true
-                            }
+                            },
+                            isFavorite = isFavorite,
+                            onToggleFavorite = onToggleFavorite?.let { toggle -> { toggle(file) } },
+                            onOpenProperties = if (state.archiveContext == null) {
+                                onOpenProperties?.let { open -> { open(file) } }
+                            } else null
                         )
                     }
                     isPdf -> {
@@ -2960,10 +3065,14 @@ private fun ImagePagerPreview(
     onActiveImageChanged: ((FileReference, File?) -> Unit)? = null,
     onToggleImmersive: (() -> Unit)? = null,
     showFloatingActions: Boolean = false,
-    onEditImage: (() -> Unit)? = null
+    onEditImage: (() -> Unit)? = null,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    onOpenProperties: (() -> Unit)? = null
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
     val pagerScope = rememberCoroutineScope()
+    val hazeState = remember { HazeState() }
 
     val archiveContext = state.archiveContext
     if (archiveContext != null) {
@@ -3001,6 +3110,7 @@ private fun ImagePagerPreview(
                 beyondViewportPageCount = 1,
                 modifier = Modifier
                     .fillMaxSize()
+                    .hazeSource(hazeState)
                     .testTag("archive_image_pager")
             ) { page ->
                 val entry = entries[page]
@@ -3058,6 +3168,7 @@ private fun ImagePagerPreview(
             ImageViewerFloatingBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 visible = showFloatingActions,
+                hazeState = hazeState,
                 canGoPrevious = pagerState.currentPage > 0,
                 canGoNext = pagerState.currentPage < entries.size - 1,
                 onPrevious = {
@@ -3110,6 +3221,7 @@ private fun ImagePagerPreview(
                 beyondViewportPageCount = 1,
                 modifier = Modifier
                     .fillMaxSize()
+                    .hazeSource(hazeState)
                     .testTag("folder_image_pager")
             ) { page ->
                 val f = images[page]
@@ -3129,6 +3241,7 @@ private fun ImagePagerPreview(
             ImageViewerFloatingBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 visible = showFloatingActions,
+                hazeState = hazeState,
                 canGoPrevious = pagerState.currentPage > 0,
                 canGoNext = pagerState.currentPage < images.size - 1,
                 onPrevious = {
@@ -3141,69 +3254,152 @@ private fun ImagePagerPreview(
                         pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(images.size - 1))
                     }
                 },
-                onEdit = onEditImage
+                onEdit = onEditImage,
+                isFavorite = isFavorite,
+                onToggleFavorite = onToggleFavorite,
+                onOpenProperties = onOpenProperties
             )
         }
     }
 }
 
 /**
- * Floating bottom action bar for the image viewer (#30): quick Edit access plus
- * previous/next navigation, synced with the viewer chrome (hidden in immersive mode).
+ * Floating glass action bar for the image viewer (#30): quick Edit access, favorite and
+ * properties plus previous/next navigation, synced with the viewer chrome (hidden in
+ * immersive mode). Follows the M3 floating toolbar pattern: fully rounded container,
+ * round icon buttons and a highlighted primary action, with live Haze backdrop blur.
  */
 @Composable
 private fun ImageViewerFloatingBar(
     modifier: Modifier = Modifier,
     visible: Boolean = true,
+    hazeState: HazeState? = null,
     canGoPrevious: Boolean = false,
     canGoNext: Boolean = false,
     onPrevious: () -> Unit = {},
     onNext: () -> Unit = {},
-    onEdit: (() -> Unit)? = null
+    onEdit: (() -> Unit)? = null,
+    isFavorite: Boolean = false,
+    onToggleFavorite: (() -> Unit)? = null,
+    onOpenProperties: (() -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
         exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
-        modifier = modifier.padding(bottom = 24.dp)
+        modifier = modifier.padding(bottom = 20.dp)
     ) {
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = Color.Black.copy(alpha = 0.62f),
-            tonalElevation = 0.dp,
-            modifier = Modifier.testTag("image_viewer_floating_bar")
+        val shape = CircleShape
+        // Dark glass to match the viewer chrome; HazeMaterials tints the blurred backdrop.
+        val glassStyle = HazeMaterials.ultraThin(containerColor = Color.Black.copy(alpha = 0.42f))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            modifier = Modifier
+                .shadow(elevation = 10.dp, shape = shape, clip = false)
+                .clip(shape)
+                .then(
+                    if (hazeState != null) {
+                        Modifier.hazeEffect(state = hazeState, style = glassStyle)
+                    } else {
+                        Modifier.background(Color.Black.copy(alpha = 0.62f))
+                    }
+                )
+                .border(
+                    width = 0.5.dp,
+                    color = Color.White.copy(alpha = 0.16f),
+                    shape = shape
+                )
+                .height(54.dp)
+                .padding(horizontal = 5.dp)
+                .testTag("image_viewer_floating_bar")
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                if (canGoPrevious) {
-                    IconButton(
-                        onClick = onPrevious,
-                        modifier = Modifier.testTag("image_viewer_floating_prev")
-                    ) {
-                        Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous image", tint = Color.White)
-                    }
-                }
-                if (onEdit != null) {
-                    IconButton(
-                        onClick = onEdit,
-                        modifier = Modifier.testTag("image_viewer_floating_edit")
-                    ) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Edit image", tint = Color.White)
-                    }
-                }
-                if (canGoNext) {
-                    IconButton(
-                        onClick = onNext,
-                        modifier = Modifier.testTag("image_viewer_floating_next")
-                    ) {
-                        Icon(Icons.Filled.ChevronRight, contentDescription = "Next image", tint = Color.White)
-                    }
-                }
+            if (canGoPrevious) {
+                FloatingBarAction(
+                    icon = Icons.Filled.ChevronLeft,
+                    contentDescription = "Previous image",
+                    onClick = onPrevious,
+                    testTag = "image_viewer_floating_prev"
+                )
+            }
+            if (onToggleFavorite != null) {
+                FloatingBarAction(
+                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                    contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+                    onClick = onToggleFavorite,
+                    testTag = "image_viewer_floating_favorite",
+                    highlighted = isFavorite,
+                    highlightColor = FolderAmber.copy(alpha = 0.22f),
+                    contentColor = if (isFavorite) FolderAmber else null
+                )
+            }
+            if (onEdit != null) {
+                FloatingBarAction(
+                    icon = Icons.Filled.Edit,
+                    contentDescription = "Edit image",
+                    onClick = onEdit,
+                    testTag = "image_viewer_floating_edit",
+                    highlighted = true,
+                    highlightColor = Color.White,
+                    contentColor = Color.Black
+                )
+            }
+            if (onOpenProperties != null) {
+                FloatingBarAction(
+                    icon = Icons.Filled.Info,
+                    contentDescription = "Properties",
+                    onClick = onOpenProperties,
+                    testTag = "image_viewer_floating_info"
+                )
+            }
+            if (canGoNext) {
+                FloatingBarAction(
+                    icon = Icons.Filled.ChevronRight,
+                    contentDescription = "Next image",
+                    onClick = onNext,
+                    testTag = "image_viewer_floating_next"
+                )
             }
         }
+    }
+}
+
+/** Round icon button used inside [ImageViewerFloatingBar], with animated highlight state. */
+@Composable
+private fun FloatingBarAction(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    testTag: String,
+    highlighted: Boolean = false,
+    highlightColor: Color = MaterialTheme.colorScheme.secondaryContainer,
+    contentColor: Color? = null
+) {
+    val background by animateColorAsState(
+        targetValue = if (highlighted) highlightColor else Color.Transparent,
+        label = "floating_action_bg"
+    )
+    val tint by animateColorAsState(
+        targetValue = contentColor
+            ?: if (highlighted) MaterialTheme.colorScheme.onSecondaryContainer
+            else Color.White.copy(alpha = 0.92f),
+        label = "floating_action_fg"
+    )
+    Box(
+        modifier = Modifier
+            .size(46.dp)
+            .clip(CircleShape)
+            .background(background)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
 
