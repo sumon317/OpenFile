@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.core.datastore.AppSettingsState
 import com.example.core.datastore.MusicPlayerCustomSettings
 import com.example.core.media.CoverArtThemeEngine
+import com.example.core.media.ImageMetadataCache
 import com.example.core.media.VideoMetadataCache
 import com.example.core.media.VideoResumeStore
 import org.junit.Assert.assertEquals
@@ -89,5 +90,19 @@ class MediaEnhancementsTest {
         assertFalse("Animated video thumbnails should default off for battery safety", defaults.animatedVideoThumbnails)
         assertTrue(defaults.translucentQueueSheets)
         assertTrue(MusicPlayerCustomSettings().blurredCoverBackdrop)
+    }
+
+    @Test
+    fun imageMetadataCache_computesResolutionTierAndMegapixelLabels() {
+        assertEquals("4K", ImageMetadataCache.resolutionTier(4000, 3000))
+        assertEquals("2K", ImageMetadataCache.resolutionTier(2560, 1440))
+        assertEquals("FHD", ImageMetadataCache.resolutionTier(1920, 1080))
+        assertEquals("HD", ImageMetadataCache.resolutionTier(1280, 720))
+        assertNull(ImageMetadataCache.resolutionTier(640, 480))
+        assertNull(ImageMetadataCache.resolutionTier(0, 0))
+
+        assertEquals("32MP", ImageMetadataCache.megapixelLabel(4896, 6528))
+        assertEquals("1.9MP", ImageMetadataCache.megapixelLabel(1600, 1200))
+        assertNull(ImageMetadataCache.megapixelLabel(10, 10))
     }
 }

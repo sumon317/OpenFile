@@ -8,6 +8,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.graphics.ImageBitmap
 import com.example.core.media.FolderCollageCache
+import com.example.core.media.ImageMetadataCache
+import com.example.core.media.MediaDetails
+import com.example.core.media.MediaDetailsEngine
 import com.example.core.media.FolderCollageSummary
 import com.example.core.media.FolderCollageTile
 import com.example.core.media.VideoAnimatedFramesCache
@@ -99,6 +102,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
@@ -1093,7 +1098,9 @@ fun FileItemGridCard(
     val isVideoMedia = showThumbnails && isVideoFile
     val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
     val isPdfMedia = showThumbnails && showPdfThumbnails && !file.isDirectory && extLower == "pdf"
+    val isImageFile = !file.isDirectory && extLower in FileCategory.IMAGES.extensions
     val showRichVideoUi = isVideoFile && richVideoCards && !isSelected
+    val showRichImageUi = isImageFile && richVideoCards && !isSelected
 
     // Always load video metadata (resolution badge 4K/1080p/720p + duration) for ALL video files
     val shouldLoadVideoMeta = isVideoFile && !isSelected
@@ -1104,6 +1111,18 @@ fun FileItemGridCard(
         if (shouldLoadVideoMeta && videoMeta == null && !VideoMetadataCache.hasFailed(file)) {
             videoMeta = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 VideoMetadataCache.load(context, file)
+            }
+        }
+    }
+    // Bounds-only image metadata (resolution tier + megapixel badge) for rich image cards (#28)
+    val shouldLoadImageMeta = isImageFile && richVideoCards && !isSelected
+    var imageMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, shouldLoadImageMeta) {
+        mutableStateOf(if (shouldLoadImageMeta) ImageMetadataCache.get(file) else null)
+    }
+    LaunchedEffect(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, shouldLoadImageMeta) {
+        if (shouldLoadImageMeta && imageMeta == null && !ImageMetadataCache.hasFailed(file)) {
+            imageMeta = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                ImageMetadataCache.load(context, file)
             }
         }
     }
@@ -1224,14 +1243,20 @@ fun FileItemGridCard(
             val resolvedVideoResolution = if (isVideoFile) {
                 videoMeta?.resolutionLabel ?: VideoMetadataCache.parseResolutionFromFilename(file.displayName)
             } else null
+            val resolvedImageTier = if (showRichImageUi) {
+                imageMeta?.let { ImageMetadataCache.resolutionTier(it.width, it.height) }
+            } else null
             val topLeftBadgeText = when {
                 resolvedVideoResolution != null -> resolvedVideoResolution
+                resolvedImageTier != null -> resolvedImageTier
                 else -> extensionChip
             }
-            val isResolutionBadge = resolvedVideoResolution != null
+            val isResolutionBadge = resolvedVideoResolution != null || resolvedImageTier != null
             val cornerBadgeText = when {
                 file.isDirectory -> childCountLabel
                 showRichVideoUi -> videoMeta?.formattedDuration ?: formattedSize.takeIf { it.isNotBlank() }
+                showRichImageUi -> imageMeta?.let { ImageMetadataCache.megapixelLabel(it.width, it.height) }
+                    ?: formattedSize.takeIf { it.isNotBlank() }
                 else -> formattedSize.takeIf { it.isNotBlank() }
             }
             val badgeBg = if (hasFullBleedHero) {
@@ -1691,7 +1716,7 @@ fun FileItemGridCard(
                     )
 
                 }
-                if (showRichVideoUi) {
+                if (showRichVideoUi || showRichImageUi) {
                     if (resumeProgress != null) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -2066,6 +2091,42 @@ fun FilePropertiesModalSheet(
             PropertyKeyValueRow("Size", "${formatByteSize(file.sizeBytes)} (${file.sizeBytes} bytes)")
             PropertyKeyValueRow("Last Modified", modifiedFormatted)
             PropertyKeyValueRow("Permissions", file.permissionsString)
+
+            // Type-aware media metadata (#27): loaded asynchronously so the sheet opens instantly.
+            if (MediaDetailsEngine.isMediaFile(file)) {
+                HorizontalDivider()
+                Text(
+                    text = "Media Details",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                val mediaContext = LocalContext.current
+                val mediaDetails by produceState<MediaDetails?>(initialValue = null, file) {
+                    value = MediaDetailsEngine.load(mediaContext, file)
+                }
+                val details = mediaDetails
+                when {
+                    details == null -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Reading media metadata...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    details.fields.isEmpty() -> {
+                        Text(
+                            text = "No media metadata available for this file.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    else -> {
+                        details.fields.forEach { field ->
+                            PropertyKeyValueRow(field.label, field.value)
+                        }
+                    }
+                }
+            }
 
             if (apkInfo != null) {
                 HorizontalDivider()
@@ -2608,7 +2669,9 @@ fun FilePreviewScreen(
                                         )
                                     }
 
-                                    if (dictionaryEngine != null) {
+                                    // Dictionary lookup only makes sense where text selection applies
+                                    // (PDF/text/documents) - not in the image or media viewer (#29).
+                                    if (dictionaryEngine != null && !isImageOrDarkMedia) {
                                         DropdownMenuItem(
                                             text = { Text("Offline Dictionary") },
                                             leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
@@ -2656,7 +2719,13 @@ fun FilePreviewScreen(
                                 activeImageRef = ref
                                 activeArchiveImageFile = archiveLocal
                             },
-                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive }
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
+                            showFloatingActions = !isViewerImmersive,
+                            onEditImage = {
+                                editorInitialTab = ImageEditorTab.FILTERS
+                                editorAutoRunBgRemoval = false
+                                isEditingImage = true
+                            }
                         )
                     }
                     isPdf -> {
@@ -2889,9 +2958,12 @@ private fun ImagePagerPreview(
     onLoadArchiveImage: (suspend (ArchiveEntryItem) -> File?)? = null,
     onPageTitleChanged: (title: String, subtitle: String) -> Unit,
     onActiveImageChanged: ((FileReference, File?) -> Unit)? = null,
-    onToggleImmersive: (() -> Unit)? = null
+    onToggleImmersive: (() -> Unit)? = null,
+    showFloatingActions: Boolean = false,
+    onEditImage: (() -> Unit)? = null
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
+    val pagerScope = rememberCoroutineScope()
 
     val archiveContext = state.archiveContext
     if (archiveContext != null) {
@@ -2983,6 +3055,23 @@ private fun ImagePagerPreview(
                     }
                 }
             }
+            ImageViewerFloatingBar(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                visible = showFloatingActions,
+                canGoPrevious = pagerState.currentPage > 0,
+                canGoNext = pagerState.currentPage < entries.size - 1,
+                onPrevious = {
+                    pagerScope.launch {
+                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+                    }
+                },
+                onNext = {
+                    pagerScope.launch {
+                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(entries.size - 1))
+                    }
+                },
+                onEdit = onEditImage
+            )
         }
     } else {
         val images = if (state.siblingImages.isNotEmpty()) state.siblingImages else listOf(state.currentFile)
@@ -3036,6 +3125,83 @@ private fun ImagePagerPreview(
                     },
                     onSingleTap = onToggleImmersive
                 )
+            }
+            ImageViewerFloatingBar(
+                modifier = Modifier.align(Alignment.BottomCenter),
+                visible = showFloatingActions,
+                canGoPrevious = pagerState.currentPage > 0,
+                canGoNext = pagerState.currentPage < images.size - 1,
+                onPrevious = {
+                    pagerScope.launch {
+                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
+                    }
+                },
+                onNext = {
+                    pagerScope.launch {
+                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(images.size - 1))
+                    }
+                },
+                onEdit = onEditImage
+            )
+        }
+    }
+}
+
+/**
+ * Floating bottom action bar for the image viewer (#30): quick Edit access plus
+ * previous/next navigation, synced with the viewer chrome (hidden in immersive mode).
+ */
+@Composable
+private fun ImageViewerFloatingBar(
+    modifier: Modifier = Modifier,
+    visible: Boolean = true,
+    canGoPrevious: Boolean = false,
+    canGoNext: Boolean = false,
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onEdit: (() -> Unit)? = null
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+        exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+        modifier = modifier.padding(bottom = 24.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = Color.Black.copy(alpha = 0.62f),
+            tonalElevation = 0.dp,
+            modifier = Modifier.testTag("image_viewer_floating_bar")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                if (canGoPrevious) {
+                    IconButton(
+                        onClick = onPrevious,
+                        modifier = Modifier.testTag("image_viewer_floating_prev")
+                    ) {
+                        Icon(Icons.Filled.ChevronLeft, contentDescription = "Previous image", tint = Color.White)
+                    }
+                }
+                if (onEdit != null) {
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.testTag("image_viewer_floating_edit")
+                    ) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Edit image", tint = Color.White)
+                    }
+                }
+                if (canGoNext) {
+                    IconButton(
+                        onClick = onNext,
+                        modifier = Modifier.testTag("image_viewer_floating_next")
+                    ) {
+                        Icon(Icons.Filled.ChevronRight, contentDescription = "Next image", tint = Color.White)
+                    }
+                }
             }
         }
     }

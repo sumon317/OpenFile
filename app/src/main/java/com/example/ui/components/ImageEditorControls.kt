@@ -27,6 +27,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.TrendingFlat
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BlurOn
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BorderColor
 import androidx.compose.material.icons.filled.Brush
 import androidx.compose.material.icons.filled.Check
@@ -507,6 +508,7 @@ internal fun DrawToolTray(
                     DrawToolType.RECTANGLE -> Icons.Filled.CropSquare
                     DrawToolType.OVAL -> Icons.Filled.Circle
                     DrawToolType.PIXELATE -> Icons.Filled.BlurOn
+                    DrawToolType.HEAL -> Icons.Filled.AutoFixHigh
                 }
                 FilterChip(
                     selected = selected,
@@ -528,7 +530,7 @@ internal fun DrawToolTray(
         }
 
         // Color swatches + Clear strokes
-        if (activeTool != DrawToolType.PIXELATE) {
+        if (activeTool != DrawToolType.PIXELATE && activeTool != DrawToolType.HEAL) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(horizontal = 14.dp),
@@ -553,7 +555,11 @@ internal fun DrawToolTray(
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = if (activeTool == DrawToolType.PIXELATE) "Block Size" else "Size",
+                text = when (activeTool) {
+                    DrawToolType.PIXELATE -> "Block Size"
+                    DrawToolType.HEAL -> "Heal Size"
+                    else -> "Size"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = Color(0xFFB8C0D0)
             )

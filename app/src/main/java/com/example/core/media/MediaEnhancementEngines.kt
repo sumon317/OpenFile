@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.min
@@ -149,6 +150,91 @@ object VideoMetadataCache {
         }.getOrNull() ?: parseResolutionFromFilename(file.displayName)?.let { fallbackRes ->
             VideoCardMetadata(durationMs = 0L, width = 0, height = 0, fallbackResolutionLabel = fallbackRes)
         }
+
+        return if (meta != null) {
+            cache.put(key, meta)
+            meta
+        } else {
+            failedKeys.add(key)
+            null
+        }
+    }
+}
+
+/**
+ * Lightweight LRU cache for image card metadata (dimensions for resolution tier + megapixel
+ * badges) read with `inJustDecodeBounds` so grid scrolling never decodes full bitmaps (#28).
+ */
+data class ImageCardMetadata(val width: Int, val height: Int)
+
+object ImageMetadataCache {
+    private val cache = object : LruCache<String, ImageCardMetadata>(400) {}
+    private val failedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+
+    fun keyFor(file: FileReference): String =
+        "img_meta:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
+    fun get(file: FileReference): ImageCardMetadata? = cache.get(keyFor(file))
+
+    fun hasFailed(file: FileReference): Boolean = failedKeys.contains(keyFor(file))
+
+    fun clear() {
+        cache.evictAll()
+        failedKeys.clear()
+    }
+
+    /** Coarse resolution tier for the top-left badge: 4K / 2K / FHD / HD (short side based). */
+    fun resolutionTier(width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0) return null
+        val shortSide = min(width, height)
+        return when {
+            shortSide >= 2160 -> "4K"
+            shortSide >= 1440 -> "2K"
+            shortSide >= 1080 -> "FHD"
+            shortSide >= 720 -> "HD"
+            else -> null
+        }
+    }
+
+    /** Compact megapixel label for the bottom-right badge, e.g. `32MP` or `2.1MP`. */
+    fun megapixelLabel(width: Int, height: Int): String? {
+        if (width <= 0 || height <= 0) return null
+        val mp = width.toLong() * height.toLong() / 1_000_000.0
+        if (mp < 0.1) return null
+        return if (mp >= 10.0) {
+            String.format(Locale.US, "%.0fMP", mp)
+        } else {
+            String.format(Locale.US, "%.1fMP", mp)
+        }
+    }
+
+    fun load(context: Context, file: FileReference): ImageCardMetadata? {
+        val key = keyFor(file)
+        cache.get(key)?.let { return it }
+        if (failedKeys.contains(key)) return null
+
+        val localPath = file.metadata["localBackingPath"]
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
+        val isContentUri = file.uriOrPath.startsWith("content://")
+
+        val meta = runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            when {
+                isContentUri -> context.contentResolver.openInputStream(Uri.parse(file.uriOrPath))
+                    ?.use { BitmapFactory.decodeStream(it, null, opts) }
+                !localPath.isNullOrBlank() -> {
+                    val localFile = File(localPath)
+                    if (!localFile.exists() || !localFile.canRead()) return@runCatching null
+                    BitmapFactory.decodeFile(localFile.absolutePath, opts)
+                }
+                else -> return@runCatching null
+            }
+            if (opts.outWidth > 0 && opts.outHeight > 0) {
+                ImageCardMetadata(opts.outWidth, opts.outHeight)
+            } else {
+                null
+            }
+        }.getOrNull()
 
         return if (meta != null) {
             cache.put(key, meta)
