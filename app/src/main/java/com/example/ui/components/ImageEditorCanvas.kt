@@ -633,6 +633,33 @@ private fun DrawScope.drawComposeStroke(stroke: DrawStroke, frame: Rect) {
         return
     }
 
+    if (stroke.tool == DrawToolType.HEAL) {
+        // Preview only: the area that will be content-aware filled when the image is rendered.
+        val overlay = Color(0x5524C4FF)
+        val radius = pxW / 2f
+        if (stroke.points.size == 1) {
+            val p = stroke.points.first()
+            drawCircle(overlay, radius, Offset(frame.left + p.x * frame.width, frame.top + p.y * frame.height))
+        } else {
+            val path = Path()
+            val first = stroke.points.first()
+            path.moveTo(frame.left + first.x * frame.width, frame.top + first.y * frame.height)
+            for (i in 1 until stroke.points.size) {
+                val prev = stroke.points[i - 1]
+                val cur = stroke.points[i]
+                val px = frame.left + prev.x * frame.width
+                val py = frame.top + prev.y * frame.height
+                val mx = frame.left + (prev.x + cur.x) * 0.5f * frame.width
+                val my = frame.top + (prev.y + cur.y) * 0.5f * frame.height
+                path.quadraticTo(px, py, mx, my)
+            }
+            val last = stroke.points.last()
+            path.lineTo(frame.left + last.x * frame.width, frame.top + last.y * frame.height)
+            drawPath(path, overlay, style = Stroke(width = pxW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+        return
+    }
+
     val color = if (stroke.tool == DrawToolType.HIGHLIGHTER) {
         Color(stroke.colorArgb).copy(alpha = 0.42f)
     } else {
@@ -717,6 +744,7 @@ private fun DrawScope.drawComposeStroke(stroke: DrawStroke, frame: Rect) {
             drawLine(color = color, start = end, end = h2, strokeWidth = width, cap = StrokeCap.Round)
         }
         DrawToolType.PIXELATE -> Unit
+        DrawToolType.HEAL -> Unit
     }
 }
 

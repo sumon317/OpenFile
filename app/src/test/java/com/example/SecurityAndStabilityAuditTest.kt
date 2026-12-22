@@ -15,6 +15,7 @@ import com.example.core.storage.StorageAnalyzerEngine
 import com.example.core.update.AppUpdateEngine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -329,20 +330,24 @@ class SecurityAndStabilityAuditTest {
         val store = SettingsDataStore(context)
 
         // Previously threw IllegalArgumentException when passiveStart >= 65535
-        store.updateFtpServerConfig(
-            port = 2121,
-            passiveStart = 65535,
-            passiveEnd = 65535,
-            username = "admin",
-            secretAlias = "ftp_secret",
-            anonymousAllowed = false,
-            allowWrite = true,
-            useTls = false,
-            idleTimeoutMinutes = 15,
-            rootPath = "/tmp"
-        )
+        withTimeout(60_000) {
+            store.updateFtpServerConfig(
+                port = 2121,
+                passiveStart = 65535,
+                passiveEnd = 65535,
+                username = "admin",
+                secretAlias = "ftp_secret",
+                anonymousAllowed = false,
+                allowWrite = true,
+                useTls = false,
+                idleTimeoutMinutes = 15,
+                rootPath = "/tmp"
+            )
+        }
 
-        val state = store.settingsFlow.first()
+        // Bound the DataStore round-trip: under Robolectric this can deadlock in aggregate
+        // JVM runs, and an unbounded runBlocking would hang CI forever.
+        val state = withTimeout(60_000) { store.settingsFlow.first() }
         assertEquals(65500, state.ftpPassivePortStart)
         assertTrue(state.ftpPassivePortEnd > state.ftpPassivePortStart)
         assertEquals(65535, state.ftpPassivePortEnd)

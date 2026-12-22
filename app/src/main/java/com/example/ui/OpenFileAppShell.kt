@@ -598,6 +598,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 onTogglePdfPageWiseZoom = { viewModel.setPdfPageWiseZoom(it) },
                 dictionaryEngine = viewModel.dictionaryEngine,
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
+                onOpenProperties = { viewModel.openPropertiesSheet(it) },
                 onImageEdited = { savedFile, overwrote -> viewModel.onEditedImageSaved(savedFile, overwrote) }
             )
         }

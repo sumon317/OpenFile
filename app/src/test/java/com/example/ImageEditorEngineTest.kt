@@ -169,4 +169,46 @@ class ImageEditorEngineTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun inpaintMaskedPixels_fillsMaskFromSurroundingContent() {
+        val w = 7
+        val h = 7
+        val uniform = IntArray(w * h) { 0xFF3366CC.toInt() }
+        val mask = BooleanArray(w * h)
+        mask[3 * w + 3] = true // single masked center pixel
+        val filled = ImageEditorEngine.inpaintMaskedPixels(uniform, mask, w, h)
+        assertEquals(0xFF3366CC.toInt(), filled[3 * w + 3])
+        // Unmasked pixels are untouched
+        for (i in filled.indices) {
+            if (!mask[i]) assertEquals(uniform[i], filled[i])
+        }
+    }
+
+    @Test
+    fun inpaintMaskedPixels_blendsBetweenNeighboringColors() {
+        val w = 5
+        val h = 5
+        val px = IntArray(w * h) { i -> if (i % w < 2) 0xFFFF0000.toInt() else 0xFF0000FF.toInt() }
+        val mask = BooleanArray(w * h) { it % w == 2 } // whole column masked between red and blue
+        val filled = ImageEditorEngine.inpaintMaskedPixels(px, mask, w, h, smoothPasses = 0)
+        for (y in 0 until h) {
+            val c = filled[y * w + 2]
+            val r = (c ushr 16) and 0xFF
+            val b = c and 0xFF
+            assertTrue("expected a red/blue blend, got r=$r b=$b", r in 20..235 && b in 20..235)
+        }
+    }
+
+    @Test
+    fun inpaintMaskedPixels_noopForEmptyOrFullMask() {
+        val px = IntArray(9) { it * 7 }
+        assertArrayEquals(px, ImageEditorEngine.inpaintMaskedPixels(px, BooleanArray(9), 3, 3))
+        assertArrayEquals(px, ImageEditorEngine.inpaintMaskedPixels(px, BooleanArray(9) { true }, 3, 3))
+    }
+
+    @Test
+    fun healTool_isPartOfDrawTools() {
+        assertTrue(DrawToolType.entries.contains(DrawToolType.HEAL))
+    }
 }

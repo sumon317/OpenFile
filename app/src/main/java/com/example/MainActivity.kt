@@ -316,7 +316,7 @@ class MainActivity : ComponentActivity() {
                 .components { add(com.example.core.image.HeifDecoder.Factory()) }
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
-                        .maxSizePercent(0.25)
+                        .maxSizePercent(0.15)
                         .build()
                 }
                 .diskCache {
@@ -326,7 +326,13 @@ class MainActivity : ComponentActivity() {
                         .build()
                 }
                 .bitmapConfig(Bitmap.Config.RGB_565)
+                // Without allowRgb565 the per-request RGB_565 configs are silently ignored.
+                .allowRgb565(true)
                 .allowHardware(true)
+                // Bound concurrent decodes: HEIC/HEVC decoding is memory-hungry and a grid of
+                // large images could otherwise run one decode per CPU core at once (#31).
+                .bitmapFactoryMaxParallelism(2)
+                .decoderDispatcher(Dispatchers.IO.limitedParallelism(2))
                 .crossfade(false)
                 .build()
             Coil.setImageLoader(loader)

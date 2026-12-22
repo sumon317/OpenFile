@@ -107,7 +107,8 @@ enum class DrawToolType(val label: String) {
     ARROW("Arrow"),
     RECTANGLE("Box"),
     OVAL("Oval"),
-    PIXELATE("Blur Mask")
+    PIXELATE("Blur Mask"),
+    HEAL("Heal")
 }
 
 data class NormalizedPoint(val x: Float, val y: Float)
@@ -801,6 +802,11 @@ object ImageEditorEngine {
             return
         }
 
+        if (stroke.tool == DrawToolType.HEAL) {
+            inpaintStrokeRegion(backingBitmap, stroke, width, height, pxWidth)
+            return
+        }
+
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = stroke.colorArgb
             style = Paint.Style.STROKE
@@ -877,6 +883,7 @@ object ImageEditorEngine {
                 canvas.drawLine(x1, y1, hx2, hy2, paint)
             }
             DrawToolType.PIXELATE -> Unit
+            DrawToolType.HEAL -> Unit
         }
     }
 
@@ -938,6 +945,255 @@ object ImageEditorEngine {
     /**
      * Lightweight 3x3 sharpening kernel blended by [strength] (`0f..1f`).
      */
+    /**
+     * Content-aware fill for the "Heal" brush (#26): masked pixels are reconstructed from
+     * their surroundings via multi-source BFS from the mask boundary, followed by smoothing
+     * passes that blend the fill seam. Pure JVM so it runs in unit tests without Android
+     * graphics; the caller supplies a region's pixels and its boolean mask.
+     */
+    fun inpaintMaskedPixels(
+        pixels: IntArray,
+        mask: BooleanArray,
+        width: Int,
+        height: Int,
+        smoothPasses: Int = 2
+    ): IntArray {
+        if (width <= 0 || height <= 0) return pixels
+        val total = width * height
+        if (pixels.size < total || mask.size < total) return pixels
+        val out = pixels.copyOf()
+        var maskedCount = 0
+        for (i in 0 until total) if (mask[i]) maskedCount++
+        // Nothing to heal, or nothing to sample from - leave the region untouched.
+        if (maskedCount == 0 || maskedCount == total) return out
+
+        val known = BooleanArray(total) { !mask[it] }
+        val queued = BooleanArray(total)
+        val queue = IntArray(total)
+        var head = 0
+        var tail = 0
+
+        fun hasKnownNeighbor(x: Int, y: Int): Boolean {
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny !in 0 until height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx !in 0 until width) continue
+                    if (known[ny * width + nx]) return true
+                }
+            }
+            return false
+        }
+
+        // Seed the frontier with every masked pixel that touches known content.
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val i = y * width + x
+                if (!known[i] && hasKnownNeighbor(x, y)) {
+                    queued[i] = true
+                    queue[tail++] = i
+                }
+            }
+        }
+
+        while (head < tail) {
+            val i = queue[head++]
+            val x = i % width
+            val y = i / width
+            var a = 0f
+            var r = 0f
+            var g = 0f
+            var b = 0f
+            var weight = 0f
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny !in 0 until height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx !in 0 until width) continue
+                    val ni = ny * width + nx
+                    if (!known[ni]) continue
+                    val wgt = if (dx == 0 || dy == 0) 1f else 0.70710678f
+                    val p = out[ni]
+                    a += ((p ushr 24) and 0xFF) * wgt
+                    r += ((p ushr 16) and 0xFF) * wgt
+                    g += ((p ushr 8) and 0xFF) * wgt
+                    b += (p and 0xFF) * wgt
+                    weight += wgt
+                }
+            }
+            if (weight > 0f) {
+                val ia = (a / weight).roundToInt().coerceIn(0, 255)
+                val ir = (r / weight).roundToInt().coerceIn(0, 255)
+                val ig = (g / weight).roundToInt().coerceIn(0, 255)
+                val ib = (b / weight).roundToInt().coerceIn(0, 255)
+                out[i] = (ia shl 24) or (ir shl 16) or (ig shl 8) or ib
+            }
+            known[i] = true
+
+            for (dy in -1..1) {
+                val ny = y + dy
+                if (ny !in 0 until height) continue
+                for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nx = x + dx
+                    if (nx !in 0 until width) continue
+                    val ni = ny * width + nx
+                    if (!known[ni] && !queued[ni]) {
+                        queued[ni] = true
+                        queue[tail++] = ni
+                    }
+                }
+            }
+        }
+
+        repeat(smoothPasses.coerceIn(0, 8)) {
+            val snapshot = out.copyOf()
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val i = y * width + x
+                    if (!mask[i]) continue
+                    var a = 0
+                    var r = 0
+                    var g = 0
+                    var b = 0
+                    var n = 0
+                    for (dy in -1..1) {
+                        val ny = y + dy
+                        if (ny !in 0 until height) continue
+                        for (dx in -1..1) {
+                            val nx = x + dx
+                            if (nx !in 0 until width) continue
+                            val p = snapshot[ny * width + nx]
+                            a += (p ushr 24) and 0xFF
+                            r += (p ushr 16) and 0xFF
+                            g += (p ushr 8) and 0xFF
+                            b += p and 0xFF
+                            n++
+                        }
+                    }
+                    if (n > 0) {
+                        out[i] = (((a / n) and 0xFF) shl 24) or (((r / n) and 0xFF) shl 16) or
+                            (((g / n) and 0xFF) shl 8) or ((b / n) and 0xFF)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Rasterizes a Heal stroke into a mask and inpaints the covered region of [bitmap].
+     * Work is tiled (with overlap for fill sources) so even a stroke across a 32 MP image
+     * keeps transient buffers bounded.
+     */
+    private fun inpaintStrokeRegion(
+        bitmap: Bitmap,
+        stroke: DrawStroke,
+        width: Float,
+        height: Float,
+        pxWidth: Float
+    ) {
+        if (stroke.points.isEmpty()) return
+        val bw = bitmap.width
+        val bh = bitmap.height
+        if (bw <= 1 || bh <= 1) return
+        val radius = (pxWidth / 2f).coerceAtLeast(1f)
+
+        var minX = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (p in stroke.points) {
+            minX = min(minX, p.x * bw)
+            maxX = max(maxX, p.x * bw)
+            minY = min(minY, p.y * bh)
+            maxY = max(maxY, p.y * bh)
+        }
+        val pad = radius + 3f
+        val left = (minX - pad).toInt().coerceIn(0, bw - 1)
+        val top = (minY - pad).toInt().coerceIn(0, bh - 1)
+        val right = (maxX + pad).toInt().coerceIn(left + 1, bw)
+        val bottom = (maxY + pad).toInt().coerceIn(top + 1, bh)
+
+        val tile = 768
+        var ty = top
+        while (ty < bottom) {
+            val th = min(tile, bottom - ty)
+            var tx = left
+            while (tx < right) {
+                val tw = min(tile, right - tx)
+                inpaintTile(bitmap, stroke, tx, ty, tw, th, radius)
+                tx += tw
+            }
+            ty += th
+        }
+    }
+
+    private fun inpaintTile(
+        bitmap: Bitmap,
+        stroke: DrawStroke,
+        coreLeft: Int,
+        coreTop: Int,
+        coreW: Int,
+        coreH: Int,
+        radius: Float
+    ) {
+        // Overlap gives the fill real pixels outside the tile; capped so huge brushes stay bounded.
+        val pad = (radius.roundToInt() + 2).coerceIn(2, 128)
+        val left = (coreLeft - pad).coerceAtLeast(0)
+        val top = (coreTop - pad).coerceAtLeast(0)
+        val right = (coreLeft + coreW + pad).coerceAtMost(bitmap.width)
+        val bottom = (coreTop + coreH + pad).coerceAtMost(bitmap.height)
+        val w = right - left
+        val h = bottom - top
+        if (w <= 0 || h <= 0) return
+
+        val maskBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val maskCanvas = Canvas(maskBitmap)
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            strokeJoin = Paint.Join.ROUND
+            strokeWidth = radius * 2f
+        }
+        if (stroke.points.size == 1) {
+            val p = stroke.points.first()
+            maskCanvas.drawCircle(p.x * bitmap.width - left, p.y * bitmap.height - top, radius, maskPaint)
+        } else {
+            val path = Path()
+            val first = stroke.points.first()
+            path.moveTo(first.x * bitmap.width - left, first.y * bitmap.height - top)
+            for (i in 1 until stroke.points.size) {
+                val prev = stroke.points[i - 1]
+                val cur = stroke.points[i]
+                val px = prev.x * bitmap.width - left
+                val py = prev.y * bitmap.height - top
+                val mx = (prev.x + cur.x) * 0.5f * bitmap.width - left
+                val my = (prev.y + cur.y) * 0.5f * bitmap.height - top
+                path.quadTo(px, py, mx, my)
+            }
+            val last = stroke.points.last()
+            path.lineTo(last.x * bitmap.width - left, last.y * bitmap.height - top)
+            maskCanvas.drawPath(path, maskPaint)
+        }
+
+        val maskPixels = IntArray(w * h)
+        maskBitmap.getPixels(maskPixels, 0, w, 0, 0, w, h)
+        maskBitmap.recycle()
+        val mask = BooleanArray(w * h) { ((maskPixels[it] ushr 24) and 0xFF) > 32 }
+        if (!mask.any { it }) return
+
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, left, top, w, h)
+        val filled = inpaintMaskedPixels(pixels, mask, w, h)
+        bitmap.setPixels(filled, 0, w, left, top, w, h)
+    }
+
     private fun applySharpen(src: Bitmap, strength: Float): Bitmap {
         val w = src.width
         val h = src.height

@@ -952,8 +952,8 @@ fun SettingsScreen(
                     SettingsSwitchTile(
                         icon = Icons.Filled.PlayArrow,
                         iconTint = MaterialTheme.colorScheme.primary,
-                        title = "Rich Video Cards",
-                        subtitle = "Show resolution badge, duration, resume bar, and quick menu on video grid cards",
+                        title = "Rich Media Cards",
+                        subtitle = "Show resolution/megapixel badges, duration, resume bar, and quick menu on media grid cards",
                         checked = settings.richVideoCards,
                         onCheckedChange = onRichVideoCardsChange
                     )
