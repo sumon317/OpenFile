@@ -92,6 +92,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
+import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.produceState
@@ -108,6 +110,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -130,6 +133,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -155,6 +159,7 @@ import com.example.core.security.FilePasswordEngine
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -204,6 +209,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.Coil
@@ -1747,6 +1753,28 @@ fun FileItemGridCard(
                         }
                     }
                 }
+                // Conditional bottom-left tag (RAW / HDR) on rich image cards (#28)
+                val imageFormatTag = remember(file.uriOrPath, file.displayName, file.metadata, showRichImageUi) {
+                    if (showRichImageUi) ImageMetadataCache.detectFormatTag(file) else null
+                }
+                if (imageFormatTag != null && !isSelected) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeBg,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 6.dp, bottom = 6.dp)
+                            .testTag("image_card_format_tag_${file.displayName}")
+                    ) {
+                        Text(
+                            text = imageFormatTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (cornerBadgeText != null && !isSelected) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -2215,6 +2243,118 @@ fun FilePropertiesModalSheet(
                 }
             }
 
+            // Rich folder analytics (#27 follow-up): async, cancellable, symlink-safe scan.
+            val localDir = remember(file) { com.example.core.media.FolderDetailsEngine.localDirectoryFor(file) }
+            if (localDir != null) {
+                HorizontalDivider()
+                var scanCancelled by remember(localDir) { mutableStateOf(false) }
+                var folderDetails by remember(localDir) { mutableStateOf<com.example.core.media.FolderDetails?>(null) }
+                LaunchedEffect(localDir, scanCancelled) {
+                    if (!scanCancelled && folderDetails == null) {
+                        folderDetails = runCatching {
+                            com.example.core.media.FolderDetailsEngine.analyze(localDir)
+                        }.getOrNull()
+                    }
+                }
+                val fd = folderDetails
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Folder Details",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    when {
+                        fd == null && !scanCancelled -> {
+                            TextButton(
+                                onClick = { scanCancelled = true },
+                                modifier = Modifier.testTag("folder_details_cancel")
+                            ) {
+                                Text("Cancel Scan")
+                            }
+                        }
+                        fd != null -> {
+                            val summaryContext = LocalContext.current
+                            TextButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(fd.formatSummary(file.displayName)))
+                                    Toast.makeText(summaryContext, "Folder summary copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.testTag("folder_details_copy_summary")
+                            ) {
+                                Text("Copy Summary")
+                            }
+                        }
+                    }
+                }
+                when {
+                    scanCancelled && fd == null -> {
+                        Text(
+                            text = "Folder scan cancelled.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    fd == null -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Scanning folder contents...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    else -> {
+                        PropertyKeyValueRow("Direct Items", "${fd.directFiles} files • ${fd.directSubfolders} subfolders")
+                        PropertyKeyValueRow("Total (Recursive)", "${fd.recursiveFiles} files • ${fd.recursiveSubfolders} subfolders")
+                        PropertyKeyValueRow("Total Size", com.example.core.media.FolderDetails.formatBytes(fd.totalSizeBytes))
+                        if (fd.hiddenItems > 0) {
+                            PropertyKeyValueRow("Hidden Items", "${fd.hiddenItems}")
+                        }
+                        if (fd.largestFileName != null) {
+                            PropertyKeyValueRow(
+                                "Largest File",
+                                "${fd.largestFileName} (${com.example.core.media.FolderDetails.formatBytes(fd.largestFileSizeBytes)})"
+                            )
+                        }
+                        if (fd.newestModifiedEpochMs > 0L) {
+                            PropertyKeyValueRow(
+                                "Newest Modified",
+                                com.example.core.media.FolderDetails.formatTimestamp(fd.newestModifiedEpochMs)
+                            )
+                        }
+                        if (fd.oldestModifiedEpochMs > 0L) {
+                            PropertyKeyValueRow(
+                                "Oldest Modified",
+                                com.example.core.media.FolderDetails.formatTimestamp(fd.oldestModifiedEpochMs)
+                            )
+                        }
+                        if (fd.categoryBreakdown.isNotEmpty()) {
+                            Text(
+                                text = "Breakdown by Type",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            fd.categoryBreakdown.forEach { stat ->
+                                PropertyKeyValueRow(
+                                    stat.label,
+                                    "${stat.count} • ${com.example.core.media.FolderDetails.formatBytes(stat.bytes)} (${stat.sharePercent(fd.totalSizeBytes)}%)"
+                                )
+                            }
+                        }
+                        if (fd.truncated) {
+                            Text(
+                                text = "Note: Scan stopped at safety limit (${com.example.core.media.FolderDetailsEngine.DEFAULT_MAX_ENTRIES} entries).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             if (apkInfo != null) {
                 HorizontalDivider()
                 Row(
@@ -2406,7 +2546,12 @@ fun FilePreviewScreen(
     dictionaryEngine: DictionaryEngine? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
     onOpenProperties: ((FileReference) -> Unit)? = null,
-    onImageEdited: ((File, Boolean) -> Unit)? = null
+    onImageEdited: ((File, Boolean) -> Unit)? = null,
+    onShareFile: ((FileReference) -> Unit)? = null,
+    onDeleteFile: ((FileReference, Boolean) -> Unit)? = null,
+    onRenameFile: ((FileReference, String) -> Unit)? = null,
+    onClipboardTransfer: ((FileReference, Boolean) -> Unit)? = null,
+    onOpenContainingFolder: ((FileReference) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -2496,6 +2641,10 @@ fun FilePreviewScreen(
     var pdfOcrTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var pdfSelectTextTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var showDictionaryDialog by remember { mutableStateOf(false) }
+    var pendingDeleteFile by remember { mutableStateOf<FileReference?>(null) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileReference?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     // Image OCR & Studio Editor state (tracks the currently visible gallery/archive image)
     var activeImageRef by remember(file) { mutableStateOf(file) }
@@ -2619,17 +2768,21 @@ fun FilePreviewScreen(
                                     expanded = showOverflowMenu,
                                     onDismissRequest = { showOverflowMenu = false }
                                 ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Open With...") },
-                                        leadingIcon = {
-                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            onOpenExternal(file)
-                                        },
-                                        modifier = Modifier.testTag("preview_menu_open_with")
-                                    )
+                                    // Open With is part of the More sheet; keep the overflow copy
+                                    // only for archive entries, which have no sheet.
+                                    if (state.archiveContext != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open With...") },
+                                            leadingIcon = {
+                                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                onOpenExternal(file)
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_open_with")
+                                        )
+                                    }
 
                                     if (isPdf) {
                                         DropdownMenuItem(
@@ -2745,7 +2898,9 @@ fun FilePreviewScreen(
                                         )
                                     }
 
-                                    if (onPasswordProtect != null && resolveLocalBackingFile(file) != null) {
+                                    // Open With / Lock / Properties live in the More sheet; keep the
+                                    // overflow copies only for archive entries, which have no sheet.
+                                    if (onPasswordProtect != null && state.archiveContext != null && resolveLocalBackingFile(file) != null) {
                                         DropdownMenuItem(
                                             text = { Text("Password Protection...") },
                                             leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
@@ -2757,7 +2912,7 @@ fun FilePreviewScreen(
                                         )
                                     }
 
-                                    if (onOpenProperties != null) {
+                                    if (onOpenProperties != null && state.archiveContext != null) {
                                         DropdownMenuItem(
                                             text = { Text("Properties") },
                                             leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
@@ -2766,6 +2921,18 @@ fun FilePreviewScreen(
                                                 onOpenProperties(file)
                                             },
                                             modifier = Modifier.testTag("preview_menu_properties")
+                                        )
+                                    }
+
+                                    if (state.archiveContext == null && !isImage && !isPdf) {
+                                        DropdownMenuItem(
+                                            text = { Text("More Actions...") },
+                                            leadingIcon = { Icon(Icons.Filled.MoreHoriz, contentDescription = null) },
+                                            onClick = {
+                                                showOverflowMenu = false
+                                                showMoreSheet = true
+                                            },
+                                            modifier = Modifier.testTag("preview_menu_more_actions")
                                         )
                                     }
 
@@ -2830,6 +2997,13 @@ fun FilePreviewScreen(
                             onToggleFavorite = onToggleFavorite?.let { toggle -> { toggle(file) } },
                             onOpenProperties = if (state.archiveContext == null) {
                                 onOpenProperties?.let { open -> { open(file) } }
+                            } else null,
+                            onShareImage = if (state.archiveContext == null) onShareFile else null,
+                            onDeleteImage = if (state.archiveContext == null) {
+                                { target -> pendingDeleteFile = target }
+                            } else null,
+                            onMore = if (state.archiveContext == null) {
+                                { showMoreSheet = true }
                             } else null
                         )
                     }
@@ -2844,7 +3018,14 @@ fun FilePreviewScreen(
                             showSearchBar = showSearchBar,
                             onShowSearchBarChange = { showSearchBar = it },
                             ocrTriggerNonce = pdfOcrTriggerNonce,
-                            selectTextTriggerNonce = pdfSelectTextTriggerNonce
+                            selectTextTriggerNonce = pdfSelectTextTriggerNonce,
+                            onShare = onShareFile?.let { share -> { share(file) } },
+                            onOpenMore = if (state.archiveContext == null) {
+                                { showMoreSheet = true }
+                            } else null,
+                            onOpenDictionary = if (dictionaryEngine != null) {
+                                { showDictionaryDialog = true }
+                            } else null
                         )
                     }
                     isDocx -> {
@@ -2933,6 +3114,212 @@ fun FilePreviewScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteFile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteFile = null },
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            },
+            title = {
+                Text(
+                    text = "Delete file?",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(
+                        text = "Move it to Trash to restore later, or delete it permanently - that cannot be undone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(10.dp)
+                    ) {
+                        FileIconBadge(
+                            file = target,
+                            showThumbnails = true,
+                            isSelected = false,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = target.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    target.extension.uppercase().takeIf { it.isNotBlank() },
+                                    target.formattedSize
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(
+                        onClick = { pendingDeleteFile = null },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel")
+                    }
+                    Button(
+                        onClick = {
+                            val toDelete = target
+                            pendingDeleteFile = null
+                            onDeleteFile?.invoke(toDelete, true)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("viewer_delete_trash")
+                    ) {
+                        Text("Trash")
+                    }
+                    Button(
+                        onClick = {
+                            val toDelete = target
+                            pendingDeleteFile = null
+                            onDeleteFile?.invoke(toDelete, false)
+                            onDismiss()
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .testTag("viewer_delete_confirm")
+                    ) {
+                        Text("Delete")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showMoreSheet) {
+        // The sheet targets the currently visible pager image, not the file the viewer opened with.
+        val target = activeImageRef
+        val isImageTarget = target.extension.lowercase() in FileCategory.IMAGES.extensions
+        MediaMoreActionsSheet(
+            file = target,
+            isFavorite = isFavorite,
+            onDismiss = { showMoreSheet = false },
+            onToggleFavorite = { onToggleFavorite?.invoke(target) },
+            onShare = { showMoreSheet = false; onShareFile?.invoke(target) },
+            onRename = {
+                showMoreSheet = false
+                renameTarget = target
+                renameText = target.displayName
+            },
+            onCopy = { showMoreSheet = false; onClipboardTransfer?.invoke(target, false) },
+            onMove = { showMoreSheet = false; onClipboardTransfer?.invoke(target, true) },
+            onOpenWith = { showMoreSheet = false; onOpenExternal(target) },
+            onContainingFolder = onOpenContainingFolder?.let { open ->
+                {
+                    showMoreSheet = false
+                    open(target)
+                    onDismiss()
+                }
+            },
+            onSetWallpaper = if (isImageTarget) {
+                {
+                    showMoreSheet = false
+                    coroutineScope.launch {
+                        val res = MediaSetterEngine.setWallpaper(context, target)
+                        Toast.makeText(
+                            context,
+                            res.fold({ "Wallpaper set" }, { "Could not set wallpaper: ${it.message}" }),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            } else null,
+            onLockFile = onPasswordProtect?.let { lock -> { showMoreSheet = false; lock(target) } },
+            onProperties = { showMoreSheet = false; onOpenProperties?.invoke(target) },
+            onDelete = { showMoreSheet = false; pendingDeleteFile = target },
+            onSelectText = if (isPdf) {
+                { showMoreSheet = false; pdfSelectTextTriggerNonce++ }
+            } else null,
+            onOcr = if (isPdf) {
+                { showMoreSheet = false; pdfOcrTriggerNonce++ }
+            } else null,
+            onDictionary = if (isPdf && dictionaryEngine != null) {
+                { showMoreSheet = false; showDictionaryDialog = true }
+            } else null,
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text("File name") },
+                    modifier = Modifier.testTag("viewer_rename_field")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val newName = renameText.trim()
+                        renameTarget = null
+                        if (newName.isNotEmpty() && newName != target.displayName) {
+                            onRenameFile?.invoke(target, newName)
+                        }
+                    },
+                    enabled = renameText.isNotBlank(),
+                    modifier = Modifier.testTag("viewer_rename_confirm")
+                ) {
+                    Text("Rename")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (isEditingImage && isImage) {
@@ -3068,10 +3455,12 @@ private fun ImagePagerPreview(
     onEditImage: (() -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
-    onOpenProperties: (() -> Unit)? = null
+    onOpenProperties: (() -> Unit)? = null,
+    onShareImage: ((FileReference) -> Unit)? = null,
+    onDeleteImage: ((FileReference) -> Unit)? = null,
+    onMore: (() -> Unit)? = null
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
-    val pagerScope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
 
     val archiveContext = state.archiveContext
@@ -3169,18 +3558,6 @@ private fun ImagePagerPreview(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 visible = showFloatingActions,
                 hazeState = hazeState,
-                canGoPrevious = pagerState.currentPage > 0,
-                canGoNext = pagerState.currentPage < entries.size - 1,
-                onPrevious = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
-                    }
-                },
-                onNext = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(entries.size - 1))
-                    }
-                },
                 onEdit = onEditImage
             )
         }
@@ -3238,167 +3615,418 @@ private fun ImagePagerPreview(
                     onSingleTap = onToggleImmersive
                 )
             }
+            val currentImage = images.getOrNull(pagerState.currentPage)
             ImageViewerFloatingBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 visible = showFloatingActions,
                 hazeState = hazeState,
-                canGoPrevious = pagerState.currentPage > 0,
-                canGoNext = pagerState.currentPage < images.size - 1,
-                onPrevious = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
-                    }
-                },
-                onNext = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(images.size - 1))
-                    }
-                },
                 onEdit = onEditImage,
                 isFavorite = isFavorite,
                 onToggleFavorite = onToggleFavorite,
-                onOpenProperties = onOpenProperties
+                onShare = if (onShareImage != null && currentImage != null) {
+                    { onShareImage.invoke(currentImage) }
+                } else null,
+                onDelete = if (onDeleteImage != null && currentImage != null) {
+                    { onDeleteImage.invoke(currentImage) }
+                } else null,
+                onOpenProperties = onOpenProperties,
+                onMore = onMore
             )
         }
     }
 }
 
 /**
- * Floating glass action bar for the image viewer (#30): quick Edit access, favorite and
- * properties plus previous/next navigation, synced with the viewer chrome (hidden in
- * immersive mode). Follows the M3 floating toolbar pattern: fully rounded container,
- * round icon buttons and a highlighted primary action, with live Haze backdrop blur.
+ * Floating glass action bar for the image viewer (#30): a detached properties orb, a labeled
+ * Favorite / Share / Delete pill and a detached filled Edit orb, synced with the viewer chrome
+ * (hidden in immersive mode). Uses Haze backdrop blur when a [HazeState] is provided.
  */
 @Composable
 private fun ImageViewerFloatingBar(
     modifier: Modifier = Modifier,
     visible: Boolean = true,
     hazeState: HazeState? = null,
-    canGoPrevious: Boolean = false,
-    canGoNext: Boolean = false,
-    onPrevious: () -> Unit = {},
-    onNext: () -> Unit = {},
-    onEdit: (() -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
-    onOpenProperties: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onOpenProperties: (() -> Unit)? = null,
+    onMore: (() -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
         exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
-        modifier = modifier.padding(bottom = 20.dp)
+        modifier = modifier.padding(bottom = 18.dp)
     ) {
-        val shape = CircleShape
-        // Dark glass to match the viewer chrome; HazeMaterials tints the blurred backdrop.
+        val circle = CircleShape
         val glassStyle = HazeMaterials.ultraThin(containerColor = Color.Black.copy(alpha = 0.42f))
+        val glassModifier = Modifier
+            .shadow(elevation = 10.dp, shape = circle, clip = false)
+            .clip(circle)
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeEffect(state = hazeState, style = glassStyle)
+                } else {
+                    Modifier.background(Color.Black.copy(alpha = 0.62f))
+                }
+            )
+            .border(0.5.dp, Color.White.copy(alpha = 0.16f), circle)
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier
-                .shadow(elevation = 10.dp, shape = shape, clip = false)
-                .clip(shape)
-                .then(
-                    if (hazeState != null) {
-                        Modifier.hazeEffect(state = hazeState, style = glassStyle)
-                    } else {
-                        Modifier.background(Color.Black.copy(alpha = 0.62f))
-                    }
-                )
-                .border(
-                    width = 0.5.dp,
-                    color = Color.White.copy(alpha = 0.16f),
-                    shape = shape
-                )
-                .height(54.dp)
-                .padding(horizontal = 5.dp)
-                .testTag("image_viewer_floating_bar")
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.testTag("image_viewer_floating_bar")
         ) {
-            if (canGoPrevious) {
-                FloatingBarAction(
-                    icon = Icons.Filled.ChevronLeft,
-                    contentDescription = "Previous image",
-                    onClick = onPrevious,
-                    testTag = "image_viewer_floating_prev"
-                )
-            }
-            if (onToggleFavorite != null) {
-                FloatingBarAction(
-                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
-                    onClick = onToggleFavorite,
-                    testTag = "image_viewer_floating_favorite",
-                    highlighted = isFavorite,
-                    highlightColor = FolderAmber.copy(alpha = 0.22f),
-                    contentColor = if (isFavorite) FolderAmber else null
-                )
-            }
-            if (onEdit != null) {
-                FloatingBarAction(
-                    icon = Icons.Filled.Edit,
-                    contentDescription = "Edit image",
-                    onClick = onEdit,
-                    testTag = "image_viewer_floating_edit",
-                    highlighted = true,
-                    highlightColor = Color.White,
-                    contentColor = Color.Black
-                )
-            }
             if (onOpenProperties != null) {
-                FloatingBarAction(
-                    icon = Icons.Filled.Info,
-                    contentDescription = "Properties",
-                    onClick = onOpenProperties,
-                    testTag = "image_viewer_floating_info"
-                )
+                Box(
+                    modifier = glassModifier
+                        .size(50.dp)
+                        .clickable(onClick = onOpenProperties)
+                        .testTag("image_viewer_floating_info"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = "Properties",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
-            if (canGoNext) {
-                FloatingBarAction(
-                    icon = Icons.Filled.ChevronRight,
-                    contentDescription = "Next image",
-                    onClick = onNext,
-                    testTag = "image_viewer_floating_next"
-                )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = glassModifier
+                    .height(58.dp)
+                    .padding(horizontal = 16.dp)
+            ) {
+                if (onToggleFavorite != null) {
+                    LabeledMediaAction(
+                        icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        label = "Favorite",
+                        onClick = onToggleFavorite,
+                        active = isFavorite,
+                        testTag = "image_viewer_floating_favorite"
+                    )
+                }
+                if (onShare != null) {
+                    LabeledMediaAction(
+                        icon = Icons.Filled.Share,
+                        label = "Share",
+                        onClick = onShare,
+                        testTag = "image_viewer_floating_share"
+                    )
+                }
+                if (onDelete != null) {
+                    LabeledMediaAction(
+                        icon = Icons.Filled.Delete,
+                        label = "Delete",
+                        onClick = onDelete,
+                        testTag = "image_viewer_floating_delete"
+                    )
+                }
+                if (onMore != null) {
+                    LabeledMediaAction(
+                        icon = Icons.Filled.MoreHoriz,
+                        label = "More",
+                        onClick = onMore,
+                        testTag = "image_viewer_floating_more"
+                    )
+                }
+            }
+
+            if (onEdit != null) {
+                Box(
+                    modifier = Modifier
+                        .shadow(elevation = 10.dp, shape = circle, clip = false)
+                        .size(50.dp)
+                        .clip(circle)
+                        .background(Color.White)
+                        .clickable(onClick = onEdit)
+                        .testTag("image_viewer_floating_edit"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "Edit image",
+                        tint = Color.Black,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }
 }
 
-/** Round icon button used inside [ImageViewerFloatingBar], with animated highlight state. */
+/** Icon + tiny label action used inside the central [ImageViewerFloatingBar] pill. */
 @Composable
-private fun FloatingBarAction(
+private fun LabeledMediaAction(
     icon: ImageVector,
-    contentDescription: String,
+    label: String,
     onClick: () -> Unit,
     testTag: String,
-    highlighted: Boolean = false,
-    highlightColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-    contentColor: Color? = null
+    active: Boolean = false
 ) {
-    val background by animateColorAsState(
-        targetValue = if (highlighted) highlightColor else Color.Transparent,
-        label = "floating_action_bg"
-    )
     val tint by animateColorAsState(
-        targetValue = contentColor
-            ?: if (highlighted) MaterialTheme.colorScheme.onSecondaryContainer
-            else Color.White.copy(alpha = 0.92f),
-        label = "floating_action_fg"
+        targetValue = if (active) FolderAmber else Color.White,
+        label = "labeled_media_action_tint"
     )
-    Box(
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .size(46.dp)
-            .clip(CircleShape)
-            .background(background)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 2.dp, vertical = 2.dp)
+            .testTag(testTag)
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = label,
             tint = tint,
             modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = tint.copy(alpha = if (active) 1f else 0.92f),
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Rich "More" action sheet for the image viewer: file header with favorite toggle,
+ * primary file operations (Share / Rename / Copy / Move), secondary actions and a
+ * danger-styled Delete. Contextual entries (wallpaper, lock, containing folder) are
+ * only shown when a callback is supplied.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MediaMoreActionsSheet(
+    file: FileReference,
+    isFavorite: Boolean,
+    onDismiss: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onShare: () -> Unit,
+    onRename: () -> Unit,
+    onCopy: () -> Unit,
+    onMove: () -> Unit,
+    onOpenWith: () -> Unit,
+    onContainingFolder: (() -> Unit)?,
+    onSetWallpaper: (() -> Unit)?,
+    onLockFile: (() -> Unit)?,
+    onProperties: () -> Unit,
+    onDelete: () -> Unit,
+    onSelectText: (() -> Unit)? = null,
+    onOcr: (() -> Unit)? = null,
+    onDictionary: (() -> Unit)? = null,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF12151C),
+        contentColor = Color(0xFFE3E8F0)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val isImageHeader = file.extension.lowercase() in FileCategory.IMAGES.extensions
+                if (isImageHeader) {
+                    FileIconBadge(
+                        file = file,
+                        showThumbnails = true,
+                        isSelected = false,
+                        modifier = Modifier.size(52.dp)
+                    )
+                } else {
+                    // Dark-tinted type tile so the icon doesn't glare on the dark sheet.
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.06f))
+                            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (file.extension.equals("pdf", ignoreCase = true)) {
+                                Icons.Filled.PictureAsPdf
+                            } else {
+                                Icons.Filled.Description
+                            },
+                            contentDescription = null,
+                            tint = if (file.extension.equals("pdf", ignoreCase = true)) {
+                                Color(0xFFE57373)
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = file.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val mpLabel = ImageMetadataCache.get(file)?.let {
+                        ImageMetadataCache.megapixelLabel(it.width, it.height)?.replace("MP", " MP")
+                    }
+                    Text(
+                        text = listOfNotNull(
+                            file.extension.uppercase().takeIf { it.isNotBlank() },
+                            file.formattedSize,
+                            mpLabel
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.testTag("more_sheet_favorite")
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        contentDescription = "Toggle favorite",
+                        tint = if (isFavorite) FolderAmber else Color.White
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MorePrimaryTile(Icons.Filled.Share, "Share", Modifier.weight(1f), "more_sheet_share", onShare)
+                MorePrimaryTile(Icons.Filled.Edit, "Rename", Modifier.weight(1f), "more_sheet_rename", onRename)
+                MorePrimaryTile(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f), "more_sheet_copy", onCopy)
+                MorePrimaryTile(Icons.Filled.DriveFileMove, "Move", Modifier.weight(1f), "more_sheet_move", onMove)
+            }
+
+            // Secondary actions laid out two per row; a lone last action spans full width.
+            // Image reference: [Open With | Containing], [Wallpaper | Lock], [Properties]
+            // Document reference: [Open With | Containing], [Lock | Properties]
+            val secondaryActions = buildList {
+                add(Pair(Icons.AutoMirrored.Filled.OpenInNew, "Open With...") to onOpenWith)
+                if (onContainingFolder != null) {
+                    add(Pair(Icons.Filled.Folder, "Containing Folder") to onContainingFolder)
+                }
+                if (onSelectText != null) {
+                    add(Pair(Icons.AutoMirrored.Filled.TextSnippet, "Select Text") to onSelectText)
+                }
+                if (onOcr != null) {
+                    add(Pair(Icons.Filled.DocumentScanner, "OCR Page Text") to onOcr)
+                }
+                if (onDictionary != null) {
+                    add(Pair(Icons.AutoMirrored.Filled.MenuBook, "Dictionary") to onDictionary)
+                }
+                if (onSetWallpaper != null) {
+                    add(Pair(Icons.Filled.Wallpaper, "Set Wallpaper") to onSetWallpaper)
+                }
+                if (onLockFile != null) {
+                    add(Pair(Icons.Filled.Lock, "Lock File") to onLockFile)
+                }
+                add(Pair(Icons.Filled.Info, if (onSetWallpaper != null) "Properties & Hashes" else "Properties") to onProperties)
+            }
+            secondaryActions.chunked(2).forEach { rowActions ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rowActions.forEach { (meta, action) ->
+                        val (icon, label) = meta
+                        MoreSecondaryAction(
+                            icon = icon,
+                            label = label,
+                            modifier = Modifier.weight(1f),
+                            testTag = "more_sheet_" + label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_'),
+                            onClick = action
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onDelete,
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f),
+                    contentColor = MaterialTheme.colorScheme.error
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("more_sheet_delete")
+            ) {
+                Icon(Icons.Filled.Delete, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Delete")
+            }
+        }
+    }
+}
+
+@Composable
+private fun MorePrimaryTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF1B202B))
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Color(0xFFE3E8F0))
+    }
+}
+
+@Composable
+private fun MoreSecondaryAction(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(14.dp))
+            .background(Color(0xFF161A23))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, contentDescription = null, tint = Color(0xFFE3E8F0), modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color(0xFFE3E8F0),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

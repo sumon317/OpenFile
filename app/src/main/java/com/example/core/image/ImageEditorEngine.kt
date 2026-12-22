@@ -526,35 +526,25 @@ object ImageEditorEngine {
                 if (!parent.exists()) parent.mkdirs()
                 val tempOut = File(parent, ".openfile_edit_${UUID.randomUUID().toString().take(8)}.tmp")
                 try {
-                    val bitmapToEncode = if (options.format == ImageExportFormat.JPEG && state.hasTransparentBackground) {
-                        Bitmap.createBitmap(rendered.width, rendered.height, Bitmap.Config.ARGB_8888).apply {
-                            val c = Canvas(this)
-                            c.drawColor(Color.WHITE)
-                            c.drawBitmap(rendered, 0f, 0f, null)
-                        }
-                    } else {
-                        rendered
+                    // Flatten transparent cutouts onto white in-place row-by-row to avoid
+                    // allocating a second full-resolution bitmap during JPEG export (#24).
+                    if (options.format == ImageExportFormat.JPEG && state.hasTransparentBackground) {
+                        flattenAlphaOntoWhiteInPlace(rendered)
                     }
-                    try {
-                        FileOutputStream(tempOut).use { fos ->
-                            val compressFormat = when (options.format) {
-                                ImageExportFormat.JPEG -> Bitmap.CompressFormat.JPEG
-                                ImageExportFormat.PNG -> Bitmap.CompressFormat.PNG
-                                ImageExportFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    Bitmap.CompressFormat.WEBP_LOSSY
-                                } else {
-                                    @Suppress("DEPRECATION")
-                                    Bitmap.CompressFormat.WEBP
-                                }
+                    FileOutputStream(tempOut).use { fos ->
+                        val compressFormat = when (options.format) {
+                            ImageExportFormat.JPEG -> Bitmap.CompressFormat.JPEG
+                            ImageExportFormat.PNG -> Bitmap.CompressFormat.PNG
+                            ImageExportFormat.WEBP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                Bitmap.CompressFormat.WEBP_LOSSY
+                            } else {
+                                @Suppress("DEPRECATION")
+                                Bitmap.CompressFormat.WEBP
                             }
-                            val ok = bitmapToEncode.compress(compressFormat, options.quality.coerceIn(50, 100), fos)
-                            if (!ok) error("Failed to encode image as ${options.format.label}")
-                            fos.flush()
                         }
-                    } finally {
-                        if (bitmapToEncode !== rendered && !bitmapToEncode.isRecycled) {
-                            bitmapToEncode.recycle()
-                        }
+                        val ok = rendered.compress(compressFormat, options.quality.coerceIn(50, 100), fos)
+                        if (!ok) error("Failed to encode image as ${options.format.label}")
+                        fos.flush()
                     }
 
                     if (targetFile.exists()) {
@@ -595,6 +585,44 @@ object ImageEditorEngine {
             }
 
             outputFile
+        }.recoverCatching { err ->
+            if (err is OutOfMemoryError) {
+                throw ExportOutOfMemoryException(
+                    "Not enough memory to save at ${options.scalePercent}% scale.",
+                    err
+                )
+            }
+            throw err
+        }
+    }
+
+    /** Actionable OOM failure raised during high-resolution export so UI can offer lower scales (#24). */
+    class ExportOutOfMemoryException(message: String, cause: Throwable? = null) : RuntimeException(message, cause)
+
+    private fun flattenAlphaOntoWhiteInPlace(bitmap: Bitmap) {
+        if (!bitmap.isMutable) return
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return
+        val row = IntArray(w)
+        for (y in 0 until h) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            flattenRowOntoWhite(row)
+            bitmap.setPixels(row, 0, w, 0, y, w, 1)
+        }
+    }
+
+    /** Pure JVM row helper: alpha-blends each ARGB pixel over opaque white in-place. */
+    fun flattenRowOntoWhite(row: IntArray) {
+        for (x in row.indices) {
+            val px = row[x]
+            val a = (px ushr 24) and 0xFF
+            if (a == 255) continue
+            val invA = 255 - a
+            val r = (((px ushr 16) and 0xFF) * a + 255 * invA) / 255
+            val g = (((px ushr 8) and 0xFF) * a + 255 * invA) / 255
+            val b = ((px and 0xFF) * a + 255 * invA) / 255
+            row[x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
         }
     }
 
@@ -645,19 +673,25 @@ object ImageEditorEngine {
             source
         }
 
-        // 1. Apply 90° quarter-turn rotation + flip
+        // 1. Apply 90° quarter-turn rotation + flip (skip full-size clone when identity to save RAM on 32MP exports)
         val quarterDeg = ((state.rotationQuarterTurns % 4) + 4) % 4 * 90f
-        val baseMatrix = Matrix().apply {
-            if (state.flipHorizontal || state.flipVertical) {
-                postScale(if (state.flipHorizontal) -1f else 1f, if (state.flipVertical) -1f else 1f)
+        val hasBaseTransform = state.flipHorizontal || state.flipVertical || quarterDeg != 0f
+        val transformed = if (hasBaseTransform) {
+            val baseMatrix = Matrix().apply {
+                if (state.flipHorizontal || state.flipVertical) {
+                    postScale(if (state.flipHorizontal) -1f else 1f, if (state.flipVertical) -1f else 1f)
+                }
+                if (quarterDeg != 0f) {
+                    postRotate(quarterDeg)
+                }
             }
-            if (quarterDeg != 0f) {
-                postRotate(quarterDeg)
+            val rotated = Bitmap.createBitmap(cutoutSource, 0, 0, cutoutSource.width, cutoutSource.height, baseMatrix, true)
+            if (cutoutSource !== source && cutoutSource !== rotated && !cutoutSource.isRecycled) {
+                cutoutSource.recycle()
             }
-        }
-        val transformed = Bitmap.createBitmap(cutoutSource, 0, 0, cutoutSource.width, cutoutSource.height, baseMatrix, true)
-        if (cutoutSource !== source && cutoutSource !== transformed && !cutoutSource.isRecycled) {
-            cutoutSource.recycle()
+            rotated
+        } else {
+            cutoutSource
         }
 
         // 2. Apply fine straighten rotation (zooming cleanly to avoid empty black corners)
@@ -1198,35 +1232,67 @@ object ImageEditorEngine {
         val w = src.width
         val h = src.height
         if (w < 3 || h < 3) return src.copy(Bitmap.Config.ARGB_8888, true)
-        val pixels = IntArray(w * h)
-        src.getPixels(pixels, 0, w, 0, 0, w, h)
-        val out = pixels.copyOf()
         val k = (strength.coerceIn(0f, 1f) * 0.85f)
+        val outBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            var prevRow = IntArray(w)
+            var currRow = IntArray(w)
+            var nextRow = IntArray(w)
+            val outRow = IntArray(w)
 
-        for (y in 1 until h - 1) {
-            val row = y * w
-            for (x in 1 until w - 1) {
-                val idx = row + x
-                val c = pixels[idx]
-                val t = pixels[idx - w]
-                val b = pixels[idx + w]
-                val l = pixels[idx - 1]
-                val r = pixels[idx + 1]
+            src.getPixels(prevRow, 0, w, 0, 0, w, 1)
+            outBitmap.setPixels(prevRow, 0, w, 0, 0, w, 1)
+            src.getPixels(currRow, 0, w, 0, 1, w, 1)
 
-                val a = (c ushr 24) and 0xFF
-                val cr = (c ushr 16) and 0xFF
-                val cg = (c ushr 8) and 0xFF
-                val cb = c and 0xFF
+            for (y in 1 until h - 1) {
+                src.getPixels(nextRow, 0, w, 0, y + 1, w, 1)
+                sharpenRow(prevRow, currRow, nextRow, outRow, w, k)
+                outBitmap.setPixels(outRow, 0, w, 0, y, w, 1)
 
-                val nr = (cr + k * (4 * cr - ((t ushr 16) and 0xFF) - ((b ushr 16) and 0xFF) - ((l ushr 16) and 0xFF) - ((r ushr 16) and 0xFF))).roundToInt().coerceIn(0, 255)
-                val ng = (cg + k * (4 * cg - ((t ushr 8) and 0xFF) - ((b ushr 8) and 0xFF) - ((l ushr 8) and 0xFF) - ((r ushr 8) and 0xFF))).roundToInt().coerceIn(0, 255)
-                val nb = (cb + k * (4 * cb - (t and 0xFF) - (b and 0xFF) - (l and 0xFF) - (r and 0xFF))).roundToInt().coerceIn(0, 255)
-
-                out[idx] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
+                val recycled = prevRow
+                prevRow = currRow
+                currRow = nextRow
+                nextRow = recycled
             }
+            // Last row (currRow holds row h - 1) is copied unchanged.
+            outBitmap.setPixels(currRow, 0, w, 0, h - 1, w, 1)
+            return outBitmap
+        } catch (t: Throwable) {
+            if (!outBitmap.isRecycled) outBitmap.recycle()
+            throw t
         }
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            setPixels(out, 0, w, 0, 0, w, h)
+    }
+
+    /** Pure JVM 3x3 unsharp-mask row helper for pixel-exact equivalence testing. */
+    fun sharpenRow(
+        prevRow: IntArray,
+        currRow: IntArray,
+        nextRow: IntArray,
+        outRow: IntArray,
+        width: Int,
+        k: Float
+    ) {
+        if (width <= 0) return
+        outRow[0] = currRow[0]
+        if (width == 1) return
+        outRow[width - 1] = currRow[width - 1]
+        for (x in 1 until width - 1) {
+            val c = currRow[x]
+            val t = prevRow[x]
+            val b = nextRow[x]
+            val l = currRow[x - 1]
+            val r = currRow[x + 1]
+
+            val a = (c ushr 24) and 0xFF
+            val cr = (c ushr 16) and 0xFF
+            val cg = (c ushr 8) and 0xFF
+            val cb = c and 0xFF
+
+            val nr = (cr + k * (4 * cr - ((t ushr 16) and 0xFF) - ((b ushr 16) and 0xFF) - ((l ushr 16) and 0xFF) - ((r ushr 16) and 0xFF))).roundToInt().coerceIn(0, 255)
+            val ng = (cg + k * (4 * cg - ((t ushr 8) and 0xFF) - ((b ushr 8) and 0xFF) - ((l ushr 8) and 0xFF) - ((r ushr 8) and 0xFF))).roundToInt().coerceIn(0, 255)
+            val nb = (cb + k * (4 * cb - (t and 0xFF) - (b and 0xFF) - (l and 0xFF) - (r and 0xFF))).roundToInt().coerceIn(0, 255)
+
+            outRow[x] = (a shl 24) or (nr shl 16) or (ng shl 8) or nb
         }
     }
 

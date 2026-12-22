@@ -105,4 +105,30 @@ class MediaEnhancementsTest {
         assertEquals("1.9MP", ImageMetadataCache.megapixelLabel(1600, 1200))
         assertNull(ImageMetadataCache.megapixelLabel(10, 10))
     }
+
+    @Test
+    fun imageMetadataCache_detectsRawAndHdrTagsSafely() {
+        val rawDng = com.example.core.model.FileReference(
+            providerType = com.example.core.model.ProviderType.LOCAL,
+            uriOrPath = "/storage/IMG_001.dng",
+            displayName = "IMG_001.dng",
+            parentUriOrPath = "/storage",
+            isDirectory = false,
+            sizeBytes = 25_000_000L,
+            lastModifiedEpochMs = 0L,
+            mimeType = "image/x-adobe-dng"
+        )
+        val hdrPhoto = rawDng.copy(uriOrPath = "/storage/PXL_2026_HDR.jpg", displayName = "PXL_2026_HDR.jpg", extension = "jpg", mimeType = "image/jpeg")
+        val hdrMeta = rawDng.copy(uriOrPath = "/storage/sunset.heic", displayName = "sunset.heic", extension = "heic", mimeType = "image/heic", metadata = mapOf("isHdr" to "true"))
+        val plainJpg = rawDng.copy(uriOrPath = "/storage/birthday.jpg", displayName = "birthday.jpg", extension = "jpg", mimeType = "image/jpeg")
+        val trickyName = rawDng.copy(uriOrPath = "/storage/myhdrphoto.jpg", displayName = "myhdrphoto.jpg", extension = "jpg", mimeType = "image/jpeg")
+        val dirRef = rawDng.copy(uriOrPath = "/storage/HDR", displayName = "HDR", extension = "", isDirectory = true)
+
+        assertEquals("RAW", ImageMetadataCache.detectFormatTag(rawDng))
+        assertEquals("HDR", ImageMetadataCache.detectFormatTag(hdrPhoto))
+        assertEquals("HDR", ImageMetadataCache.detectFormatTag(hdrMeta))
+        assertNull(ImageMetadataCache.detectFormatTag(plainJpg))
+        assertNull(ImageMetadataCache.detectFormatTag(trickyName))
+        assertNull(ImageMetadataCache.detectFormatTag(dirRef))
+    }
 }

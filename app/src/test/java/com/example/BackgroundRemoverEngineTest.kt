@@ -126,4 +126,115 @@ class BackgroundRemoverEngineTest {
         val emptyMask = SubjectAlphaMask(0, 0, FloatArray(0), "Test")
         assertEquals(0f, emptyMask.foregroundCoverage(0.5f), 0.0001f)
     }
+
+    @Test
+    fun compositeRow_matchesWholeImageReferenceAcrossAllFillModesAndInvert() {
+        val w = 9
+        val h = 7
+        val src = IntArray(w * h) { i ->
+            val a = if (i % 5 == 0) 200 else 255
+            val r = (i * 17) and 0xFF
+            val g = (i * 31 + 11) and 0xFF
+            val b = (i * 53 + 7) and 0xFF
+            (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        val bg = IntArray(w * h) { i ->
+            (0xFF shl 24) or (((i * 13) and 0xFF) shl 16) or (((i * 29) and 0xFF) shl 8) or ((i * 41) and 0xFF)
+        }
+        val mw = 4
+        val mh = 3
+        val mask = FloatArray(mw * mh) { idx -> idx.toFloat() / (mw * mh - 1).toFloat() }
+
+        val configs = listOf(
+            BackgroundRemovalConfig(enabled = true, fillMode = BackgroundFillMode.TRANSPARENT, threshold = 0.5f, feather = 0.12f, invertMask = false),
+            BackgroundRemovalConfig(enabled = true, fillMode = BackgroundFillMode.TRANSPARENT, threshold = 0.45f, feather = 0.15f, invertMask = true),
+            BackgroundRemovalConfig(enabled = true, fillMode = BackgroundFillMode.SOLID_COLOR, fillColorArgb = 0xFF2080E0.toInt(), threshold = 0.5f, feather = 0.10f),
+            BackgroundRemovalConfig(enabled = true, fillMode = BackgroundFillMode.BLUR_BG, threshold = 0.5f, feather = 0.20f, invertMask = true)
+        )
+
+        for (cfg in configs) {
+            val solidR = (cfg.fillColorArgb ushr 16) and 0xFF
+            val solidG = (cfg.fillColorArgb ushr 8) and 0xFF
+            val solidB = cfg.fillColorArgb and 0xFF
+            val scaleX = (mw - 1).toFloat() / (w - 1).toFloat()
+            val scaleY = (mh - 1).toFloat() / (h - 1).toFloat()
+
+            val expected = IntArray(w * h)
+            for (y in 0 until h) {
+                val fy = y * scaleY
+                val y0 = fy.toInt().coerceIn(0, mh - 1)
+                val y1 = minOf(y0 + 1, mh - 1)
+                val wy = fy - y0
+                for (x in 0 until w) {
+                    val fx = x * scaleX
+                    val x0 = fx.toInt().coerceIn(0, mw - 1)
+                    val x1 = minOf(x0 + 1, mw - 1)
+                    val wx = fx - x0
+                    val top = mask[y0 * mw + x0] + (mask[y0 * mw + x1] - mask[y0 * mw + x0]) * wx
+                    val bot = mask[y1 * mw + x0] + (mask[y1 * mw + x1] - mask[y1 * mw + x0]) * wx
+                    val alpha = BackgroundRemoverEngine.computeRefinedAlpha(top + (bot - top) * wy, cfg.threshold, cfg.feather, cfg.invertMask)
+                    val idx = y * w + x
+                    val px = src[idx]
+                    val sr = (px ushr 16) and 0xFF
+                    val sg = (px ushr 8) and 0xFF
+                    val sb = px and 0xFF
+                    val sa = (px ushr 24) and 0xFF
+                    expected[idx] = when (cfg.fillMode) {
+                        BackgroundFillMode.TRANSPARENT -> (((sa * alpha) / 255) shl 24) or (sr shl 16) or (sg shl 8) or sb
+                        BackgroundFillMode.SOLID_COLOR -> {
+                            val inv = 255 - alpha
+                            (0xFF shl 24) or (((sr * alpha + solidR * inv) / 255) shl 16) or (((sg * alpha + solidG * inv) / 255) shl 8) or ((sb * alpha + solidB * inv) / 255)
+                        }
+                        BackgroundFillMode.BLUR_BG -> {
+                            val bpx = bg[idx]
+                            val inv = 255 - alpha
+                            (0xFF shl 24) or (((sr * alpha + ((bpx ushr 16) and 0xFF) * inv) / 255) shl 16) or (((sg * alpha + ((bpx ushr 8) and 0xFF) * inv) / 255) shl 8) or ((sb * alpha + (bpx and 0xFF) * inv) / 255)
+                        }
+                    }
+                }
+            }
+
+            val actual = IntArray(w * h)
+            val srcRow = IntArray(w)
+            val bgRow = IntArray(w)
+            val outRow = IntArray(w)
+            for (y in 0 until h) {
+                src.copyInto(srcRow, 0, y * w, (y + 1) * w)
+                bg.copyInto(bgRow, 0, y * w, (y + 1) * w)
+                BackgroundRemoverEngine.compositeRow(srcRow, bgRow, outRow, y, w, h, mask, mw, mh, cfg)
+                outRow.copyInto(actual, y * w)
+            }
+            assertTrue("Row-wise composite mismatch for $cfg", expected.contentEquals(actual))
+        }
+    }
+
+    @Test
+    fun memoryGuard_flags32MpOn192MbHeapAndPermitsLowerScale() {
+        // 32MP (4896x6528) matches issue #24 real-world device report (~192 MB growth limit)
+        assertTrue(4896L * 6528L <= BackgroundRemoverEngine.MAX_COMPOSITE_PIXELS)
+        val est100 = BackgroundRemoverEngine.estimateExportWorkingSetBytes(
+            width = 4896,
+            height = 6528,
+            hasBackgroundRemoval = true,
+            hasBlurBackground = false,
+            hasTransform = false
+        )
+        val max192Mb = 192L * 1024L * 1024L
+        assertFalse(
+            "32MP BG removal should trigger pre-flight guard on 192 MB heap (est=${est100 / (1024 * 1024)} MB)",
+            BackgroundRemoverEngine.fitsInHeapBudget(est100, max192Mb, usedHeapBytes = 32L * 1024L * 1024L)
+        )
+
+        val est25 = BackgroundRemoverEngine.estimateExportWorkingSetBytes(
+            width = 4896 / 4,
+            height = 6528 / 4,
+            hasBackgroundRemoval = true,
+            hasBlurBackground = false,
+            hasTransform = false
+        )
+        assertTrue(
+            "25% scale should comfortably fit on 192 MB heap",
+            BackgroundRemoverEngine.fitsInHeapBudget(est25, max192Mb, usedHeapBytes = 32L * 1024L * 1024L)
+        )
+    }
 }

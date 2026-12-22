@@ -55,6 +55,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.ContentCopy
@@ -66,6 +68,8 @@ import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Contrast
@@ -1771,7 +1775,10 @@ fun PdfDocumentViewer(
     showSearchBar: Boolean = false,
     onShowSearchBarChange: (Boolean) -> Unit = {},
     ocrTriggerNonce: Int = 0,
-    selectTextTriggerNonce: Int = 0
+    selectTextTriggerNonce: Int = 0,
+    onOpenMore: (() -> Unit)? = null,
+    onOpenDictionary: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -2055,22 +2062,14 @@ fun PdfDocumentViewer(
                 }
             }
 
-            // External triggers from the 3-dots menu
-            LaunchedEffect(ocrTriggerNonce) {
-                if (ocrTriggerNonce > 0) {
-                    pageTextSheetPageIndex = mostVisibleIndex
-                    showPageTextSheet = true
-                    runOcrForPage(mostVisibleIndex)
-                }
-            }
-
-            LaunchedEffect(selectTextTriggerNonce) {
-                if (selectTextTriggerNonce > 0) {
-                    pageTextSheetPageIndex = mostVisibleIndex
-                    showPageTextSheet = true
-                    val existing = extractedPages[mostVisibleIndex]
-                    if (existing == null || existing.fullText.isBlank()) {
-                        isRunningOcr = true
+            // Helper: open the selectable page text sheet (embedded text first, OCR fallback)
+            fun openSelectTextForCurrentPage() {
+                pageTextSheetPageIndex = mostVisibleIndex
+                showPageTextSheet = true
+                val existing = extractedPages[mostVisibleIndex]
+                if (existing == null || existing.fullText.isBlank()) {
+                    isRunningOcr = true
+                    coroutineScope.launch {
                         val backing = docSession.backingPdfFile
                         val embedded = if (backing != null) {
                             DocumentOcrAndTextEngine.extractPdfPageText(context, backing, mostVisibleIndex).getOrNull()
@@ -2086,6 +2085,21 @@ fun PdfDocumentViewer(
                         }
                         isRunningOcr = false
                     }
+                }
+            }
+
+            // External triggers from the 3-dots menu
+            LaunchedEffect(ocrTriggerNonce) {
+                if (ocrTriggerNonce > 0) {
+                    pageTextSheetPageIndex = mostVisibleIndex
+                    showPageTextSheet = true
+                    runOcrForPage(mostVisibleIndex)
+                }
+            }
+
+            LaunchedEffect(selectTextTriggerNonce) {
+                if (selectTextTriggerNonce > 0) {
+                    openSelectTextForCurrentPage()
                 }
             }
 
@@ -2324,52 +2338,24 @@ fun PdfDocumentViewer(
                 exit = slideOutVertically(targetOffsetY = { it })
             ) {
                 Surface(
-                    color = barBgColor,
+                    color = barBgColor.copy(alpha = 0.95f),
                     contentColor = barContentColor,
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(24.dp),
+                    shadowElevation = 8.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 0.5.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp)
+                        .padding(bottom = 10.dp)
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 4.dp)
                     ) {
-                        // Continuous Page Scrubber Slider (for multi-page documents)
-                        if (pageCount > 1) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "1",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LocalContentColor.current.copy(alpha = 0.72f)
-                                )
-                                Slider(
-                                    value = sliderPosition.coerceIn(1f, pageCount.toFloat()),
-                                    onValueChange = {
-                                        isDraggingSlider = true
-                                        sliderPosition = it
-                                    },
-                                    onValueChangeFinished = {
-                                        val targetIndex = (sliderPosition.roundToInt() - 1).coerceIn(0, pageCount - 1)
-                                        isDraggingSlider = false
-                                        coroutineScope.launch {
-                                            listState.scrollToItem(targetIndex)
-                                        }
-                                    },
-                                    valueRange = 1f..pageCount.toFloat(),
-                                    steps = if (pageCount in 3..50) pageCount - 2 else 0,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(horizontal = 8.dp)
-                                )
-                                Text(
-                                    text = "$pageCount",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LocalContentColor.current.copy(alpha = 0.72f)
-                                )
-                            }
-                        }
 
                         // Navigation & Theme Row
                         Row(
@@ -2377,27 +2363,31 @@ fun PdfDocumentViewer(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Previous Page
+                            // Live viewer controls: search, select text, OCR, dictionary, more
                             IconButton(
-                                onClick = {
-                                    if (mostVisibleIndex > 0) {
-                                        coroutineScope.launch {
-                                            listState.animateScrollToItem(mostVisibleIndex - 1)
-                                        }
-                                    }
-                                },
-                                enabled = mostVisibleIndex > 0
+                                onClick = { onShowSearchBarChange(!showSearchBar) },
+                                modifier = Modifier.testTag("pdf_bar_search")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Page")
+                                Icon(Icons.Filled.Search, contentDescription = "Search in document")
                             }
 
-                            // Page Jump Button
-                            val displayedPage = if (isDraggingSlider) sliderPosition.roundToInt().coerceIn(1, pageCount) else currentPage
-                            val pageTitleStyle = if (config.screenWidthDp < 360) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium
-                            TextButton(onClick = { showJumpDialog = true }) {
+                            if (onShare != null) {
+                                IconButton(
+                                    onClick = onShare,
+                                    modifier = Modifier.testTag("pdf_bar_share")
+                                ) {
+                                    Icon(Icons.Filled.Share, contentDescription = "Share")
+                                }
+                            }
+
+                            // Current page / total - tap to jump to a page
+                            TextButton(
+                                onClick = { showJumpDialog = true },
+                                modifier = Modifier.testTag("pdf_bar_page_indicator")
+                            ) {
                                 Text(
-                                    text = "Page $displayedPage of $pageCount",
-                                    style = pageTitleStyle,
+                                    text = "$currentPage of $pageCount",
+                                    style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = barContentColor,
                                     maxLines = 1,
@@ -2423,18 +2413,13 @@ fun PdfDocumentViewer(
                                 Icon(themeIcon, contentDescription = themeDesc)
                             }
 
-                            // Next Page
-                            IconButton(
-                                onClick = {
-                                    if (mostVisibleIndex < pageCount - 1) {
-                                        coroutineScope.launch {
-                                            listState.animateScrollToItem(mostVisibleIndex + 1)
-                                        }
-                                    }
-                                },
-                                enabled = mostVisibleIndex < pageCount - 1
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Page")
+                            if (onOpenMore != null) {
+                                IconButton(
+                                    onClick = onOpenMore,
+                                    modifier = Modifier.testTag("pdf_bar_more")
+                                ) {
+                                    Icon(Icons.Filled.MoreHoriz, contentDescription = "More actions")
+                                }
                             }
                         }
                     }

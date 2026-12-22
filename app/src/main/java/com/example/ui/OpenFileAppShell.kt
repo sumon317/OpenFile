@@ -599,6 +599,21 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 dictionaryEngine = viewModel.dictionaryEngine,
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
                 onOpenProperties = { viewModel.openPropertiesSheet(it) },
+                onShareFile = { viewModel.shareFileItem(it) },
+                onDeleteFile = { item, toTrash -> viewModel.deleteItems(listOf(item), toTrash) },
+                onRenameFile = { item, newName -> viewModel.renameItem(item, newName) },
+                onClipboardTransfer = { item, move ->
+                    viewModel.transferEngine.copyToClipboard(
+                        listOf(item),
+                        if (move) com.example.core.filesystem.ClipboardMode.CUT
+                        else com.example.core.filesystem.ClipboardMode.COPY
+                    )
+                    viewModel.showStatus(
+                        if (move) "Ready to move - open the destination folder and paste"
+                        else "Copied - open the destination folder and paste"
+                    )
+                },
+                onOpenContainingFolder = { viewModel.openContainingFolder(it) },
                 onImageEdited = { savedFile, overwrote -> viewModel.onEditedImageSaved(savedFile, overwrote) }
             )
         }

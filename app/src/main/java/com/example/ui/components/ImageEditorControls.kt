@@ -6,6 +6,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -772,6 +774,27 @@ internal fun ImageExportOptionsDialog(
     val (outW, outH) = remember(originalWidth, originalHeight, editState, scalePercent) {
         ImageEditorEngine.computeOutputDimensions(originalWidth, originalHeight, editState, scalePercent)
     }
+    var overrideMemoryGuard by remember(scalePercent, editState.backgroundRemoval) { mutableStateOf(false) }
+    val estimatedBytes = remember(outW, outH, editState) {
+        com.example.core.image.BackgroundRemoverEngine.estimateExportWorkingSetBytes(
+            width = outW,
+            height = outH,
+            hasBackgroundRemoval = editState.backgroundRemoval.enabled,
+            hasBlurBackground = editState.backgroundRemoval.fillMode == com.example.core.image.BackgroundFillMode.BLUR_BG,
+            hasTransform = editState.flipHorizontal || editState.flipVertical ||
+                editState.rotationQuarterTurns % 4 != 0 || kotlin.math.abs(editState.fineRotationDegrees) > 0.05f
+        )
+    }
+    val exceedsMemoryBudget = remember(estimatedBytes) {
+        val rt = Runtime.getRuntime()
+        val used = (rt.totalMemory() - rt.freeMemory()).coerceAtLeast(0L)
+        !com.example.core.image.BackgroundRemoverEngine.fitsInHeapBudget(
+            estimatedBytes = estimatedBytes,
+            maxHeapBytes = rt.maxMemory(),
+            usedHeapBytes = used
+        )
+    }
+    val showMemoryWarning = exceedsMemoryBudget && !overrideMemoryGuard
 
     AlertDialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
@@ -843,6 +866,47 @@ internal fun ImageExportOptionsDialog(
                     }
                 }
 
+                if (showMemoryWarning) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("export_memory_guard_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val estMb = (estimatedBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                            Text(
+                                text = "High memory usage (~${estMb} MB estimated). Saving at a lower scale prevents OutOfMemoryError on this device.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(75, 50, 25).filter { it < scalePercent }.forEach { lower ->
+                                    TextButton(
+                                        onClick = { scalePercent = lower },
+                                        modifier = Modifier.testTag("export_guard_scale_$lower")
+                                    ) {
+                                        Text("Save at $lower%")
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { overrideMemoryGuard = true },
+                                    modifier = Modifier.testTag("export_guard_try_anyway")
+                                ) {
+                                    Text("Try anyway")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (canOverwriteOriginal) {
                     HorizontalDivider()
                     Row(
@@ -881,19 +945,29 @@ internal fun ImageExportOptionsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    onExport(
-                        ImageExportOptions(
-                            format = format,
-                            quality = quality.roundToInt(),
-                            scalePercent = scalePercent,
-                            overwriteOriginal = overwriteOriginal && canOverwriteOriginal
+                    if (showMemoryWarning) {
+                        overrideMemoryGuard = true
+                    } else {
+                        onExport(
+                            ImageExportOptions(
+                                format = format,
+                                quality = quality.roundToInt(),
+                                scalePercent = scalePercent,
+                                overwriteOriginal = overwriteOriginal && canOverwriteOriginal
+                            )
                         )
-                    )
+                    }
                 },
                 enabled = !isExporting,
                 modifier = Modifier.testTag("export_confirm_save")
             ) {
-                Text(if (overwriteOriginal && canOverwriteOriginal) "Overwrite" else "Save Copy")
+                Text(
+                    when {
+                        showMemoryWarning -> "Try anyway"
+                        overwriteOriginal && canOverwriteOriginal -> "Overwrite"
+                        else -> "Save Copy"
+                    }
+                )
             }
         },
         dismissButton = {

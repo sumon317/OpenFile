@@ -785,6 +785,39 @@ fun ImageEditorScreen(
 
     // Save / Export Options Dialog
     val exportLoaded = loadedImage
+    var oomRecoveryOptions by remember { mutableStateOf<com.example.core.image.ImageExportOptions?>(null) }
+
+    fun triggerExport(options: com.example.core.image.ImageExportOptions) {
+        val loaded = loadedImage ?: return
+        if (isExporting) return
+        isExporting = true
+        coroutineScope.launch {
+            val result = ImageEditorEngine.exportEditedImage(
+                context = context,
+                sourceFile = loaded.sourceFile,
+                state = editState,
+                options = options,
+                subjectMask = subjectMask
+            )
+            isExporting = false
+            result.onSuccess { outFile ->
+                oomRecoveryOptions = null
+                showExportDialog = false
+                onSaved(outFile, options.overwriteOriginal)
+            }.onFailure { err ->
+                if (err is ImageEditorEngine.ExportOutOfMemoryException || err is OutOfMemoryError) {
+                    oomRecoveryOptions = options
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Save failed: ${err.message ?: "Unknown error"}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
     if (showExportDialog && exportLoaded != null) {
         ImageExportOptionsDialog(
             originalWidth = exportLoaded.originalWidth,
@@ -792,31 +825,52 @@ fun ImageEditorScreen(
             editState = editState,
             canOverwriteOriginal = canOverwriteOriginal,
             isExporting = isExporting,
-            onExport = { options ->
-                if (isExporting) return@ImageExportOptionsDialog
-                isExporting = true
-                coroutineScope.launch {
-                    val result = ImageEditorEngine.exportEditedImage(
-                        context = context,
-                        sourceFile = exportLoaded.sourceFile,
-                        state = editState,
-                        options = options,
-                        subjectMask = subjectMask
+            onExport = { options -> triggerExport(options) },
+            onDismiss = { if (!isExporting) showExportDialog = false }
+        )
+    }
+
+    oomRecoveryOptions?.let { failedOpts ->
+        AlertDialog(
+            onDismissRequest = { if (!isExporting) oomRecoveryOptions = null },
+            title = { Text("Not enough memory to save") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Saving at ${failedOpts.scalePercent}% scale ran out of memory on this device. Choose a lower scale to save safely, or try again."
                     )
-                    isExporting = false
-                    result.onSuccess { outFile ->
-                        showExportDialog = false
-                        onSaved(outFile, options.overwriteOriginal)
-                    }.onFailure { err ->
-                        Toast.makeText(
-                            context,
-                            "Save failed: ${err.message ?: "Unknown error"}",
-                            Toast.LENGTH_LONG
-                        ).show()
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(75, 50, 25).filter { it < failedOpts.scalePercent }.forEach { lower ->
+                            TextButton(
+                                onClick = {
+                                    val next = failedOpts.copy(scalePercent = lower)
+                                    oomRecoveryOptions = null
+                                    triggerExport(next)
+                                },
+                                modifier = Modifier.testTag("oom_retry_scale_$lower")
+                            ) {
+                                Text("$lower%")
+                            }
+                        }
                     }
                 }
             },
-            onDismiss = { if (!isExporting) showExportDialog = false }
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        oomRecoveryOptions = null
+                        triggerExport(failedOpts)
+                    },
+                    modifier = Modifier.testTag("oom_retry_anyway")
+                ) {
+                    Text("Try anyway")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { oomRecoveryOptions = null }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

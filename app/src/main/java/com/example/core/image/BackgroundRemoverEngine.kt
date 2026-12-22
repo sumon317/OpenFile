@@ -203,9 +203,15 @@ object BackgroundRemoverEngine {
         }
     }
 
+    /** Safe upper bound for full-resolution compositing (supports 32MP-64MP photos while blocking DoS headers). */
+    const val MAX_COMPOSITE_PIXELS: Long = 100_000_000L
+
     /**
      * Composites [sourceBitmap] using [mask] and [config] (Transparent PNG cutout, Solid Color
      * replacement, or Portrait Bokeh Background Blur).
+     *
+     * Processes one row at a time so even a 32MP (4896x6528) export uses only a few tens of KB
+     * of temporary Java heap arrays instead of multiple 128 MB full-image `IntArray` buffers (#24).
      */
     fun applyBackgroundRemoval(
         sourceBitmap: Bitmap,
@@ -214,26 +220,10 @@ object BackgroundRemoverEngine {
     ): Bitmap {
         val w = sourceBitmap.width
         val h = sourceBitmap.height
-        require(w > 0 && h > 0 && w.toLong() * h.toLong() <= 20_000_000L) {
+        val totalPixels = w.toLong() * h.toLong()
+        require(w > 0 && h > 0 && totalPixels <= MAX_COMPOSITE_PIXELS) {
             "Source bitmap dimensions exceed safe processing limit"
         }
-        val srcPixels = IntArray(w * h)
-        sourceBitmap.getPixels(srcPixels, 0, w, 0, 0, w, h)
-
-        val outPixels = IntArray(w * h)
-        val bgPixels: IntArray? = if (config.fillMode == BackgroundFillMode.BLUR_BG) {
-            val blurred = createBlurredBackground(sourceBitmap, config.blurRadius)
-            val arr = IntArray(w * h)
-            blurred.getPixels(arr, 0, w, 0, 0, w, h)
-            if (blurred !== sourceBitmap && !blurred.isRecycled) blurred.recycle()
-            arr
-        } else {
-            null
-        }
-
-        val solidR = (config.fillColorArgb ushr 16) and 0xFF
-        val solidG = (config.fillColorArgb ushr 8) and 0xFF
-        val solidB = config.fillColorArgb and 0xFF
 
         val mw = mask.width
         val mh = mask.height
@@ -241,77 +231,164 @@ object BackgroundRemoverEngine {
         if (mw <= 0 || mh <= 0 || mData.size < mw * mh) {
             return sourceBitmap.copy(Bitmap.Config.ARGB_8888, false)
         }
-        val scaleX = if (w > 1) (mw - 1).toFloat() / (w - 1).toFloat() else 0f
-        val scaleY = if (h > 1) (mh - 1).toFloat() / (h - 1).toFloat() else 0f
 
-        for (y in 0 until h) {
-            val fy = y * scaleY
-            val y0 = fy.toInt().coerceIn(0, mh - 1)
-            val y1 = min(y0 + 1, mh - 1)
-            val wy = fy - y0
-            val row0 = y0 * mw
-            val row1 = y1 * mw
-            val dstRow = y * w
+        val blurredBitmap: Bitmap? = if (config.fillMode == BackgroundFillMode.BLUR_BG) {
+            createBlurredBackground(sourceBitmap, config.blurRadius)
+        } else {
+            null
+        }
 
-            for (x in 0 until w) {
-                val fx = x * scaleX
-                val x0 = fx.toInt().coerceIn(0, mw - 1)
-                val x1 = min(x0 + 1, mw - 1)
-                val wx = fx - x0
-
-                // Bilinear confidence sampling for smooth scaling to full resolution
-                val c00 = mData[row0 + x0]
-                val c10 = mData[row0 + x1]
-                val c01 = mData[row1 + x0]
-                val c11 = mData[row1 + x1]
-                val top = c00 + (c10 - c00) * wx
-                val bot = c01 + (c11 - c01) * wx
-                val conf = top + (bot - top) * wy
-
-                val alphaInt = computeRefinedAlpha(
-                    confidence = conf,
-                    threshold = config.threshold,
-                    feather = config.feather,
-                    invertMask = config.invertMask
+        val outBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        try {
+            val srcRow = IntArray(w)
+            val outRow = IntArray(w)
+            val bgRow = if (blurredBitmap != null) IntArray(w) else null
+            for (y in 0 until h) {
+                sourceBitmap.getPixels(srcRow, 0, w, 0, y, w, 1)
+                if (blurredBitmap != null && bgRow != null) {
+                    blurredBitmap.getPixels(bgRow, 0, w, 0, y, w, 1)
+                }
+                compositeRow(
+                    srcRow = srcRow,
+                    bgRow = bgRow,
+                    outRow = outRow,
+                    y = y,
+                    width = w,
+                    height = h,
+                    maskData = mData,
+                    maskWidth = mw,
+                    maskHeight = mh,
+                    config = config
                 )
+                outBitmap.setPixels(outRow, 0, w, 0, y, w, 1)
+            }
+            return outBitmap
+        } catch (t: Throwable) {
+            if (!outBitmap.isRecycled) outBitmap.recycle()
+            throw t
+        } finally {
+            if (blurredBitmap != null && blurredBitmap !== sourceBitmap && !blurredBitmap.isRecycled) {
+                blurredBitmap.recycle()
+            }
+        }
+    }
 
-                val idx = dstRow + x
-                val px = srcPixels[idx]
-                val srcA = (px ushr 24) and 0xFF
-                val srcR = (px ushr 16) and 0xFF
-                val srcG = (px ushr 8) and 0xFF
-                val srcB = px and 0xFF
+    /**
+     * Pure JVM single-row compositor extracted from [applyBackgroundRemoval] so equivalence
+     * tests can assert exact pixel parity against a whole-image reference implementation.
+     */
+    fun compositeRow(
+        srcRow: IntArray,
+        bgRow: IntArray?,
+        outRow: IntArray,
+        y: Int,
+        width: Int,
+        height: Int,
+        maskData: FloatArray,
+        maskWidth: Int,
+        maskHeight: Int,
+        config: BackgroundRemovalConfig
+    ) {
+        val solidR = (config.fillColorArgb ushr 16) and 0xFF
+        val solidG = (config.fillColorArgb ushr 8) and 0xFF
+        val solidB = config.fillColorArgb and 0xFF
+        val scaleX = if (width > 1) (maskWidth - 1).toFloat() / (width - 1).toFloat() else 0f
+        val scaleY = if (height > 1) (maskHeight - 1).toFloat() / (height - 1).toFloat() else 0f
 
-                when (config.fillMode) {
-                    BackgroundFillMode.TRANSPARENT -> {
-                        val finalA = (srcA * alphaInt) / 255
-                        outPixels[idx] = (finalA shl 24) or (srcR shl 16) or (srcG shl 8) or srcB
-                    }
-                    BackgroundFillMode.SOLID_COLOR -> {
-                        val invA = 255 - alphaInt
-                        val r = (srcR * alphaInt + solidR * invA) / 255
-                        val g = (srcG * alphaInt + solidG * invA) / 255
-                        val b = (srcB * alphaInt + solidB * invA) / 255
-                        outPixels[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                    }
-                    BackgroundFillMode.BLUR_BG -> {
-                        val bg = bgPixels?.get(idx) ?: px
-                        val bgR = (bg ushr 16) and 0xFF
-                        val bgG = (bg ushr 8) and 0xFF
-                        val bgB = bg and 0xFF
-                        val invA = 255 - alphaInt
-                        val r = (srcR * alphaInt + bgR * invA) / 255
-                        val g = (srcG * alphaInt + bgG * invA) / 255
-                        val b = (srcB * alphaInt + bgB * invA) / 255
-                        outPixels[idx] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
-                    }
+        val fy = y * scaleY
+        val y0 = fy.toInt().coerceIn(0, maskHeight - 1)
+        val y1 = min(y0 + 1, maskHeight - 1)
+        val wy = fy - y0
+        val row0 = y0 * maskWidth
+        val row1 = y1 * maskWidth
+
+        for (x in 0 until width) {
+            val fx = x * scaleX
+            val x0 = fx.toInt().coerceIn(0, maskWidth - 1)
+            val x1 = min(x0 + 1, maskWidth - 1)
+            val wx = fx - x0
+
+            // Bilinear confidence sampling for smooth scaling to full resolution
+            val c00 = maskData[row0 + x0]
+            val c10 = maskData[row0 + x1]
+            val c01 = maskData[row1 + x0]
+            val c11 = maskData[row1 + x1]
+            val top = c00 + (c10 - c00) * wx
+            val bot = c01 + (c11 - c01) * wx
+            val conf = top + (bot - top) * wy
+
+            val alphaInt = computeRefinedAlpha(
+                confidence = conf,
+                threshold = config.threshold,
+                feather = config.feather,
+                invertMask = config.invertMask
+            )
+
+            val px = srcRow[x]
+            val srcA = (px ushr 24) and 0xFF
+            val srcR = (px ushr 16) and 0xFF
+            val srcG = (px ushr 8) and 0xFF
+            val srcB = px and 0xFF
+
+            outRow[x] = when (config.fillMode) {
+                BackgroundFillMode.TRANSPARENT -> {
+                    val finalA = (srcA * alphaInt) / 255
+                    (finalA shl 24) or (srcR shl 16) or (srcG shl 8) or srcB
+                }
+                BackgroundFillMode.SOLID_COLOR -> {
+                    val invA = 255 - alphaInt
+                    val r = (srcR * alphaInt + solidR * invA) / 255
+                    val g = (srcG * alphaInt + solidG * invA) / 255
+                    val b = (srcB * alphaInt + solidB * invA) / 255
+                    (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+                BackgroundFillMode.BLUR_BG -> {
+                    val bg = bgRow?.get(x) ?: px
+                    val bgR = (bg ushr 16) and 0xFF
+                    val bgG = (bg ushr 8) and 0xFF
+                    val bgB = bg and 0xFF
+                    val invA = 255 - alphaInt
+                    val r = (srcR * alphaInt + bgR * invA) / 255
+                    val g = (srcG * alphaInt + bgG * invA) / 255
+                    val b = (srcB * alphaInt + bgB * invA) / 255
+                    (0xFF shl 24) or (r shl 16) or (g shl 8) or b
                 }
             }
         }
+    }
 
-        return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).apply {
-            setPixels(outPixels, 0, w, 0, 0, w, h)
-        }
+    /**
+     * Estimates peak working-set bytes needed to export an image at `(width, height)`.
+     * Used by the pre-flight memory guard before attempting a high-resolution render (#24).
+     */
+    fun estimateExportWorkingSetBytes(
+        width: Int,
+        height: Int,
+        hasBackgroundRemoval: Boolean,
+        hasBlurBackground: Boolean,
+        hasTransform: Boolean = false
+    ): Long {
+        if (width <= 0 || height <= 0) return 0L
+        val bitmapBytes = width.toLong() * height.toLong() * 4L
+        // Source decoded + final rendered bitmap (2x). Add extra full-size frame when cutout or
+        // transform briefly overlaps with the source bitmap; blur holds a scaled-up bg bitmap.
+        var multiplier = 2L
+        if (hasBackgroundRemoval) multiplier += 1L
+        if (hasBackgroundRemoval && hasBlurBackground) multiplier += 1L
+        if (hasTransform) multiplier += 1L
+        // Reserve ~16 MB headroom for GC/runtime/encoder buffers.
+        return bitmapBytes * multiplier + (16L * 1024L * 1024L)
+    }
+
+    /** Returns true when [estimatedBytes] fits comfortably within remaining JVM heap headroom. */
+    fun fitsInHeapBudget(
+        estimatedBytes: Long,
+        maxHeapBytes: Long,
+        usedHeapBytes: Long,
+        safetyFraction: Double = 0.85
+    ): Boolean {
+        val available = (maxHeapBytes - usedHeapBytes).coerceAtLeast(0L)
+        return estimatedBytes <= (available * safetyFraction).toLong()
     }
 
     /**
