@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -84,6 +85,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
@@ -108,13 +110,33 @@ import kotlinx.coroutines.launch
 fun WordLookupTextToolbarProvider(
     onLookupSelectedText: (String) -> Unit,
     onSearchInDocument: ((String) -> Unit)? = null,
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null,
+    onClearSelection: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
     val parentToolbar = LocalTextToolbar.current
     val clipboardManager = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
     var isSelectionShown by remember { mutableStateOf(false) }
     var activeCopyCallback by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    LaunchedEffect(isSelectionShown) {
+        onSelectionActiveChange?.invoke(isSelectionShown)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            onSelectionActiveChange?.invoke(false)
+        }
+    }
+
+    fun dismissSelection() {
+        parentToolbar.hide()
+        isSelectionShown = false
+        activeCopyCallback = null
+        focusManager.clearFocus(force = true)
+        onClearSelection?.invoke()
+    }
 
     val delegatingToolbar = remember(parentToolbar) {
         object : TextToolbar {
@@ -210,8 +232,7 @@ fun WordLookupTextToolbarProvider(
                     FilledTonalButton(
                         onClick = {
                             val selected = captureSelectedText()
-                            parentToolbar.hide()
-                            isSelectionShown = false
+                            dismissSelection()
                             if (selected != null) {
                                 onLookupSelectedText(selected)
                             }
@@ -232,8 +253,7 @@ fun WordLookupTextToolbarProvider(
                         FilledTonalButton(
                             onClick = {
                                 val selected = captureSelectedText()
-                                parentToolbar.hide()
-                                isSelectionShown = false
+                                dismissSelection()
                                 if (selected != null) {
                                     onSearchInDocument(selected)
                                 }
@@ -252,10 +272,8 @@ fun WordLookupTextToolbarProvider(
                     }
 
                     IconButton(
-                        onClick = {
-                            parentToolbar.hide()
-                            isSelectionShown = false
-                        }
+                        onClick = { dismissSelection() },
+                        modifier = Modifier.testTag("selection_dismiss_button")
                     ) {
                         Icon(
                             Icons.Filled.Close,
@@ -384,6 +402,7 @@ fun WordActionPopupSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)

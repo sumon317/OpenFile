@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -184,7 +186,7 @@ fun NetworkScreen(
             FilterChip(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                label = { Text("Remote Connections (FTP / SFTP / SMB)") },
+                label = { Text("Remote Connections") },
                 modifier = Modifier.testTag("network_tab_remote_clients")
             )
         }
@@ -392,10 +394,12 @@ private fun FtpServerControlTab(
     ) {
         // Collapsible Unencrypted FTP Security Warning Banner (collapsed by default)
         item {
+            val isDarkNoticeBg = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val noticeAccent = if (isDarkNoticeBg) FolderAmber else Color(0xFF9A5B00)
             Card(
                 onClick = { isNoticeExpanded = !isNoticeExpanded },
                 colors = CardDefaults.cardColors(
-                    containerColor = FolderAmber.copy(alpha = 0.14f)
+                    containerColor = if (isDarkNoticeBg) FolderAmber.copy(alpha = 0.14f) else Color(0xFFFFF3DC)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -418,7 +422,7 @@ private fun FtpServerControlTab(
                             Icon(
                                 imageVector = Icons.Filled.Warning,
                                 contentDescription = null,
-                                tint = FolderAmber,
+                                tint = noticeAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -426,7 +430,7 @@ private fun FtpServerControlTab(
                                 text = "Security Notice",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = FolderAmber
+                                color = noticeAccent
                             )
                         }
                         IconButton(
@@ -438,7 +442,7 @@ private fun FtpServerControlTab(
                             Icon(
                                 imageVector = if (isNoticeExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                 contentDescription = if (isNoticeExpanded) "Collapse security notice" else "Expand security notice",
-                                tint = FolderAmber
+                                tint = noticeAccent
                             )
                         }
                     }
@@ -1277,7 +1281,9 @@ private fun AddNetworkProfileDialog(
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.heightIn(max = 420.dp)
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("FTP" to 2121, "FTPS" to 990, "SFTP" to 22, "SMB" to 445).forEach { (proto, defaultPort) ->
@@ -1338,7 +1344,9 @@ private fun AddNetworkProfileDialog(
                         onValueChange = { secret = it },
                         label = {
                             Text(
-                                if (protocol == "SFTP") "Password or PEM Private Key" else "Password (Encrypted in Keystore)"
+                                text = if (protocol == "SFTP") "Password / Private Key" else "Password (Keystore)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),

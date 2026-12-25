@@ -98,6 +98,7 @@ import com.example.core.image.CollageStyleConfig
 import com.example.core.image.ImageExportFormat
 import com.example.core.image.PhotoCollageEngine
 import com.example.core.model.FileReference
+import com.example.ui.theme.OpenFileDarkroomTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
@@ -206,6 +207,7 @@ fun PhotoCollageStudioScreen(
         if (!isExporting) onDismiss()
     }
 
+    OpenFileDarkroomTheme {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -910,6 +912,7 @@ fun PhotoCollageStudioScreen(
                 }
             }
         }
+    }
     }
 }
 

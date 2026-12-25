@@ -109,13 +109,15 @@ fun SpreadsheetCanvasGrid(
     val colCount = sheet.colCount
     val rowCount = sheet.rowCount
 
-    val colWidths = remember(sheet, defaultColWidthPx) {
+    val charWidthPx = with(density) { 7.5.dp.toPx() }
+    val minColWidthPx = with(density) { 48.dp.toPx() }
+    val maxColWidthPx = with(density) { 300.dp.toPx() }
+    val colWidths = remember(sheet, defaultColWidthPx, charWidthPx) {
         FloatArray(colCount) { colIdx ->
             val colPr = sheet.columns[colIdx]
             if (colPr?.isHidden == true) 0f
             else if (colPr?.widthChars != null) {
-                // OOXML character width to pixels
-                (colPr.widthChars * 18f * (defaultColWidthPx / 90f)).coerceIn(40f, 600f)
+                (colPr.widthChars * charWidthPx).coerceIn(minColWidthPx, maxColWidthPx)
             } else {
                 defaultColWidthPx
             }
@@ -340,7 +342,15 @@ fun SpreadsheetCanvasGrid(
                         // Draw Cell Text
                         val text = cell?.displayValue ?: ""
                         if (text.isNotBlank()) {
-                            textPaint.color = cell?.style?.font?.colorRgb ?: onSurface.toArgb()
+                            val effectiveBg = if (fillRgb != null) Color(fillRgb) else surfaceColor
+                            val bgLuma = 0.299f * effectiveBg.red + 0.587f * effectiveBg.green + 0.114f * effectiveBg.blue
+                            val rawFg = cell?.style?.font?.colorRgb?.let { Color(it) } ?: onSurface
+                            val fgLuma = 0.299f * rawFg.red + 0.587f * rawFg.green + 0.114f * rawFg.blue
+                            textPaint.color = if (kotlin.math.abs(fgLuma - bgLuma) < 0.30f) {
+                                if (bgLuma > 0.5f) Color(0xFF1F1F1F).toArgb() else Color(0xFFECECEC).toArgb()
+                            } else {
+                                rawFg.toArgb()
+                            }
                             textPaint.textSize = (cell?.style?.font?.sizePt ?: 11f) * 2.6f * zoomScale
                             val isBold = cell?.style?.font?.isBold == true
                             val isItalic = cell?.style?.font?.isItalic == true

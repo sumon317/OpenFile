@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -221,6 +222,8 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
     onShowThumbnailsChange: (Boolean) -> Unit,
+    onPreserveThumbnailsInSelectionChange: (Boolean) -> Unit = {},
+    onResetGridCellSize: () -> Unit = {},
     onPdfThumbnailsEnabledChange: (Boolean) -> Unit = {},
     onAutoEnableEmbeddedSubtitlesChange: (Boolean) -> Unit = {},
     onPersistSubtitleStateChange: (Boolean) -> Unit = {},
@@ -229,6 +232,7 @@ fun SettingsScreen(
     onFolderCollageStyleChange: (FolderCollageStyle) -> Unit = {},
     onAnimatedVideoThumbnailsChange: (Boolean) -> Unit = {},
     onTranslucentQueueSheetsChange: (Boolean) -> Unit = {},
+    onFollowGlobalThemeInPlayersChange: (Boolean) -> Unit = {},
     onPlayerSheetTransparencyChange: (Float) -> Unit = {},
     onAnimationSpeedChange: (Float) -> Unit = {},
     onKeepSystemStatusBarUntouchedChange: (Boolean) -> Unit = {},
@@ -939,6 +943,62 @@ fun SettingsScreen(
                     SettingsCardDivider()
 
                     SettingsSwitchTile(
+                        icon = Icons.Filled.Check,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Keep Thumbnails During Selection",
+                        subtitle = "Keep image, video, audio & folder previews visible with a corner checkmark when multi-selecting",
+                        checked = settings.preserveThumbnailsInSelection,
+                        onCheckedChange = onPreserveThumbnailsInSelectionChange
+                    )
+
+                    SettingsCardDivider()
+
+                    val isGridDefault = com.example.core.datastore.GridDisplayTuning.isDefault(settings.gridCellSizeDp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsIconBadge(
+                            icon = Icons.Filled.ZoomIn,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Grid Zoom Size",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (isGridDefault) {
+                                    "Default (${settings.gridCellSizeDp.toInt()} dp) • Pinch grid to resize"
+                                } else {
+                                    "Custom (${settings.gridCellSizeDp.toInt()} dp) • Saved globally"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = onResetGridCellSize,
+                            enabled = !isGridDefault,
+                            modifier = Modifier.testTag("settings_reset_grid_zoom")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reset to Default")
+                        }
+                    }
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
                         icon = Icons.Filled.PictureAsPdf,
                         iconTint = MaterialTheme.colorScheme.tertiary,
                         title = "PDF Page Previews",
@@ -1052,6 +1112,17 @@ fun SettingsScreen(
                     title = "Player Glass & Transparency",
                     subtitle = "Apply glass transparency to Now Playing, Queue, Subtitles & player menus"
                 ) {
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Palette,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Follow Global Theme in Media Players",
+                        subtitle = "Match Audio & Video players and their sheets/menus to your Light/Dark app theme (Image Viewer stays dark)",
+                        checked = settings.followGlobalThemeInPlayers,
+                        onCheckedChange = onFollowGlobalThemeInPlayersChange
+                    )
+
+                    SettingsCardDivider()
+
                     SettingsSwitchTile(
                         icon = Icons.Filled.Tune,
                         iconTint = MaterialTheme.colorScheme.primary,
@@ -3072,7 +3143,9 @@ private fun MusicPlayerStudioSection(
                                             fontFamily = ff,
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface,
+                                            color = if (isSelected) {
+                                                if (activeAccent.luminance() > 0.45f) Color(0xFF0F172A) else Color.White
+                                            } else MaterialTheme.colorScheme.onSurface,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                         )
                                     }

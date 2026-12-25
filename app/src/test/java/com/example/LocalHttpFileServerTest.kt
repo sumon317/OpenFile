@@ -90,4 +90,49 @@ class LocalHttpFileServerTest {
             emptyFile.delete()
         }
     }
+
+    @Test
+    fun servesArtworkWithValidTokenAndReturns404WithoutArtworkOrWrongToken() {
+        val media = Files.createTempFile("cast_song", ".mp3").toFile()
+        val art = Files.createTempFile("cast_art", ".png").toFile()
+        val artBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3, 4)
+        media.writeBytes(byteArrayOf(1, 2, 3))
+        art.writeBytes(artBytes)
+
+        val server = LocalHttpFileServer(
+            file = media,
+            contentType = "audio/mpeg",
+            artworkFile = art,
+            artworkContentType = "image/png"
+        )
+        try {
+            val port = server.start()
+            val artUrl = URL(server.artworkUrl("127.0.0.1")!!)
+            val conn = artUrl.openConnection() as HttpURLConnection
+            conn.requestMethod = "GET"
+            assertEquals(200, conn.responseCode)
+            assertEquals("image/png", conn.contentType)
+            assertTrue(conn.inputStream.readBytes().contentEquals(artBytes))
+
+            val badToken = URL("http://127.0.0.1:$port/wrong-token/artwork/${art.name}").openConnection() as HttpURLConnection
+            badToken.requestMethod = "GET"
+            assertEquals(404, badToken.responseCode)
+        } finally {
+            server.stop()
+            media.delete()
+            art.delete()
+        }
+
+        val noArtServer = LocalHttpFileServer(media, "audio/mpeg")
+        try {
+            val port = noArtServer.start()
+            assertEquals(null, noArtServer.artworkUrl("127.0.0.1"))
+            val validToken = noArtServer.url("127.0.0.1").substringAfter(":$port/").substringBefore("/")
+            val missing = URL("http://127.0.0.1:$port/$validToken/artwork/cover.jpg").openConnection() as HttpURLConnection
+            missing.requestMethod = "GET"
+            assertEquals(404, missing.responseCode)
+        } finally {
+            noArtServer.stop()
+        }
+    }
 }

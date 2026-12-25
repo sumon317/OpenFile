@@ -81,12 +81,37 @@ class TransferQueueEngine(
     private val pausedJobIds = ConcurrentHashMap.newKeySet<String>()
     private val conflictMutex = Mutex()
 
+    private fun trashRootCandidates(): List<File> {
+        val primaryRoot = localProvider.getPrimaryRootDirectory()
+        return listOf(
+            File(primaryRoot, ".openfile_trash"),
+            File("/storage/emulated/0/.openfile_trash"),
+            File(context.filesDir, ".openfile_trash")
+        ).distinctBy { runCatching { it.canonicalPath }.getOrDefault(it.absolutePath) }
+    }
+
     internal fun getTrashDirectoryForPath(path: String?): File {
-        return if (path != null && path.startsWith("/storage/emulated/0")) {
-            File("/storage/emulated/0/.openfile_trash").apply { if (!exists()) mkdirs() }
-        } else {
-            File(context.filesDir, ".openfile_trash").apply { if (!exists()) mkdirs() }
+        val fallback = File(context.filesDir, ".openfile_trash").apply {
+            if (!exists()) mkdirs()
         }
+        if (path.isNullOrBlank()) return fallback
+        val primaryRoot = localProvider.getPrimaryRootDirectory()
+        val primaryCanon = runCatching { primaryRoot.canonicalPath.trimEnd(File.separatorChar) }
+            .getOrDefault(primaryRoot.absolutePath.trimEnd(File.separatorChar))
+        val targetCanon = runCatching { File(path).canonicalPath }
+            .getOrDefault(path.replace('\\', '/'))
+        val onPrimaryStorage = targetCanon == primaryCanon ||
+            targetCanon.startsWith("$primaryCanon/") ||
+            targetCanon.startsWith("/storage/emulated/0/") ||
+            targetCanon.startsWith("/sdcard/")
+        if (!onPrimaryStorage) return fallback
+
+        val primaryTrash = File(primaryRoot, ".openfile_trash")
+        val ready = runCatching {
+            if (!primaryTrash.exists()) primaryTrash.mkdirs()
+            primaryTrash.exists() && primaryTrash.isDirectory && primaryTrash.canWrite()
+        }.getOrDefault(false)
+        return if (ready) primaryTrash else fallback
     }
 
     fun copyToClipboard(items: List<FileReference>, mode: ClipboardMode) {
@@ -812,6 +837,11 @@ class TransferQueueEngine(
 
                     if (!movedOk) {
                         trashFile.deleteRecursively()
+                        if (item.providerType == ProviderType.LOCAL && !localProvider.hasLegacyWritePermission()) {
+                            throw SecurityException(
+                                "Storage write permission is required to move '${item.displayName}' to Trash. Enable Storage permission in App Settings."
+                            )
+                        }
                         throw IllegalStateException("Failed to move '${item.displayName}' to Trash.")
                     }
 
@@ -931,10 +961,8 @@ class TransferQueueEngine(
 
     private fun isInsideTrashRoot(candidate: File): Boolean {
         val canon = runCatching { candidate.canonicalFile.path }.getOrNull() ?: return false
-        val allowedRoots = listOf(
-            File("/storage/emulated/0/.openfile_trash"),
-            File(context.filesDir, ".openfile_trash")
-        ).mapNotNull { runCatching { it.canonicalFile.path.trimEnd(File.separatorChar) + File.separator }.getOrNull() }
+        val allowedRoots = trashRootCandidates()
+            .mapNotNull { runCatching { it.canonicalFile.path.trimEnd(File.separatorChar) + File.separator }.getOrNull() }
         return allowedRoots.any { canon.startsWith(it) }
     }
 
@@ -974,15 +1002,28 @@ class TransferQueueEngine(
             if (!isInsideTrashRoot(trashFile)) {
                 throw SecurityException("Refusing to permanently delete path outside Trash directory.")
             }
-            deleteSafelyNoFollow(trashFile)
+            if (trashFile.exists() && !deleteSafelyNoFollow(trashFile)) {
+                throw IllegalStateException("Unable to permanently delete '${entity.displayName}' from Trash.")
+            }
             dao.deleteTrashItemById(entity.id)
         }
     }
 
     suspend fun emptyTrash(): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            File("/storage/emulated/0/.openfile_trash").takeIf { it.exists() }?.listFiles()?.forEach { deleteSafelyNoFollow(it) }
-            File(context.filesDir, ".openfile_trash").takeIf { it.exists() }?.listFiles()?.forEach { deleteSafelyNoFollow(it) }
+            var failedDeletes = 0
+            trashRootCandidates().forEach { root ->
+                if (root.exists()) {
+                    root.listFiles()?.forEach { child ->
+                        if (!deleteSafelyNoFollow(child)) {
+                            failedDeletes++
+                        }
+                    }
+                }
+            }
+            if (failedDeletes > 0) {
+                throw IllegalStateException("Failed to remove $failedDeletes item(s) from Trash.")
+            }
             dao.clearAllTrashItems()
         }
     }

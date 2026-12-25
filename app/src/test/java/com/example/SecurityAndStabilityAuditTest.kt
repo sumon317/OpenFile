@@ -13,6 +13,11 @@ import com.example.core.network.RemoteNetworkClients
 import com.example.core.security.KeystoreCredentialVault
 import com.example.core.storage.StorageAnalyzerEngine
 import com.example.core.update.AppUpdateEngine
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -327,30 +332,41 @@ class SecurityAndStabilityAuditTest {
     @Test
     fun testSettingsDataStoreFtpPassivePortClampingDoesNotCrash() = runBlocking {
         val context = RuntimeEnvironment.getApplication()
-        val store = SettingsDataStore(context)
-
-        // Previously threw IllegalArgumentException when passiveStart >= 65535
-        withTimeout(60_000) {
-            store.updateFtpServerConfig(
-                port = 2121,
-                passiveStart = 65535,
-                passiveEnd = 65535,
-                username = "admin",
-                secretAlias = "ftp_secret",
-                anonymousAllowed = false,
-                allowWrite = true,
-                useTls = false,
-                idleTimeoutMinutes = 15,
-                rootPath = "/tmp"
+        val tempDir = Files.createTempDirectory("settings_ds_test").toFile()
+        val dsScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        try {
+            val isolatedDataStore = PreferenceDataStoreFactory.create(
+                scope = dsScope,
+                produceFile = { File(tempDir, "openfile_settings_test.preferences_pb") }
             )
-        }
+            val store = SettingsDataStore(context, dataStoreOverride = isolatedDataStore)
 
-        // Bound the DataStore round-trip: under Robolectric this can deadlock in aggregate
-        // JVM runs, and an unbounded runBlocking would hang CI forever.
-        val state = withTimeout(60_000) { store.settingsFlow.first() }
-        assertEquals(65500, state.ftpPassivePortStart)
-        assertTrue(state.ftpPassivePortEnd > state.ftpPassivePortStart)
-        assertEquals(65535, state.ftpPassivePortEnd)
+            // Previously threw IllegalArgumentException when passiveStart >= 65535
+            withTimeout(60_000) {
+                store.updateFtpServerConfig(
+                    port = 2121,
+                    passiveStart = 65535,
+                    passiveEnd = 65535,
+                    username = "admin",
+                    secretAlias = "ftp_secret",
+                    anonymousAllowed = false,
+                    allowWrite = true,
+                    useTls = false,
+                    idleTimeoutMinutes = 15,
+                    rootPath = "/tmp"
+                )
+            }
+
+            // Use an isolated PreferenceDataStoreFactory file so Robolectric's per-class
+            // Application teardown cannot leave the process-wide preferencesDataStore singleton stuck.
+            val state = withTimeout(60_000) { store.settingsFlow.first() }
+            assertEquals(65500, state.ftpPassivePortStart)
+            assertTrue(state.ftpPassivePortEnd > state.ftpPassivePortStart)
+            assertEquals(65535, state.ftpPassivePortEnd)
+        } finally {
+            dsScope.cancel()
+            tempDir.deleteRecursively()
+        }
     }
 
     // ---------------------------------------------------------------------------------------------

@@ -92,6 +92,7 @@ import com.example.core.media.EqualizerPreset
 import com.example.core.media.EqualizerUiState
 import com.example.core.media.LrcLine
 import com.example.core.media.LrcParser
+import com.example.ui.theme.OpenFileDarkroomTheme
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,12 +107,23 @@ fun EqualizerStudioSheet(
     val surfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
     val scrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val eqSheetAlpha = if (followGlobal) maxOf(surfaceAlpha, 0.94f) else surfaceAlpha
+    val eqBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF14161B)).copy(alpha = eqSheetAlpha)
+    val eqFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
+    val eqAccent = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF64B5F6)
+    val eqTrackActive = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2)
+    val eqMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF8E95A5)
+    val eqIconMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFB0B0B0)
+    val eqDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else Color.Gray
+    val eqDisabledIcon = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f) else Color(0xFF505050)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF14161B).copy(alpha = surfaceAlpha),
+        containerColor = eqBg,
         scrimColor = Color.Black.copy(alpha = scrimAlpha),
-        contentColor = Color.White
+        contentColor = eqFg
     ) {
         Column(
             modifier = Modifier
@@ -132,7 +144,7 @@ fun EqualizerStudioSheet(
                     Icon(
                         imageVector = Icons.Default.GraphicEq,
                         contentDescription = null,
-                        tint = if (eqState.enabled) Color(0xFF64B5F6) else Color.Gray,
+                        tint = if (eqState.enabled) eqAccent else eqDisabled,
                         modifier = Modifier.size(26.dp)
                     )
                     Column {
@@ -140,12 +152,12 @@ fun EqualizerStudioSheet(
                             text = "Studio Equalizer & DSP",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = eqFg
                         )
                         Text(
                             text = if (eqState.enabled) "Active • ${eqState.selectedPreset}" else "Bypassed",
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (eqState.enabled) Color(0xFF64B5F6) else Color.Gray
+                            color = if (eqState.enabled) eqAccent else eqMuted
                         )
                     }
                 }
@@ -161,17 +173,17 @@ fun EqualizerStudioSheet(
                         Icon(
                             imageVector = Icons.Default.RestartAlt,
                             contentDescription = "Reset to Flat",
-                            tint = if (eqState.enabled) Color(0xFFB0B0B0) else Color(0xFF505050)
+                            tint = if (eqState.enabled) eqIconMuted else eqDisabledIcon
                         )
                     }
                     Switch(
                         checked = eqState.enabled,
                         onCheckedChange = { EqualizerEngine.setEnabled(it) },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Color(0xFF1976D2),
-                            uncheckedThumbColor = Color.Gray,
-                            uncheckedTrackColor = Color(0xFF2C2F38)
+                            checkedThumbColor = if (followGlobal) MaterialTheme.colorScheme.onPrimary else Color.White,
+                            checkedTrackColor = eqTrackActive,
+                            uncheckedThumbColor = if (followGlobal) MaterialTheme.colorScheme.outline else Color.Gray,
+                            uncheckedTrackColor = if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHighest else Color(0xFF2C2F38)
                         )
                     )
                 }
@@ -191,15 +203,19 @@ fun EqualizerStudioSheet(
                         onClick = { EqualizerEngine.applyPreset(preset) },
                         label = { Text(preset.name, fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color(0xFF20232B),
-                            labelColor = Color(0xFFC0C0C0),
-                            selectedContainerColor = Color(0xFF1976D2),
-                            selectedLabelColor = Color.White
+                            containerColor = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF20232B),
+                            labelColor = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color(0xFFC0C0C0),
+                            selectedContainerColor = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2),
+                            selectedLabelColor = if (followGlobal) MaterialTheme.colorScheme.onPrimary else Color.White
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = isSelected,
-                            borderColor = if (isSelected) Color(0xFF64B5F6) else Color(0xFF333842)
+                            borderColor = if (followGlobal) {
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            } else {
+                                if (isSelected) Color(0xFF64B5F6) else Color(0xFF333842)
+                            }
                         )
                     )
                 }
@@ -207,9 +223,10 @@ fun EqualizerStudioSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            val eqCardBg = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF1C1F26)
             // 5-Band Equalizer Sliders
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1F26)),
+                colors = CardDefaults.cardColors(containerColor = eqCardBg),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -218,7 +235,7 @@ fun EqualizerStudioSheet(
                         text = "FREQUENCY BANDS",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF8E95A5),
+                        color = eqMuted,
                         letterSpacing = 1.sp
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -247,7 +264,7 @@ fun EqualizerStudioSheet(
 
             // Hardware DSP Knobs: Bass Boost, Virtualizer, Preamp (Loudness Enhancer)
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1F26)),
+                colors = CardDefaults.cardColors(containerColor = eqCardBg),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -259,7 +276,7 @@ fun EqualizerStudioSheet(
                         text = "ACOUSTIC ENHANCEMENTS",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF8E95A5),
+                        color = eqMuted,
                         letterSpacing = 1.sp
                     )
 
@@ -304,6 +321,7 @@ fun EqualizerStudioSheet(
             Spacer(modifier = Modifier.height(18.dp))
         }
     }
+    }
 }
 
 @Composable
@@ -312,6 +330,19 @@ private fun VerticalEqBandColumn(
     enabled: Boolean,
     onLevelChanged: (Int) -> Unit
 ) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val eqAccent = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF64B5F6)
+    val eqActiveFill = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2)
+    val eqBtnBg = if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHighest else Color(0xFF282D37)
+    val eqBtnFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
+    val eqTrackBg = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color(0xFF2E333F)
+    val eqTrackDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f) else Color.DarkGray
+    val eqMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF8E95A5)
+    val eqDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else Color.Gray
+    val eqThumbEnabled = if (followGlobal) MaterialTheme.colorScheme.surface else Color.White
+    val eqThumbDisabled = if (followGlobal) MaterialTheme.colorScheme.outline else Color(0xFF6B7280)
+    val eqThumbBorderDisabled = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color(0xFF3E4451)
+    val eqNotch = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.25f)
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween,
@@ -323,7 +354,7 @@ private fun VerticalEqBandColumn(
         Text(
             text = gainText,
             style = MaterialTheme.typography.labelSmall,
-            color = if (enabled && band.levelMb != 0) Color(0xFF64B5F6) else Color.Gray,
+            color = if (enabled && band.levelMb != 0) eqAccent else eqDisabled,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
         )
@@ -357,7 +388,7 @@ private fun VerticalEqBandColumn(
         ) {
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF282D37),
+                color = eqBtnBg,
                 modifier = Modifier
                     .size(22.dp)
                     .clickable(enabled = enabled) {
@@ -365,7 +396,7 @@ private fun VerticalEqBandColumn(
                     }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("+", color = if (enabled) Color.White else Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("+", color = if (enabled) eqBtnFg else eqDisabled, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
@@ -398,14 +429,14 @@ private fun VerticalEqBandColumn(
                         .width(6.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(3.dp))
-                        .background(Color(0xFF2E333F))
+                        .background(eqTrackBg)
                 ) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .fillMaxHeight(currentFraction)
                             .align(Alignment.BottomCenter)
-                            .background(if (enabled) Color(0xFF1976D2) else Color.DarkGray)
+                            .background(if (enabled) eqActiveFill else eqTrackDisabled)
                     )
                     // 0 dB center notch
                     Box(
@@ -413,7 +444,7 @@ private fun VerticalEqBandColumn(
                             .fillMaxWidth()
                             .height(1.dp)
                             .align(Alignment.Center)
-                            .background(Color.White.copy(alpha = 0.25f))
+                            .background(eqNotch)
                     )
                 }
 
@@ -425,14 +456,14 @@ private fun VerticalEqBandColumn(
                         .offset { IntOffset(0, thumbTopOffsetPx) }
                         .size(16.dp)
                         .clip(CircleShape)
-                        .background(if (enabled) Color.White else Color(0xFF6B7280))
-                        .border(2.dp, if (enabled) Color(0xFF64B5F6) else Color(0xFF3E4451), CircleShape)
+                        .background(if (enabled) eqThumbEnabled else eqThumbDisabled)
+                        .border(2.dp, if (enabled) eqAccent else eqThumbBorderDisabled, CircleShape)
                 )
             }
 
             Surface(
                 shape = CircleShape,
-                color = Color(0xFF282D37),
+                color = eqBtnBg,
                 modifier = Modifier
                     .size(22.dp)
                     .clickable(enabled = enabled) {
@@ -440,7 +471,7 @@ private fun VerticalEqBandColumn(
                     }
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("-", color = if (enabled) Color.White else Color.Gray, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text("-", color = if (enabled) eqBtnFg else eqDisabled, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -451,13 +482,13 @@ private fun VerticalEqBandColumn(
                 text = band.label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (enabled) Color.White else Color.Gray,
+                color = if (enabled) eqBtnFg else eqDisabled,
                 fontSize = 11.sp
             )
             Text(
                 text = band.roleLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFF8E95A5),
+                color = eqMuted,
                 fontSize = 9.sp
             )
         }
@@ -475,6 +506,13 @@ private fun DspEffectSliderRow(
     enabled: Boolean,
     onValueChange: (Int) -> Unit
 ) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val dspAccent = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF64B5F6)
+    val dspTrackActive = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2)
+    val dspTrackInactive = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color(0xFF2C2F38)
+    val dspThumb = if (followGlobal) MaterialTheme.colorScheme.primary else Color.White
+    val dspFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
+    val dspDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f) else Color.Gray
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -485,14 +523,14 @@ private fun DspEffectSliderRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(icon, contentDescription = null, tint = if (enabled && value > 0) Color(0xFF64B5F6) else Color.Gray, modifier = Modifier.size(18.dp))
-                Text(name, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                Icon(icon, contentDescription = null, tint = if (enabled && value > 0) dspAccent else dspDisabled, modifier = Modifier.size(18.dp))
+                Text(name, style = MaterialTheme.typography.bodyMedium, color = if (enabled) dspFg else dspDisabled)
             }
             Text(
                 text = valueDisplay,
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                color = if (enabled && value > 0) Color(0xFF64B5F6) else Color.Gray
+                color = if (enabled && value > 0) dspAccent else dspDisabled
             )
         }
 
@@ -502,9 +540,9 @@ private fun DspEffectSliderRow(
             valueRange = 0f..max.toFloat(),
             enabled = enabled,
             colors = SliderDefaults.colors(
-                thumbColor = Color.White,
-                activeTrackColor = Color(0xFF1976D2),
-                inactiveTrackColor = Color(0xFF2C2F38)
+                thumbColor = dspThumb,
+                activeTrackColor = dspTrackActive,
+                inactiveTrackColor = dspTrackInactive
             ),
             modifier = Modifier.fillMaxWidth()
         )
@@ -541,12 +579,20 @@ fun SynchronizedLyricsSheet(
         }
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val lyrSheetAlpha = if (followGlobal) maxOf(surfaceAlpha, 0.94f) else surfaceAlpha
+    val lyrBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF121418)).copy(alpha = lyrSheetAlpha)
+    val lyrFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
+    val lyrAccent = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF64B5F6)
+    val lyrMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF707787)
+    val lyrDivider = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color(0xFF262A34)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121418).copy(alpha = surfaceAlpha),
+        containerColor = lyrBg,
         scrimColor = Color.Black.copy(alpha = scrimAlpha),
-        contentColor = Color.White
+        contentColor = lyrFg
     ) {
         Column(
             modifier = Modifier
@@ -567,24 +613,24 @@ fun SynchronizedLyricsSheet(
                     Icon(
                         imageVector = Icons.Default.Lyrics,
                         contentDescription = null,
-                        tint = Color(0xFF64B5F6),
+                        tint = lyrAccent,
                         modifier = Modifier.size(24.dp)
                     )
                     Text(
                         text = "Synchronized Lyrics",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = lyrFg
                     )
                 }
 
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.Gray)
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = lyrMuted)
                 }
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(color = Color(0xFF262A34))
+            HorizontalDivider(color = lyrDivider)
 
             if (lyrics.isEmpty()) {
                 Box(
@@ -597,7 +643,7 @@ fun SynchronizedLyricsSheet(
                         Icon(
                             imageVector = Icons.Default.MusicNote,
                             contentDescription = null,
-                            tint = Color(0xFF555B6A),
+                            tint = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f) else Color(0xFF555B6A),
                             modifier = Modifier.size(56.dp)
                         )
                         Spacer(modifier = Modifier.height(12.dp))
@@ -605,13 +651,13 @@ fun SynchronizedLyricsSheet(
                             text = "No Synchronized Lyrics Found",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFB0B0B0)
+                            color = if (followGlobal) lyrFg else Color(0xFFB0B0B0)
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "Place a matching .lrc file in the same folder with the same name as the song.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF707787),
+                            color = lyrMuted,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -626,7 +672,7 @@ fun SynchronizedLyricsSheet(
                     itemsIndexed(lyrics) { index, line ->
                         val isCurrent = index == currentLineIndex
                         val textColor by animateColorAsState(
-                            targetValue = if (isCurrent) Color.White else Color(0xFF6C7383),
+                            targetValue = if (isCurrent) lyrFg else if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6C7383),
                             label = "lyric_color"
                         )
                         val scale by animateFloatAsState(
@@ -651,6 +697,7 @@ fun SynchronizedLyricsSheet(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -663,10 +710,18 @@ fun ABRepeatBar(
     onClearLoop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val barSurface = if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF1E222B)
+    val barBorder = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color(0xFF333845)
+    val barLabel = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF8E95A5)
+    val activeChipBg = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2)
+    val activeChipFg = if (followGlobal) MaterialTheme.colorScheme.onPrimary else Color.White
+    val inactiveChipBg = if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHighest else Color(0xFF2B303C)
+    val inactiveChipFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
     Surface(
-        color = Color(0xFF1E222B),
+        color = barSurface,
         shape = RoundedCornerShape(12.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF333845)),
+        border = androidx.compose.foundation.BorderStroke(1.dp, barBorder),
         modifier = modifier
     ) {
         Row(
@@ -678,18 +733,18 @@ fun ABRepeatBar(
                 text = "A-B LOOP:",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color(0xFF8E95A5)
+                color = barLabel
             )
 
             // Point A Button
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = if (pointA != null) Color(0xFF1976D2) else Color(0xFF2B303C),
+                color = if (pointA != null) activeChipBg else inactiveChipBg,
                 modifier = Modifier.clickable { onSetPointA() }
             ) {
                 Text(
                     text = if (pointA != null) "A: ${formatMediaDuration(pointA)}" else "Set A",
-                    color = Color.White,
+                    color = if (pointA != null) activeChipFg else inactiveChipFg,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -699,12 +754,12 @@ fun ABRepeatBar(
             // Point B Button
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = if (pointB != null) Color(0xFF1976D2) else Color(0xFF2B303C),
+                color = if (pointB != null) activeChipBg else inactiveChipBg,
                 modifier = Modifier.clickable { onSetPointB() }
             ) {
                 Text(
                     text = if (pointB != null) "B: ${formatMediaDuration(pointB)}" else "Set B",
-                    color = Color.White,
+                    color = if (pointB != null) activeChipFg else inactiveChipFg,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -719,7 +774,7 @@ fun ABRepeatBar(
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Clear A-B Loop",
-                        tint = Color.LightGray,
+                        tint = barLabel,
                         modifier = Modifier.size(16.dp)
                     )
                 }

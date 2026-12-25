@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -94,7 +95,14 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.CleaningServices
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -196,6 +204,7 @@ private val RecentFileCardShape = RoundedCornerShape(10.dp)
 
 @Immutable
 private data class HomeTileSpec(
+    val key: String,
     val label: String,
     val subtitle: String,
     val icon: ImageVector,
@@ -228,6 +237,10 @@ fun HomeScreen(
     appUpdateState: AppUpdateUiState? = null,
     onOpenUpdateDialog: () -> Unit = {},
     showHiddenFiles: Boolean = false,
+    homeCategoryOrder: List<String> = emptyList(),
+    hiddenHomeCategories: Set<String> = emptySet(),
+    onSaveHomeCategoryLayout: (List<String>, Set<String>) -> Unit = { _, _ -> },
+    onResetHomeCategoryLayout: () -> Unit = {},
     onClearRecentFiles: () -> Unit = {},
     onSaveScrollPosition: ((key: String, index: Int, offset: Int) -> Unit)? = null,
     onGetScrollPosition: ((key: String) -> Pair<Int, Int>)? = null
@@ -259,13 +272,15 @@ fun HomeScreen(
             else -> 3
         }
     }
-    val gridTiles = remember(categoryCounts, bookmarks, remoteProfilesCount, ftpState.isRunning, adaptiveShortcutColumns) {
+    var showReorderCategoriesDialog by remember { mutableStateOf(false) }
+    val allHomeTiles = remember(categoryCounts, bookmarks, remoteProfilesCount, ftpState.isRunning) {
         fun countLabel(cat: FileCategory, fallback: String): String {
             val c = categoryCounts[cat]
-            return if (c != null) "$c items" else fallback
+            return if (c != null) "$c ${if (c == 1) "item" else "items"}" else fallback
         }
         listOf(
             HomeTileSpec(
+                key = "recent",
                 label = "New Files",
                 subtitle = countLabel(FileCategory.RECENT_FILES, "Recent"),
                 icon = Icons.Filled.History,
@@ -274,6 +289,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.RECENT_FILES) }
             ),
             HomeTileSpec(
+                key = "favorites",
                 label = "Favorites",
                 subtitle = if (bookmarks.isNotEmpty()) "${bookmarks.size} saved" else "Liked Folders",
                 icon = Icons.Filled.Favorite,
@@ -282,6 +298,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.BOOKMARKS) }
             ),
             HomeTileSpec(
+                key = "documents",
                 label = "Documents",
                 subtitle = countLabel(FileCategory.DOCUMENTS, "PDF & Office"),
                 icon = Icons.Filled.Description,
@@ -290,6 +307,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.DOCUMENTS) }
             ),
             HomeTileSpec(
+                key = "images",
                 label = "Images",
                 subtitle = countLabel(FileCategory.IMAGES, "Photos"),
                 icon = Icons.Filled.Image,
@@ -298,6 +316,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.IMAGES) }
             ),
             HomeTileSpec(
+                key = "audio",
                 label = "Audio",
                 subtitle = countLabel(FileCategory.AUDIO, "Music"),
                 icon = Icons.Filled.AudioFile,
@@ -306,6 +325,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.AUDIO) }
             ),
             HomeTileSpec(
+                key = "videos",
                 label = "Videos",
                 subtitle = countLabel(FileCategory.VIDEOS, "Movies"),
                 icon = Icons.Filled.VideoFile,
@@ -314,6 +334,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.VIDEOS) }
             ),
             HomeTileSpec(
+                key = "apps",
                 label = "Apps & APKs",
                 subtitle = categoryCounts[FileCategory.APPLICATIONS]?.let { "$it apps" } ?: "Installed",
                 icon = Icons.Filled.Android,
@@ -322,6 +343,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.APPLICATIONS) }
             ),
             HomeTileSpec(
+                key = "archives",
                 label = "Archives",
                 subtitle = countLabel(FileCategory.ARCHIVES, "ZIP / 7Z"),
                 icon = Icons.Filled.FolderZip,
@@ -330,6 +352,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.ARCHIVES) }
             ),
             HomeTileSpec(
+                key = "large_files",
                 label = "Large Files",
                 subtitle = countLabel(FileCategory.LARGE_FILES, "> 25 MB"),
                 icon = Icons.Filled.Storage,
@@ -338,6 +361,7 @@ fun HomeScreen(
                 onClick = { onNavigateDestination(OpenFileDestination.LARGE_FILES) }
             ),
             HomeTileSpec(
+                key = "remote",
                 label = "Remote",
                 subtitle = if (remoteProfilesCount > 0) "$remoteProfilesCount server(s)" else "SMB / SFTP / FTP",
                 icon = Icons.Filled.Lan,
@@ -346,6 +370,7 @@ fun HomeScreen(
                 onClick = onOpenRemoteConnections
             ),
             HomeTileSpec(
+                key = "pc_access",
                 label = "Access from PC",
                 subtitle = if (ftpState.isRunning) "Server Active" else "Wi-Fi FTP",
                 icon = Icons.Filled.Computer,
@@ -354,6 +379,7 @@ fun HomeScreen(
                 onClick = onOpenAccessFromPc
             ),
             HomeTileSpec(
+                key = "analysis",
                 label = "Storage Analysis",
                 subtitle = "Space & Dups",
                 icon = Icons.Filled.Analytics,
@@ -361,15 +387,46 @@ fun HomeScreen(
                 testTag = "shortcut_${OpenFileDestination.STORAGE_ANALYSIS.route}",
                 onClick = { onNavigateDestination(OpenFileDestination.STORAGE_ANALYSIS) }
             )
-        ).chunked(adaptiveShortcutColumns)
+        )
+    }
+    val orderedHomeTiles = remember(allHomeTiles, homeCategoryOrder) {
+        if (homeCategoryOrder.isEmpty()) {
+            allHomeTiles
+        } else {
+            val byKey = allHomeTiles.associateBy { it.key }
+            val arranged = homeCategoryOrder.mapNotNull { byKey[it] }
+            val remaining = allHomeTiles.filter { it.key !in homeCategoryOrder }
+            arranged + remaining
+        }
+    }
+    val gridTiles = remember(orderedHomeTiles, hiddenHomeCategories, adaptiveShortcutColumns) {
+        val visible = orderedHomeTiles.filter { it.key !in hiddenHomeCategories }
+        visible.chunked(adaptiveShortcutColumns)
+    }
+
+    if (showReorderCategoriesDialog) {
+        HomeCategoriesCustomizeDialog(
+            orderedTiles = orderedHomeTiles,
+            hiddenKeys = hiddenHomeCategories,
+            onSave = { order, hidden ->
+                onSaveHomeCategoryLayout(order, hidden)
+                showReorderCategoriesDialog = false
+            },
+            onReset = {
+                onResetHomeCategoryLayout()
+                showReorderCategoriesDialog = false
+            },
+            onDismiss = { showReorderCategoriesDialog = false }
+        )
     }
 
     LazyColumn(
         state = homeListState,
         modifier = Modifier
             .fillMaxSize()
+            .navigationBarsPadding()
             .testTag("home_screen_list"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Full Storage Access (MANAGE_EXTERNAL_STORAGE) Banner when not yet granted on Android 11+
@@ -390,6 +447,7 @@ fun HomeScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val isAndroid11Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Filled.Warning,
@@ -398,14 +456,18 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Full File System Access Required",
+                                text = if (isAndroid11Plus) "Full File System Access Required" else "Storage Write Permission Required",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
                         Text(
-                            text = "Android hides non-media files (PDFs, ZIPs, APKs, Documents, and folders) unless 'All files access' is enabled. Grant access to see your complete file system.",
+                            text = if (isAndroid11Plus) {
+                                "Android hides non-media files (PDFs, ZIPs, APKs, Documents, and folders) unless 'All files access' is enabled. Grant access to see your complete file system."
+                            } else {
+                                "Grant Storage permission (read and write) so OpenFile can create, rename, move to Trash, and delete files on this device."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -415,7 +477,7 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .testTag("grant_all_files_access_button")
                         ) {
-                            Text("Grant All Files Access")
+                            Text(if (isAndroid11Plus) "Grant All Files Access" else "Open Storage Permission Settings")
                         }
                     }
                 }
@@ -547,19 +609,38 @@ fun HomeScreen(
             key = { it.id },
             contentType = { "volume_card" }
         ) { vol ->
+            val isCritical = !vol.isSafGrantRevoked && vol.usageFraction >= 0.95f
             val barColor = when {
-                vol.usageFraction > 0.88f -> StorageDangerCrimson
+                isCritical || vol.usageFraction > 0.88f -> StorageDangerCrimson
                 vol.usageFraction > 0.75f -> StorageWarningOrange
                 else -> MaterialTheme.colorScheme.primary
             }
+            val storageIcon = when {
+                vol.isSafGrantRevoked -> Icons.Filled.Warning
+                vol.title.contains("USB", ignoreCase = true) || vol.title.contains("OTG", ignoreCase = true) -> Icons.Filled.Usb
+                vol.isRemovable || vol.title.contains("SD", ignoreCase = true) -> Icons.Filled.SdStorage
+                else -> Icons.Filled.PhoneAndroid
+            }
+            val usagePct = (vol.usageFraction * 100).toInt()
             Card(
                 onClick = {
                     if (vol.isSafGrantRevoked) onRequestSafAccess() else onVolumeClick(vol)
                 },
                 colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    containerColor = if (isCritical) {
+                        StorageDangerCrimson.copy(alpha = 0.06f)
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    }
                 ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)),
+                border = BorderStroke(
+                    width = if (isCritical) 1.5.dp else 1.dp,
+                    color = if (isCritical) {
+                        StorageDangerCrimson.copy(alpha = 0.72f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    }
+                ),
                 shape = VolumeCardShape,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -602,7 +683,7 @@ fun HomeScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = if (vol.isSafGrantRevoked) Icons.Filled.Warning else Icons.Filled.Storage,
+                                    imageVector = storageIcon,
                                     contentDescription = null,
                                     tint = if (vol.isSafGrantRevoked) MaterialTheme.colorScheme.error else barColor,
                                     modifier = Modifier.size(22.dp)
@@ -628,14 +709,15 @@ fun HomeScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
-                            color = barColor.copy(alpha = 0.14f),
-                            shape = VolumeBadgeShape
+                            color = if (isCritical) StorageDangerCrimson else barColor.copy(alpha = 0.14f),
+                            shape = VolumeBadgeShape,
+                            modifier = if (isCritical) Modifier.testTag("critical_storage_badge_${vol.id}") else Modifier
                         ) {
                             Text(
-                                text = "${(vol.usageFraction * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = if (isCritical) "⚠ $usagePct% CRITICAL" else "$usagePct%",
+                                style = if (isCritical) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = barColor,
+                                color = if (isCritical) Color.White else barColor,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -665,9 +747,38 @@ fun HomeScreen(
                         Text(
                             text = "${formatByteSize(vol.availableBytes)} free",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isCritical) StorageDangerCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (isCritical) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1
                         )
+                    }
+                    if (isCritical) {
+                        Surface(
+                            onClick = { onNavigateDestination(OpenFileDestination.LARGE_FILES) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = StorageDangerCrimson.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, StorageDangerCrimson.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("critical_free_up_${vol.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CleaningServices,
+                                    contentDescription = null,
+                                    tint = StorageDangerCrimson,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Free Up / Large Files",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = StorageDangerCrimson
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -751,52 +862,81 @@ fun HomeScreen(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Categories & Quick Access",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                gridTiles.forEach { rowItems ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Categories & Quick Access",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    TextButton(
+                        onClick = { showReorderCategoriesDialog = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("home_reorder_categories_button")
                     ) {
-                        rowItems.forEach { tile ->
-                            CategoryShortcutCard(
-                                label = tile.label,
-                                subtitle = tile.subtitle,
-                                icon = tile.icon,
-                                badgeColor = tile.badgeColor,
-                                onClick = tile.onClick,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag(tile.testTag)
-                            )
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Reorder", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+                if (gridTiles.isEmpty()) {
+                    TextButton(onClick = { showReorderCategoriesDialog = true }) {
+                        Text("All categories hidden — tap to restore")
+                    }
+                } else {
+                    gridTiles.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { tile ->
+                                CategoryShortcutCard(
+                                    label = tile.label,
+                                    subtitle = tile.subtitle,
+                                    icon = tile.icon,
+                                    badgeColor = tile.badgeColor,
+                                    onClick = tile.onClick,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag(tile.testTag)
+                                )
+                            }
+                            repeat(adaptiveShortcutColumns - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Section 3: Recently Accessed Files
-        item(key = "recent_files_header", contentType = "section_header") {
-            val isSmallScreen = LocalConfiguration.current.screenWidthDp < 390
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = if (isSmallScreen) "Recent Files" else "Recently Opened Files",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 4.dp),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (displayRecentFiles.isNotEmpty()) {
+        // Section 3: Recently Accessed Files (auto-collapsed completely when empty — #33)
+        if (displayRecentFiles.isNotEmpty()) {
+            item(key = "recent_files_header", contentType = "section_header") {
+                val isSmallScreen = LocalConfiguration.current.screenWidthDp < 390
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (isSmallScreen) "Recent Files" else "Recently Opened Files",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 4.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -834,17 +974,7 @@ fun HomeScreen(
                     }
                 }
             }
-        }
 
-        if (displayRecentFiles.isEmpty()) {
-            item(key = "recent_files_empty", contentType = "empty_hint") {
-                Text(
-                    text = "Files you open or inspect will appear here for one-tap access.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
             items(
                 items = displayRecentFiles.take(8),
                 key = { it.uriOrPath },
@@ -888,6 +1018,137 @@ fun HomeScreen(
             }
         }
     }
+}
+
+@Composable
+private fun HomeCategoriesCustomizeDialog(
+    orderedTiles: List<HomeTileSpec>,
+    hiddenKeys: Set<String>,
+    onSave: (order: List<String>, hidden: Set<String>) -> Unit,
+    onReset: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var workingOrder by remember { mutableStateOf(orderedTiles) }
+    var workingHidden by remember { mutableStateOf(hiddenKeys) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Reorder & Hide Categories") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 400.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Move tiles up/down or toggle visibility. Names stay consistent with system categories.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 6.dp)
+                )
+                workingOrder.forEachIndexed { index, tile ->
+                    val isHidden = tile.key in workingHidden
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (isHidden) {
+                            MaterialTheme.colorScheme.surfaceContainerLowest
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = tile.icon,
+                                contentDescription = null,
+                                tint = if (isHidden) MaterialTheme.colorScheme.outline else tile.badgeColor,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = tile.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (isHidden) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                enabled = index > 0,
+                                onClick = {
+                                    val mutable = workingOrder.toMutableList()
+                                    val item = mutable.removeAt(index)
+                                    mutable.add(index - 1, item)
+                                    workingOrder = mutable
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Filled.KeyboardArrowUp,
+                                    contentDescription = "Move ${tile.label} up",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                enabled = index < workingOrder.lastIndex,
+                                onClick = {
+                                    val mutable = workingOrder.toMutableList()
+                                    val item = mutable.removeAt(index)
+                                    mutable.add(index + 1, item)
+                                    workingOrder = mutable
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = "Move ${tile.label} down",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    workingHidden = if (isHidden) workingHidden - tile.key else workingHidden + tile.key
+                                },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (isHidden) {
+                                        androidx.compose.material.icons.Icons.Filled.VisibilityOff
+                                    } else {
+                                        androidx.compose.material.icons.Icons.Filled.Visibility
+                                    },
+                                    contentDescription = if (isHidden) "Show ${tile.label}" else "Hide ${tile.label}",
+                                    tint = if (isHidden) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(workingOrder.map { it.key }, workingHidden) },
+                modifier = Modifier.testTag("home_categories_save_button")
+            ) {
+                Text("Done")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onReset) { Text("Reset") }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
+            }
+        }
+    )
 }
 
 @Composable
@@ -1049,6 +1310,10 @@ fun FileBrowserScreen(
     onRemoveSearchHistoryItem: ((String) -> Unit)? = null,
     onClearSearchHistory: (() -> Unit)? = null,
     onOpenMultiPhotoTools: ((List<FileReference>) -> Unit)? = null,
+    onOpenMultiAudioTools: ((List<FileReference>) -> Unit)? = null,
+    onOpenMultiVideoTools: ((List<FileReference>) -> Unit)? = null,
+    onOpenSelectionSummary: ((List<FileReference>) -> Unit)? = null,
+    onGridCellSizeChange: ((Float) -> Unit)? = null,
     shizukuState: com.example.core.shizuku.ShizukuState = com.example.core.shizuku.ShizukuState(),
     onRequestShizukuAccess: (() -> Unit)? = null,
     onOpenSystemFiles: (() -> Unit)? = null
@@ -1072,8 +1337,13 @@ fun FileBrowserScreen(
     var showCompressDialog by remember { mutableStateOf(false) }
     var showExtractDialog by remember { mutableStateOf(false) }
     var showBatchRenameDialog by remember { mutableStateOf(false) }
-    // Gallery-style pinch resizing for the grid view
-    var gridCellSize by rememberSaveable { mutableFloatStateOf(140f) }
+    // Gallery-style pinch resizing for the grid view, persisted globally (#34)
+    var gridCellSize by remember {
+        mutableFloatStateOf(com.example.core.datastore.GridDisplayTuning.clampCellSize(settings.gridCellSizeDp))
+    }
+    LaunchedEffect(settings.gridCellSizeDp) {
+        gridCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(settings.gridCellSizeDp)
+    }
     var showSortMenu by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileReference?>(null) }
     var deleteConfirmTargets by remember { mutableStateOf<List<FileReference>?>(null) }
@@ -1139,9 +1409,12 @@ fun FileBrowserScreen(
         browserState.activeCategoryFilter,
         browserState.categoryFolderViewMode,
         browserState.activeCategoryFolder?.uriOrPath,
-        browserState.activeRemoteProfile?.id
+        browserState.activeRemoteProfile?.id,
+        browserState.recentFilesFilter
     ) {
         when {
+            browserState.activeCategoryFilter == FileCategory.RECENT_FILES ->
+                "RECENT:${browserState.recentFilesFilter.name}:${browserState.categoryFolderViewMode.name}:${browserState.activeCategoryFolder?.uriOrPath ?: "ROOT"}"
             browserState.activeCategoryFilter != null ->
                 "CATEGORY:${browserState.activeCategoryFilter.name}:${browserState.categoryFolderViewMode.name}:${browserState.activeCategoryFolder?.uriOrPath ?: "ROOT"}"
             browserState.currentDirectory != null ->
@@ -1970,8 +2243,13 @@ fun FileBrowserScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
+                        val isAndroid11Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
                         Text(
-                            text = "Grant 'All files access' to view all non-media files & folders",
+                            text = if (isAndroid11Plus) {
+                                "Grant 'All files access' to view all non-media files & folders"
+                            } else {
+                                "Grant Storage permission to move to Trash, edit & delete files"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -2236,6 +2514,9 @@ fun FileBrowserScreen(
                                             "No recently opened files"
                                         browserState.activeCategoryFilter == FileCategory.RECENT_FILES ->
                                             "No recent or new files found"
+                                        browserState.activeCategoryFilter != null &&
+                                            browserState.currentDirectory == null ->
+                                            "No files in this category"
                                         else -> "This folder is empty"
                                     },
                                     style = MaterialTheme.typography.titleMedium,
@@ -2296,36 +2577,50 @@ fun FileBrowserScreen(
                                 }
                             }
                             val isRemoteGrid = browserState.activeRemoteProfile != null
-                            LazyVerticalGrid(
-                                state = gridState,
-                                columns = GridCells.Adaptive(minSize = gridCellSize.dp),
-                                contentPadding = PaddingValues(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .pointerInput(Unit) {
-                                        // Pinch to grow/shrink the tiles like a gallery app.
-                                        // Only two-finger gestures are consumed so scrolling stays intact.
-                                        awaitEachGesture {
-                                            awaitFirstDown(requireUnconsumed = false)
-                                            do {
-                                                val event = awaitPointerEvent()
-                                                if (event.changes.count { it.pressed } >= 2) {
-                                                    val zoom = event.calculateZoom()
-                                                    if (zoom != 1f) {
-                                                        // Fingers apart (zoom > 1) must enlarge the tiles.
-                                                        gridCellSize = (gridCellSize * zoom).coerceIn(88f, 260f)
-                                                        event.changes.forEach { ch ->
-                                                            if (ch.positionChanged()) ch.consume()
+                            androidx.compose.foundation.layout.BoxWithConstraints(
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                val effectiveCellSize = com.example.core.datastore.GridDisplayTuning.effectiveMinCellSizeDp(
+                                    savedDp = gridCellSize,
+                                    availableWidthDp = maxWidth.value.toInt()
+                                )
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Adaptive(minSize = effectiveCellSize.dp),
+                                    contentPadding = PaddingValues(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .pointerInput(Unit) {
+                                            // Pinch to grow/shrink the tiles like a gallery app.
+                                            // Only two-finger gestures are consumed so scrolling stays intact.
+                                            awaitEachGesture {
+                                                awaitFirstDown(requireUnconsumed = false)
+                                                var didZoom = false
+                                                do {
+                                                    val event = awaitPointerEvent()
+                                                    if (event.changes.count { it.pressed } >= 2) {
+                                                        val zoom = event.calculateZoom()
+                                                        if (zoom != 1f) {
+                                                            didZoom = true
+                                                            // Fingers apart (zoom > 1) must enlarge the tiles.
+                                                            gridCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
+                                                                gridCellSize * zoom
+                                                            )
+                                                            event.changes.forEach { ch ->
+                                                                if (ch.positionChanged()) ch.consume()
+                                                            }
                                                         }
                                                     }
+                                                } while (event.changes.any { it.pressed })
+                                                if (didZoom) {
+                                                    onGridCellSizeChange?.invoke(gridCellSize)
                                                 }
-                                            } while (event.changes.any { it.pressed })
+                                            }
                                         }
-                                    }
-                                    .testTag("browser_grid_view")
-                            ) {
+                                        .testTag("browser_grid_view")
+                                ) {
                                 items(
                                     items = filteredItems,
                                     key = { it.uriOrPath },
@@ -2336,6 +2631,7 @@ fun FileBrowserScreen(
                                         isSelected = item.uriOrPath in browserState.selectedUris,
                                         showThumbnails = settings.showThumbnails,
                                         showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                                        preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
                                         onClick = { onFileClick(item) },
                                         onLongClick = { onFileLongClick(item) },
                                         onProperties = { onOpenProperties(item) },
@@ -2377,6 +2673,7 @@ fun FileBrowserScreen(
                                         context = context
                                     )
                                 }
+                                }
                             }
                         }
                         else -> {
@@ -2396,6 +2693,7 @@ fun FileBrowserScreen(
                                         isBookmarked = item.uriOrPath in bookmarkedPaths,
                                         showThumbnails = settings.showThumbnails,
                                         showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                                        preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
                                         showExtensions = settings.showFileExtensions,
                                         onClick = { onFileClick(item) },
                                         onLongClick = { onFileLongClick(item) },
@@ -2499,6 +2797,14 @@ fun FileBrowserScreen(
             val selectedPhotosList = remember(selectedItemsList) {
                 selectedItemsList.filter { com.example.ui.components.isPhotoFileReference(it) }
             }
+            val selectedAudioList = remember(selectedItemsList) {
+                selectedItemsList.filter { com.example.core.media.isAudioFileReference(it) }
+            }
+            val selectedVideoList = remember(selectedItemsList) {
+                selectedItemsList.filter { com.example.core.media.isVideoFileReference(it) }
+            }
+            val allSelectedAreAudio = selectedItemsList.size >= 2 && selectedAudioList.size == selectedItemsList.size
+            val allSelectedAreVideo = selectedItemsList.size >= 2 && selectedVideoList.size == selectedItemsList.size
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
@@ -2514,13 +2820,44 @@ fun FileBrowserScreen(
                     horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (selectedPhotosList.size >= 2 && onOpenMultiPhotoTools != null) {
+                    if (allSelectedAreAudio && onOpenMultiAudioTools != null) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.AudioFile,
+                            label = "Audio Tools",
+                            testTag = "multiselect_audio_tools",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = { onOpenMultiAudioTools(selectedAudioList) }
+                        )
+                    } else if (allSelectedAreVideo && onOpenMultiVideoTools != null) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.VideoFile,
+                            label = "Video Tools",
+                            testTag = "multiselect_video_tools",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = { onOpenMultiVideoTools(selectedVideoList) }
+                        )
+                    } else if (selectedPhotosList.size >= 2 && onOpenMultiPhotoTools != null) {
                         BottomActionBarItem(
                             icon = Icons.Filled.AutoAwesome,
                             label = "Photo Tools",
                             testTag = "multiselect_photo_tools",
                             tint = MaterialTheme.colorScheme.primary,
                             onClick = { onOpenMultiPhotoTools(selectedPhotosList) }
+                        )
+                    }
+                    if (selectedItemsList.size == 1) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.Info,
+                            label = "Properties",
+                            testTag = "multiselect_properties",
+                            onClick = { onOpenProperties(selectedItemsList.first()) }
+                        )
+                    } else if (selectedItemsList.size > 1 && onOpenSelectionSummary != null) {
+                        BottomActionBarItem(
+                            icon = Icons.Filled.Info,
+                            label = "Summary",
+                            testTag = "multiselect_summary",
+                            onClick = { onOpenSelectionSummary(selectedItemsList) }
                         )
                     }
                     BottomActionBarItem(
@@ -2752,32 +3089,23 @@ fun FileBrowserScreen(
     // Create Text File Dialog
     if (showNewFileDialog) {
         var fileName by remember { mutableStateOf("note.txt") }
-        var fileContent by remember { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showNewFileDialog = false },
             title = { Text("Create New Text File") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = fileName,
-                        onValueChange = { fileName = it },
-                        label = { Text("File name (e.g. notes.md)") },
-                        singleLine = true,
-                        modifier = Modifier.testTag("dialog_file_name_input")
-                    )
-                    OutlinedTextField(
-                        value = fileContent,
-                        onValueChange = { fileContent = it },
-                        label = { Text("Initial text content") },
-                        minLines = 3
-                    )
-                }
+                OutlinedTextField(
+                    value = fileName,
+                    onValueChange = { fileName = it },
+                    label = { Text("File name (e.g. notes.md)") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("dialog_file_name_input")
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
                         if (fileName.isNotBlank()) {
-                            onCreateTextFile(fileName, fileContent)
+                            onCreateTextFile(fileName, "")
                             showNewFileDialog = false
                         }
                     },

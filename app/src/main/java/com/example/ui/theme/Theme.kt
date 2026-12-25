@@ -12,7 +12,10 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -816,6 +819,75 @@ fun colorSchemeForPreset(preset: AppThemePreset, useDark: Boolean): ColorScheme 
     }
 }
 
+private fun ColorScheme.withDarkroomSurfaces(): ColorScheme = copy(
+    background = Color(0xFF0B0C10),
+    onBackground = Color(0xFFF0F2F7),
+    surface = Color(0xFF13151C),
+    onSurface = Color(0xFFE6E9F0),
+    surfaceContainerLowest = Color(0xFF0B0C10),
+    surfaceContainerLow = Color(0xFF101218),
+    surfaceContainer = Color(0xFF151820),
+    surfaceContainerHigh = Color(0xFF1C202B),
+    surfaceContainerHighest = Color(0xFF252A38),
+    surfaceVariant = Color(0xFF1F232D),
+    onSurfaceVariant = Color(0xFFB0B7C6),
+    outline = Color(0xFF4A5164),
+    outlineVariant = Color(0xFF2E3342)
+)
+
+private val LocalDarkroomColorScheme = staticCompositionLocalOf<ColorScheme> {
+    DarkColorScheme.withDarkroomSurfaces()
+}
+
+/**
+ * When false (e.g., user enabled "Follow Global Theme in Media Players" for Audio/Video),
+ * [OpenFileDarkroomTheme] becomes a transparent pass-through so all nested player sheets,
+ * dialogs, and menus follow the app's global theme instead of forcing darkroom colors (#36).
+ */
+val LocalForceDarkroomTheme = staticCompositionLocalOf { true }
+
+@Composable
+fun OpenFileDarkroomTheme(
+    forceSystemBarsDark: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    if (!LocalForceDarkroomTheme.current) {
+        content()
+        return
+    }
+    val darkroomScheme = LocalDarkroomColorScheme.current
+    val view = LocalView.current
+    if (forceSystemBarsDark && !view.isInEditMode) {
+        DisposableEffect(view) {
+            val window = (view.context as? Activity)?.window
+            val insetsController = window?.let { WindowCompat.getInsetsController(it, view) }
+            val previousLightStatusBars = insetsController?.isAppearanceLightStatusBars
+            val previousLightNavBars = insetsController?.isAppearanceLightNavigationBars
+            if (insetsController != null) {
+                insetsController.isAppearanceLightStatusBars = false
+                insetsController.isAppearanceLightNavigationBars = false
+            }
+            onDispose {
+                if (insetsController != null) {
+                    if (previousLightStatusBars != null) {
+                        insetsController.isAppearanceLightStatusBars = previousLightStatusBars
+                    }
+                    if (previousLightNavBars != null) {
+                        insetsController.isAppearanceLightNavigationBars = previousLightNavBars
+                    }
+                }
+            }
+        }
+    }
+
+    MaterialTheme(
+        colorScheme = darkroomScheme,
+        shapes = OpenFileShapes,
+        typography = Typography,
+        content = content
+    )
+}
+
 @Composable
 fun OpenFileTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -823,6 +895,7 @@ fun OpenFileTheme(
     themePreset: AppThemePreset = AppThemePreset.CLASSIC_COBALT,
     content: @Composable () -> Unit
 ) {
+    val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
     val useDark = when (themeMode) {
         ThemeMode.SYSTEM -> systemDark
@@ -830,13 +903,18 @@ fun OpenFileTheme(
         ThemeMode.DARK, ThemeMode.AMOLED -> true
     }
 
-    val baseScheme = when {
-        dynamicColor && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) -> {
-            val context = LocalContext.current
-            if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-        else -> colorSchemeForPreset(themePreset, useDark)
+    val darkBaseScheme = when {
+        dynamicColor && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) -> dynamicDarkColorScheme(context)
+        else -> colorSchemeForPreset(themePreset, useDark = true)
     }
+
+    val baseScheme = when {
+        useDark -> darkBaseScheme
+        dynamicColor && (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) -> dynamicLightColorScheme(context)
+        else -> colorSchemeForPreset(themePreset, useDark = false)
+    }
+
+    val darkroomScheme = darkBaseScheme.withDarkroomSurfaces()
 
     val targetScheme = if (themeMode == ThemeMode.AMOLED) {
         baseScheme.copy(
@@ -869,10 +947,12 @@ fun OpenFileTheme(
         }
     }
 
-    MaterialTheme(
-        colorScheme = targetScheme,
-        shapes = OpenFileShapes,
-        typography = Typography,
-        content = content
-    )
+    CompositionLocalProvider(LocalDarkroomColorScheme provides darkroomScheme) {
+        MaterialTheme(
+            colorScheme = targetScheme,
+            shapes = OpenFileShapes,
+            typography = Typography,
+            content = content
+        )
+    }
 }

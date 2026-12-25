@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -88,6 +89,28 @@ object MediaThumbnailCache {
 
     fun getPdfCacheKey(file: FileReference): String =
         "pdf_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
+    fun getEpubCacheKey(file: FileReference): String =
+        "epub_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
+    /**
+     * Loads and caches a cover artwork thumbnail for an EPUB eBook (#40 Phase 1).
+     */
+    fun loadEpubThumbnail(context: Context, file: FileReference, targetPx: Int = 240): ImageBitmap? {
+        val key = getEpubCacheKey(file)
+        val cached = get(key)
+        if (cached != null) return cached
+        if (hasNoThumbnail(key)) return null
+        val bitmap = com.example.core.document.EpubCoverExtractor.loadCoverBitmap(context, file, targetPx)
+        return if (bitmap != null) {
+            val imageBitmap = bitmap.asImageBitmap()
+            put(key, imageBitmap)
+            imageBitmap
+        } else {
+            markNoThumbnail(key)
+            null
+        }
+    }
 
     /**
      * Renders and caches a lightweight page-1 thumbnail for a PDF file using Android's PdfRenderer.
@@ -584,6 +607,81 @@ fun PdfThumbnailBadge(
         ) {
             Icon(
                 imageVector = Icons.Filled.PictureAsPdf,
+                contentDescription = file.displayName,
+                tint = fallbackTint,
+                modifier = Modifier.size((size.value * 0.57f).dp)
+            )
+        }
+    }
+}
+
+/**
+ * Thumbnail badge for EPUB books (#40 Phase 1).
+ * Displays extracted book cover artwork with a small EPUB pill, or falls back to a book icon.
+ */
+@Composable
+fun EpubThumbnailBadge(
+    file: FileReference,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    fallbackTint: Color = Color(0xFF00897B)
+) {
+    val context = LocalContext.current
+    val cacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
+        MediaThumbnailCache.getEpubCacheKey(file)
+    }
+    var thumbnailBitmap by remember(cacheKey) {
+        mutableStateOf(MediaThumbnailCache.get(cacheKey))
+    }
+    LaunchedEffect(cacheKey) {
+        if (thumbnailBitmap == null && !MediaThumbnailCache.hasNoThumbnail(cacheKey)) {
+            val loaded = withContext(Dispatchers.IO) {
+                MediaThumbnailCache.loadEpubThumbnail(context, file, targetPx = 240)
+            }
+            if (loaded != null) thumbnailBitmap = loaded
+        }
+    }
+    if (thumbnailBitmap != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(MediaBadgeShape)
+                .background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = thumbnailBitmap!!,
+                contentDescription = file.displayName,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+                    .background(fallbackTint.copy(alpha = 0.90f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "EPUB",
+                    color = Color.White,
+                    fontSize = 6.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 7.5.sp
+                )
+            }
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .background(fallbackTint.copy(alpha = 0.14f), MediaBadgeShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.MenuBook,
                 contentDescription = file.displayName,
                 tint = fallbackTint,
                 modifier = Modifier.size((size.value * 0.57f).dp)

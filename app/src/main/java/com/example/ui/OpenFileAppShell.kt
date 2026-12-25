@@ -22,10 +22,15 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -44,7 +49,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.DrawerValue
@@ -81,7 +86,10 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -113,6 +121,7 @@ import com.example.ui.screens.NetworkScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageAnalysisScreen
 import com.example.ui.screens.TrashScreen
+import com.example.ui.theme.OpenFileDarkroomTheme
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.launch
 import java.io.File
@@ -129,6 +138,9 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     val previewState by viewModel.previewState.collectAsStateWithLifecycle()
     val multiPhotoToolsTargets by viewModel.multiPhotoToolsTargets.collectAsStateWithLifecycle()
     val collageStudioPhotos by viewModel.collageStudioPhotos.collectAsStateWithLifecycle()
+    val multiAudioToolsTargets by viewModel.multiAudioToolsTargets.collectAsStateWithLifecycle()
+    val multiVideoToolsTargets by viewModel.multiVideoToolsTargets.collectAsStateWithLifecycle()
+    val selectionSummaryTargets by viewModel.selectionSummaryTargets.collectAsStateWithLifecycle()
     val propertiesFile by viewModel.propertiesFile.collectAsStateWithLifecycle()
     val passwordDialogState by viewModel.passwordDialogState.collectAsStateWithLifecycle()
     val unlockDialogState by viewModel.unlockDialogState.collectAsStateWithLifecycle()
@@ -184,6 +196,9 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                    add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
             }
         }
         runCatching { permissionsLauncher.launch(permsToRequest.toTypedArray()) }
@@ -275,13 +290,19 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         if (isExpandedTablet) {
             // Canonical Tablet / Foldable Layout with persistent NavigationRail
             Row(modifier = Modifier.fillMaxSize()) {
+                val railDestinations = remember {
+                    DrawerSection.entries.flatMap { section ->
+                        OpenFileDestination.entries.filter { it.section == section }
+                    }
+                }
                 NavigationRail(
                     modifier = Modifier
+                        .width(88.dp)
                         .fillMaxHeight()
                         .verticalScroll(rememberScrollState())
                         .testTag("adaptive_navigation_rail")
                 ) {
-                    OpenFileDestination.entries.forEach { dest ->
+                    railDestinations.forEach { dest ->
                         val selected = currentDest == dest
                         NavigationRailItem(
                             selected = selected,
@@ -292,7 +313,15 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                                     contentDescription = dest.title
                                 )
                             },
-                            label = { Text(dest.title) },
+                            label = {
+                                Text(
+                                    text = dest.title,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            },
                             modifier = Modifier.testTag(dest.testTag)
                         )
                     }
@@ -567,6 +596,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 state = activeState,
                 musicSettings = settings.musicPlayerSettings,
                 translucentQueueSheets = settings.translucentQueueSheets,
+                followGlobalThemeInPlayers = settings.followGlobalThemeInPlayers,
                 playerSheetTransparency = settings.playerSheetTransparency,
                 onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
                 animationSpeed = settings.animationSpeed,
@@ -599,6 +629,21 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 dictionaryEngine = viewModel.dictionaryEngine,
                 onPasswordProtect = { viewModel.openPasswordManagementDialog(it) },
                 onOpenProperties = { viewModel.openPropertiesSheet(it) },
+                onShareFile = { viewModel.shareFileItem(it) },
+                onDeleteFile = { item, toTrash -> viewModel.deleteItems(listOf(item), toTrash) },
+                onRenameFile = { item, newName -> viewModel.renameItem(item, newName) },
+                onClipboardTransfer = { item, move ->
+                    viewModel.transferEngine.copyToClipboard(
+                        listOf(item),
+                        if (move) com.example.core.filesystem.ClipboardMode.CUT
+                        else com.example.core.filesystem.ClipboardMode.COPY
+                    )
+                    viewModel.showStatus(
+                        if (move) "Ready to move - open the destination folder and paste"
+                        else "Copied - open the destination folder and paste"
+                    )
+                },
+                onOpenContainingFolder = { viewModel.openContainingFolder(it) },
                 onImageEdited = { savedFile, overwrote -> viewModel.onEditedImageSaved(savedFile, overwrote) }
             )
         }
@@ -614,6 +659,46 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 viewModel.onMultiPhotoOutputSaved(files, summary, openFirst)
             },
             onDismiss = { viewModel.dismissMultiPhotoTools() }
+        )
+    }
+
+    // Context-aware Audio Tools Bottom Sheet (#38)
+    multiAudioToolsTargets?.let { audioTargets ->
+        com.example.ui.components.AudioToolsBottomSheet(
+            selectedAudio = audioTargets,
+            outputDirectory = viewModel.resolveActiveLocalOutputDir(),
+            onPlaySelected = { viewModel.playSelectedAudioInOrder(it) },
+            onAddToQueue = { viewModel.enqueueSelectedAudio(it) },
+            onOpenSummary = { viewModel.openSelectionSummary(it) },
+            onOpenExternal = { items -> items.firstOrNull()?.let { viewModel.openWithExternalApp(it, forceChooser = true) } },
+            onPlaylistSaved = { file -> viewModel.onPlaylistSaved(file) },
+            onTagsUpdated = { summary -> viewModel.onAudioTagsUpdated(summary) },
+            onDismiss = { viewModel.dismissMultiAudioTools() }
+        )
+    }
+
+    // Context-aware Video Tools Bottom Sheet (#38)
+    multiVideoToolsTargets?.let { videoTargets ->
+        com.example.ui.components.VideoToolsBottomSheet(
+            selectedVideos = videoTargets,
+            outputDirectory = viewModel.resolveActiveLocalOutputDir(),
+            onPlayInSequence = { viewModel.playSelectedVideosInOrder(it) },
+            onAddToQueue = { viewModel.enqueueSelectedVideos(it) },
+            onAudioExtracted = { files, summary -> viewModel.onAudioExtracted(files, summary) },
+            onOpenSummary = { viewModel.openSelectionSummary(it) },
+            onHideWithNoMedia = { viewModel.hideContainingFoldersWithNoMedia(it) },
+            onOpenExternal = { items -> items.firstOrNull()?.let { viewModel.openWithExternalApp(it, forceChooser = true) } },
+            onPlaylistSaved = { file -> viewModel.onPlaylistSaved(file) },
+            onDismiss = { viewModel.dismissMultiVideoTools() }
+        )
+    }
+
+    // Aggregated Multi-Select Properties & Media Summary Sheet (#38, #39)
+    selectionSummaryTargets?.let { summaryTargets ->
+        com.example.ui.components.SelectionSummaryBottomSheet(
+            selectedItems = summaryTargets,
+            onInspectItem = { item -> viewModel.openPropertiesSheet(item) },
+            onDismiss = { viewModel.dismissSelectionSummary() }
         )
     }
 
@@ -727,25 +812,46 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         val propertiesChecksums by viewModel.propertiesChecksums.collectAsStateWithLifecycle()
         val propertiesChecksumLoading by viewModel.propertiesChecksumLoading.collectAsStateWithLifecycle()
         val propertiesApkInfo by viewModel.propertiesApkInfo.collectAsStateWithLifecycle()
-        FilePropertiesModalSheet(
-            file = propertiesFile!!,
-            checksums = propertiesChecksums,
-            isComputingChecksums = propertiesChecksumLoading,
-            onComputeFullChecksums = { viewModel.computeFullPropertiesChecksums() },
-            apkInfo = propertiesApkInfo,
-            onDismiss = { viewModel.closePropertiesSheet() },
-            onInstallApk = { apkFile ->
-                val propRef = propertiesFile
-                if (apkFile.exists() && apkFile.isFile) {
-                    viewModel.installApkFile(apkFile, fallbackItem = propRef)
-                } else if (propRef != null) {
-                    viewModel.installApkItem(propRef)
-                } else {
-                    viewModel.showStatus("Install failed: APK file not found")
-                }
-            },
-            onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) }
-        )
+        val isDarkPreviewActive = previewState?.let { ps ->
+            val f = ps.currentFile
+            val ext = f.extension.lowercase()
+            val mime = f.mimeType.lowercase()
+            ext in FileCategory.IMAGES.extensions ||
+                mime.startsWith("image/") ||
+                ps.archiveContext != null ||
+                ((ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/") ||
+                    ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/")) &&
+                    !settings.followGlobalThemeInPlayers) ||
+                ext in setOf("cbz", "cbr")
+        } == true
+        val propertiesSheetContent: @Composable () -> Unit = {
+            FilePropertiesModalSheet(
+                file = propertiesFile!!,
+                checksums = propertiesChecksums,
+                isComputingChecksums = propertiesChecksumLoading,
+                onComputeFullChecksums = { viewModel.computeFullPropertiesChecksums() },
+                apkInfo = propertiesApkInfo,
+                onDismiss = { viewModel.closePropertiesSheet() },
+                onInstallApk = { apkFile ->
+                    val propRef = propertiesFile
+                    if (apkFile.exists() && apkFile.isFile) {
+                        viewModel.installApkFile(apkFile, fallbackItem = propRef)
+                    } else if (propRef != null) {
+                        viewModel.installApkItem(propRef)
+                    } else {
+                        viewModel.showStatus("Install failed: APK file not found")
+                    }
+                },
+                onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) }
+            )
+        }
+        if (isDarkPreviewActive) {
+            OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+                propertiesSheetContent()
+            }
+        } else {
+            propertiesSheetContent()
+        }
     }
 
     // Modern Material 3 "Open With..." Bottom Sheet
@@ -908,6 +1014,19 @@ private fun MainScaffoldContent(
     onExpandMedia: () -> Unit,
     content: @Composable () -> Unit
 ) {
+    val supportsDirectoryRefresh = when (currentDest) {
+        OpenFileDestination.INTERNAL_STORAGE,
+        OpenFileDestination.DOWNLOADS,
+        OpenFileDestination.IMAGES,
+        OpenFileDestination.VIDEOS,
+        OpenFileDestination.AUDIO,
+        OpenFileDestination.DOCUMENTS,
+        OpenFileDestination.ARCHIVES,
+        OpenFileDestination.RECENT_FILES,
+        OpenFileDestination.LARGE_FILES -> true
+        else -> false
+    }
+
     // Media Playback State - collect inside MainScaffoldContent for bottomBar access
     val mediaIsPlaying by mediaPlaybackController.isPlayingState.collectAsStateWithLifecycle()
     val mediaCurrentFile by mediaPlaybackController.currentFileState.collectAsStateWithLifecycle()
@@ -995,15 +1114,17 @@ private fun MainScaffoldContent(
                                     }
                                 }
                             ) {
-                                Icon(Icons.Filled.SwapVert, contentDescription = "Transfer Queue")
+                                TransferQueueToolbarIcon()
                             }
                         }
-                        // Refresh
-                        IconButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.testTag("top_bar_refresh_button")
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "Refresh directory")
+                        // Directory refresh is only meaningful on file-browser destinations.
+                        if (supportsDirectoryRefresh) {
+                            IconButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.testTag("top_bar_refresh_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "Refresh directory")
+                            }
                         }
                     }
                 )
@@ -1013,7 +1134,11 @@ private fun MainScaffoldContent(
             }
         },
         bottomBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+            ) {
                 if (batchPasswordProgress != null) {
                     BatchPasswordProgressBanner(
                         snapshot = batchPasswordProgress,
@@ -1049,7 +1174,7 @@ private fun MainScaffoldContent(
                                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                                 ) {
                                     Icon(
-                                        Icons.Filled.SwapVert,
+                                        Icons.Filled.SwapHoriz,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
@@ -1187,6 +1312,10 @@ private fun DestinationRouter(
                 appUpdateState = appUpdateState,
                 onOpenUpdateDialog = { viewModel.openAppUpdateDialog() },
                 showHiddenFiles = settings.showHiddenFiles,
+                homeCategoryOrder = settings.homeCategoryOrder,
+                hiddenHomeCategories = settings.hiddenHomeCategories,
+                onSaveHomeCategoryLayout = { order, hidden -> viewModel.setHomeCategoryLayout(order, hidden) },
+                onResetHomeCategoryLayout = { viewModel.resetHomeCategoryLayout() },
                 onClearRecentFiles = { viewModel.clearRecentFiles() },
                 onSaveScrollPosition = { key, idx, offset -> viewModel.saveScrollPosition(key, idx, offset) },
                 onGetScrollPosition = { key -> viewModel.getScrollPosition(key) }
@@ -1273,7 +1402,11 @@ private fun DestinationRouter(
                 onSearchSubmit = { viewModel.submitSearchQuery(it) },
                 onRemoveSearchHistoryItem = { viewModel.removeSearchHistoryItem(it) },
                 onClearSearchHistory = { viewModel.clearSearchHistory() },
-                onOpenMultiPhotoTools = { photos -> viewModel.openMultiPhotoTools(photos) }
+                onOpenMultiPhotoTools = { photos -> viewModel.openMultiPhotoTools(photos) },
+                onOpenMultiAudioTools = { tracks -> viewModel.openMultiAudioTools(tracks) },
+                onOpenMultiVideoTools = { videos -> viewModel.openMultiVideoTools(videos) },
+                onOpenSelectionSummary = { items -> viewModel.openSelectionSummary(items) },
+                onGridCellSizeChange = { sizeDp -> viewModel.setGridCellSizeDp(sizeDp) }
             )
         }
 
@@ -1399,13 +1532,15 @@ private fun DestinationRouter(
                 onDeletePermanently = { item ->
                     scope.launch {
                         viewModel.transferEngine.permanentlyDeleteTrashItem(item)
-                        viewModel.showStatus("Permanently deleted '${item.displayName}'")
+                            .onSuccess { viewModel.showStatus("Permanently deleted '${item.displayName}'") }
+                            .onFailure { viewModel.showStatus(it.message ?: "Failed to delete '${item.displayName}'") }
                     }
                 },
                 onEmptyTrash = {
                     scope.launch {
                         viewModel.transferEngine.emptyTrash()
-                        viewModel.showStatus("Emptied Trash")
+                            .onSuccess { viewModel.showStatus("Emptied Trash") }
+                            .onFailure { viewModel.showStatus(it.message ?: "Failed to empty Trash") }
                     }
                 }
             )
@@ -1525,6 +1660,8 @@ private fun DestinationRouter(
                 onDynamicColorChange = { viewModel.setDynamicColor(it) },
                 onViewModeChange = { viewModel.setViewMode(it) },
                 onShowThumbnailsChange = { viewModel.setShowThumbnails(it) },
+                onPreserveThumbnailsInSelectionChange = { viewModel.setPreserveThumbnailsInSelection(it) },
+                onResetGridCellSize = { viewModel.resetGridCellSizeDp() },
                 onPdfThumbnailsEnabledChange = { viewModel.setPdfThumbnailsEnabled(it) },
                 onAutoEnableEmbeddedSubtitlesChange = { viewModel.setAutoEnableEmbeddedSubtitles(it) },
                 onPersistSubtitleStateChange = { viewModel.setPersistSubtitleState(it) },
@@ -1533,6 +1670,7 @@ private fun DestinationRouter(
                 onFolderCollageStyleChange = { viewModel.setFolderCollageStyle(it) },
                 onAnimatedVideoThumbnailsChange = { viewModel.setAnimatedVideoThumbnails(it) },
                 onTranslucentQueueSheetsChange = { viewModel.setTranslucentQueueSheets(it) },
+                onFollowGlobalThemeInPlayersChange = { viewModel.setFollowGlobalThemeInPlayers(it) },
                 onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
                 onAnimationSpeedChange = { viewModel.setAnimationSpeed(it) },
                 onKeepSystemStatusBarUntouchedChange = { viewModel.setKeepSystemStatusBarUntouched(it) },
@@ -1565,5 +1703,91 @@ private fun DestinationRouter(
                 onRequestShizukuAccess = { viewModel.requestShizukuPermissionOrOpen() }
             )
         }
+    }
+}
+
+/**
+ * Compact transfer-queue icon (horizontal transfer arrows paired with queue lines) (#33)
+ * so it isn't mistaken for sorting or vertical upload/download indicators.
+ */
+@Composable
+private fun TransferQueueToolbarIcon() {
+    val tint = androidx.compose.material3.LocalContentColor.current
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier
+            .size(22.dp)
+            .semantics { contentDescription = "Transfer queue" }
+            .testTag("transfer_queue_icon")
+    ) {
+        val w = size.width
+        val h = size.height
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 1.9.dp.toPx(),
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round
+        )
+        // Top queue line
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(w * 0.12f, h * 0.24f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.62f, h * 0.24f),
+            strokeWidth = stroke.width,
+            cap = stroke.cap
+        )
+        // Middle queue line
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(w * 0.12f, h * 0.48f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.48f),
+            strokeWidth = stroke.width,
+            cap = stroke.cap
+        )
+        // Bottom queue line
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(w * 0.12f, h * 0.72f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.40f, h * 0.72f),
+            strokeWidth = stroke.width,
+            cap = stroke.cap
+        )
+        // Right-pointing transfer arrow
+        val arrowY = h * 0.66f
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(w * 0.54f, arrowY),
+            end = androidx.compose.ui.geometry.Offset(w * 0.88f, arrowY),
+            strokeWidth = stroke.width,
+            cap = stroke.cap
+        )
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(w * 0.75f, arrowY - h * 0.14f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.88f, arrowY),
+            strokeWidth = stroke.width,
+            cap = stroke.cap
+        )
+        drawLine(
+            color = tint,
+            start = androidx.compose.ui.geometry.Offset(w * 0.75f, arrowY + h * 0.14f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.88f, arrowY),
+            strokeWidth = stroke.width,
+            cap = stroke.cap
+        )
+        // Small return arrow on top-right
+        val topArrowY = h * 0.34f
+        drawLine(
+            color = tint.copy(alpha = 0.75f),
+            start = androidx.compose.ui.geometry.Offset(w * 0.88f, topArrowY),
+            end = androidx.compose.ui.geometry.Offset(w * 0.66f, topArrowY),
+            strokeWidth = (1.6.dp).toPx(),
+            cap = stroke.cap
+        )
+        drawLine(
+            color = tint.copy(alpha = 0.75f),
+            start = androidx.compose.ui.geometry.Offset(w * 0.76f, topArrowY - h * 0.11f),
+            end = androidx.compose.ui.geometry.Offset(w * 0.66f, topArrowY),
+            strokeWidth = (1.6.dp).toPx(),
+            cap = stroke.cap
+        )
     }
 }

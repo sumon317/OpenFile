@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -72,6 +73,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -92,6 +94,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.TextSnippet
+import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.produceState
@@ -104,10 +108,13 @@ import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
@@ -130,6 +137,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -155,6 +163,7 @@ import com.example.core.security.FilePasswordEngine
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -169,6 +178,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -196,6 +206,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -204,6 +215,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.Coil
@@ -227,6 +239,7 @@ import com.example.ui.theme.DocumentIndigo
 import com.example.ui.theme.FolderAmber
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.MediaTeal
+import com.example.ui.theme.OpenFileDarkroomTheme
 import com.example.ui.theme.VideoCoral
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -289,10 +302,11 @@ fun FileIconBadge(
     modifier: Modifier = Modifier,
     badgeSize: Dp = 42.dp,
     showPdfThumbnails: Boolean = true,
+    preserveThumbnailsInSelection: Boolean = false,
     folderCustomization: FolderCustomization? = null,
     context: android.content.Context = LocalContext.current
 ) {
-    if (isSelected) {
+    if (isSelected && !preserveThumbnailsInSelection) {
         Box(
             modifier = modifier
                 .size(badgeSize)
@@ -309,6 +323,68 @@ fun FileIconBadge(
         return
     }
 
+    if (isSelected && preserveThumbnailsInSelection) {
+        Box(
+            modifier = modifier
+                .size(badgeSize)
+                .clip(FileIconBadgeShape)
+                .border(1.5.dp, MaterialTheme.colorScheme.primary, FileIconBadgeShape)
+        ) {
+            FileIconBadgeContent(
+                file = file,
+                showThumbnails = showThumbnails,
+                badgeSize = badgeSize,
+                showPdfThumbnails = showPdfThumbnails,
+                folderCustomization = folderCustomization,
+                context = context
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size((badgeSize * 0.36f).coerceIn(16.dp, 22.dp))
+                    .background(MaterialTheme.colorScheme.primary, CircleShape)
+                    .border(1.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                    .testTag("selection_badge_overlay_${file.displayName}"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = "Selected",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size((badgeSize * 0.24f).coerceIn(10.dp, 14.dp))
+                )
+            }
+        }
+        return
+    }
+
+    FileIconBadgeContent(
+        file = file,
+        showThumbnails = showThumbnails,
+        modifier = modifier,
+        badgeSize = badgeSize,
+        showPdfThumbnails = showPdfThumbnails,
+        folderCustomization = folderCustomization,
+        context = context
+    )
+}
+
+@Composable
+private fun FileIconBadgeContent(
+    file: FileReference,
+    showThumbnails: Boolean,
+    modifier: Modifier = Modifier,
+    badgeSize: Dp = 42.dp,
+    showPdfThumbnails: Boolean = true,
+    folderCustomization: FolderCustomization? = null,
+    context: android.content.Context = LocalContext.current
+) {
     val ext = file.extension
 
     // 0. Smart Folder Collage Preview (List View & Category Folder Mode)
@@ -445,7 +521,8 @@ fun FileIconBadge(
         resolveFastThumbnailPath(file)
     } else null
 
-    if (thumbPath != null) {
+    var thumbnailFailed by remember(thumbPath) { mutableStateOf(false) }
+    if (thumbPath != null && !thumbnailFailed) {
         val model: Any = if (thumbPath.startsWith("content://")) Uri.parse(thumbPath) else File(thumbPath)
         val imageRequest = remember(thumbPath, context) {
             ImageRequest.Builder(context)
@@ -463,7 +540,8 @@ fun FileIconBadge(
             contentScale = ContentScale.Crop,
             modifier = modifier
                 .size(badgeSize)
-                .clip(FileIconBadgeShape)
+                .clip(FileIconBadgeShape),
+            onError = { thumbnailFailed = true }
         )
         return
     }
@@ -491,6 +569,16 @@ fun FileIconBadge(
     // 3b. PDF Page-1 Thumbnail Preview (Issue #18)
     if (showThumbnails && showPdfThumbnails && !file.isDirectory && ext == "pdf") {
         PdfThumbnailBadge(
+            file = file,
+            size = badgeSize,
+            modifier = modifier
+        )
+        return
+    }
+
+    // 3c. EPUB Cover Thumbnail Preview (#40 Phase 1)
+    if (showThumbnails && !file.isDirectory && ext == "epub") {
+        EpubThumbnailBadge(
             file = file,
             size = badgeSize,
             modifier = modifier
@@ -653,6 +741,7 @@ fun FileItemRow(
     showThumbnails: Boolean,
     showExtensions: Boolean,
     showPdfThumbnails: Boolean = true,
+    preserveThumbnailsInSelection: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onRename: () -> Unit,
@@ -770,6 +859,7 @@ fun FileItemRow(
                 showThumbnails = showThumbnails,
                 isSelected = isSelected,
                 showPdfThumbnails = showPdfThumbnails,
+                preserveThumbnailsInSelection = preserveThumbnailsInSelection,
                 folderCustomization = folderCustomization,
                 context = context
             )
@@ -1060,6 +1150,7 @@ fun FileItemGridCard(
     showThumbnails: Boolean,
     onClick: () -> Unit,
     showPdfThumbnails: Boolean = true,
+    preserveThumbnailsInSelection: Boolean = false,
     onLongClick: () -> Unit,
     onProperties: () -> Unit,
     highlightQuery: String = "",
@@ -1117,12 +1208,14 @@ fun FileItemGridCard(
     val isAudioMedia = showThumbnails && !file.isDirectory && extLower in FileCategory.AUDIO.extensions
     val isAudioFile = !file.isDirectory && extLower in FileCategory.AUDIO.extensions
     val isPdfMedia = showThumbnails && showPdfThumbnails && !file.isDirectory && extLower == "pdf"
+    val isEpubMedia = showThumbnails && !file.isDirectory && extLower == "epub"
     val isImageFile = !file.isDirectory && extLower in FileCategory.IMAGES.extensions
-    val showRichVideoUi = isVideoFile && richVideoCards && !isSelected
-    val showRichImageUi = isImageFile && richVideoCards && !isSelected
+    val hidePreviewForSelection = isSelected && !preserveThumbnailsInSelection
+    val showRichVideoUi = isVideoFile && richVideoCards && !hidePreviewForSelection
+    val showRichImageUi = isImageFile && richVideoCards && !hidePreviewForSelection
 
     // Always load video metadata (resolution badge 4K/1080p/720p + duration) for ALL video files
-    val shouldLoadVideoMeta = isVideoFile && !isSelected
+    val shouldLoadVideoMeta = isVideoFile && !hidePreviewForSelection
     var videoMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, shouldLoadVideoMeta) {
         mutableStateOf(if (shouldLoadVideoMeta) VideoMetadataCache.get(file) else null)
     }
@@ -1134,7 +1227,7 @@ fun FileItemGridCard(
         }
     }
     // Bounds-only image metadata (resolution tier + megapixel badge) for rich image cards (#28)
-    val shouldLoadImageMeta = isImageFile && richVideoCards && !isSelected
+    val shouldLoadImageMeta = isImageFile && richVideoCards && !hidePreviewForSelection
     var imageMeta by remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, shouldLoadImageMeta) {
         mutableStateOf(if (shouldLoadImageMeta) ImageMetadataCache.get(file) else null)
     }
@@ -1155,7 +1248,7 @@ fun FileItemGridCard(
 
     // Smart folder collage previews (loose files, mixed files+subfolders, 1..4 subfolders, or big empty folder)
     val customFolderPhotos = folderCustomization?.customPhotoPaths.orEmpty()
-    val shouldLoadFolderCollage = file.isDirectory && (folderCollagePreviews || customFolderPhotos.isNotEmpty()) && !isSelected
+    val shouldLoadFolderCollage = file.isDirectory && (folderCollagePreviews || customFolderPhotos.isNotEmpty()) && !hidePreviewForSelection
     var folderCollageSummary by remember(file.uriOrPath, file.lastModifiedEpochMs, shouldLoadFolderCollage, customFolderPhotos, showPdfThumbnails) {
         mutableStateOf(
             if (shouldLoadFolderCollage) FolderCollageCache.getSummary(file, customFolderPhotos, includePdfThumbnails = showPdfThumbnails) else null
@@ -1189,6 +1282,11 @@ fun FileItemGridCard(
                 MaterialTheme.colorScheme.surfaceContainerLow
             }
         ),
+        border = if (isSelected && preserveThumbnailsInSelection) {
+            BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+        } else {
+            null
+        },
         shape = GridCardShape,
         modifier = Modifier
             .fillMaxWidth()
@@ -1202,16 +1300,22 @@ fun FileItemGridCard(
             val imageThumbPath = remember(file.uriOrPath, isImageMedia) {
                 if (isImageMedia) resolveFastThumbnailPath(file) else null
             }
-            val mediaCacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, isPdfMedia) {
-                if (isPdfMedia) MediaThumbnailCache.getPdfCacheKey(file) else MediaThumbnailCache.getCacheKey(file)
+            var imageThumbnailFailed by remember(imageThumbPath) { mutableStateOf(false) }
+            val hasUsableImageThumb = imageThumbPath != null && !imageThumbnailFailed
+            val mediaCacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, isPdfMedia, isEpubMedia) {
+                when {
+                    isPdfMedia -> MediaThumbnailCache.getPdfCacheKey(file)
+                    isEpubMedia -> MediaThumbnailCache.getEpubCacheKey(file)
+                    else -> MediaThumbnailCache.getCacheKey(file)
+                }
             }
-            var heroMediaBitmap by remember(mediaCacheKey, isVideoMedia, isAudioMedia, isPdfMedia) {
+            var heroMediaBitmap by remember(mediaCacheKey, isVideoMedia, isAudioMedia, isPdfMedia, isEpubMedia) {
                 mutableStateOf(
-                    if (isVideoMedia || isAudioMedia || isPdfMedia) MediaThumbnailCache.get(mediaCacheKey) else null
+                    if (isVideoMedia || isAudioMedia || isPdfMedia || isEpubMedia) MediaThumbnailCache.get(mediaCacheKey) else null
                 )
             }
-            LaunchedEffect(mediaCacheKey, isVideoMedia, isAudioMedia, isPdfMedia) {
-                if ((isVideoMedia || isAudioMedia || isPdfMedia) &&
+            LaunchedEffect(mediaCacheKey, isVideoMedia, isAudioMedia, isPdfMedia, isEpubMedia) {
+                if ((isVideoMedia || isAudioMedia || isPdfMedia || isEpubMedia) &&
                     heroMediaBitmap == null &&
                     !MediaThumbnailCache.hasNoThumbnail(mediaCacheKey)
                 ) {
@@ -1219,6 +1323,7 @@ fun FileItemGridCard(
                         when {
                             isVideoMedia -> MediaThumbnailCache.loadVideoThumbnail(context, file, targetPx = 320)
                             isPdfMedia -> MediaThumbnailCache.loadPdfThumbnail(context, file, targetPx = 280)
+                            isEpubMedia -> MediaThumbnailCache.loadEpubThumbnail(context, file, targetPx = 280)
                             else -> MediaThumbnailCache.loadAudioThumbnail(context, file, targetPx = 320)
                         }
                     }
@@ -1254,10 +1359,10 @@ fun FileItemGridCard(
 
             val displayedVideoBitmap = activeAnimatedFrame ?: heroMediaBitmap
             val folderTiles = folderCollageSummary?.tiles.orEmpty()
-            val hasFullBleedHero = !isSelected && (
+            val hasFullBleedHero = !hidePreviewForSelection && (
                 folderCoverPath != null ||
                     folderTiles.any { it is FolderCollageTile.Thumbnail } ||
-                    imageThumbPath != null ||
+                    hasUsableImageThumb ||
                     displayedVideoBitmap != null
                 )
             val resolvedVideoResolution = if (isVideoFile) {
@@ -1304,7 +1409,7 @@ fun FileItemGridCard(
                 contentAlignment = Alignment.Center
             ) {
                 when {
-                    !isSelected && folderCoverPath != null -> {
+                    !hidePreviewForSelection && folderCoverPath != null -> {
                         val model: Any = if (folderCoverPath.startsWith("content://")) Uri.parse(folderCoverPath) else File(folderCoverPath)
                         val req = remember(folderCoverPath, context) {
                             ImageRequest.Builder(context)
@@ -1323,7 +1428,7 @@ fun FileItemGridCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    !isSelected && file.isDirectory -> {
+                    !hidePreviewForSelection && file.isDirectory -> {
                         StyledFolderCollageView(
                             style = folderCollageStyle,
                             tiles = if (folderCollagePreviews || customFolderPhotos.isNotEmpty()) folderTiles else emptyList(),
@@ -1332,7 +1437,7 @@ fun FileItemGridCard(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    !isSelected && imageThumbPath != null -> {
+                    !hidePreviewForSelection && imageThumbPath != null && !imageThumbnailFailed -> {
                         val model: Any = if (imageThumbPath.startsWith("content://")) Uri.parse(imageThumbPath) else File(imageThumbPath)
                         val req = remember(imageThumbPath, context) {
                             ImageRequest.Builder(context)
@@ -1348,10 +1453,11 @@ fun FileItemGridCard(
                             model = req,
                             contentDescription = file.displayName,
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize(),
+                            onError = { imageThumbnailFailed = true }
                         )
                     }
-                    !isSelected && displayedVideoBitmap != null -> {
+                    !hidePreviewForSelection && displayedVideoBitmap != null -> {
                         Crossfade(
                             targetState = displayedVideoBitmap,
                             label = "video_thumb_frame"
@@ -1408,13 +1514,42 @@ fun FileItemGridCard(
                         FileIconBadge(
                             file = file,
                             showThumbnails = showThumbnails,
-                            isSelected = isSelected,
+                            isSelected = isSelected && !preserveThumbnailsInSelection,
                             badgeSize = 72.dp,
+                            showPdfThumbnails = showPdfThumbnails,
+                            preserveThumbnailsInSelection = preserveThumbnailsInSelection,
                             context = context
                         )
                     }
                 }
-                if (topLeftBadgeText != null && !isSelected) {
+                if (isSelected && preserveThumbnailsInSelection) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.surface),
+                        shadowElevation = 2.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(26.dp)
+                            .testTag("grid_selection_badge_${file.displayName}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                if (topLeftBadgeText != null && !hidePreviewForSelection) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = if (isResolutionBadge) Color(0xCC0D2338) else badgeBg,
@@ -1747,6 +1882,28 @@ fun FileItemGridCard(
                         }
                     }
                 }
+                // Conditional bottom-left tag (RAW / HDR) on rich image cards (#28)
+                val imageFormatTag = remember(file.uriOrPath, file.displayName, file.metadata, showRichImageUi) {
+                    if (showRichImageUi) ImageMetadataCache.detectFormatTag(file) else null
+                }
+                if (imageFormatTag != null && !isSelected && imageFormatTag != topLeftBadgeText) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeBg,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(start = 6.dp, bottom = 6.dp)
+                            .testTag("image_card_format_tag_${file.displayName}")
+                    ) {
+                        Text(
+                            text = imageFormatTag,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (cornerBadgeText != null && !isSelected) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
@@ -1801,7 +1958,15 @@ fun FileItemGridCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-
+                    if (isBookmarked) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Filled.Favorite,
+                            contentDescription = "Favorited",
+                            tint = Color(0xFFE91E63),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
                 }
                 if (showRichVideoUi || showRichImageUi) {
                     if (resumeProgress != null) {
@@ -2215,6 +2380,118 @@ fun FilePropertiesModalSheet(
                 }
             }
 
+            // Rich folder analytics (#27 follow-up): async, cancellable, symlink-safe scan.
+            val localDir = remember(file) { com.example.core.media.FolderDetailsEngine.localDirectoryFor(file) }
+            if (localDir != null) {
+                HorizontalDivider()
+                var scanCancelled by remember(localDir) { mutableStateOf(false) }
+                var folderDetails by remember(localDir) { mutableStateOf<com.example.core.media.FolderDetails?>(null) }
+                LaunchedEffect(localDir, scanCancelled) {
+                    if (!scanCancelled && folderDetails == null) {
+                        folderDetails = runCatching {
+                            com.example.core.media.FolderDetailsEngine.analyze(localDir)
+                        }.getOrNull()
+                    }
+                }
+                val fd = folderDetails
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Folder Details",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    when {
+                        fd == null && !scanCancelled -> {
+                            TextButton(
+                                onClick = { scanCancelled = true },
+                                modifier = Modifier.testTag("folder_details_cancel")
+                            ) {
+                                Text("Cancel Scan")
+                            }
+                        }
+                        fd != null -> {
+                            val summaryContext = LocalContext.current
+                            TextButton(
+                                onClick = {
+                                    clipboardManager.setText(AnnotatedString(fd.formatSummary(file.displayName)))
+                                    Toast.makeText(summaryContext, "Folder summary copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.testTag("folder_details_copy_summary")
+                            ) {
+                                Text("Copy Summary")
+                            }
+                        }
+                    }
+                }
+                when {
+                    scanCancelled && fd == null -> {
+                        Text(
+                            text = "Folder scan cancelled.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    fd == null -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Scanning folder contents...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    else -> {
+                        PropertyKeyValueRow("Direct Items", "${fd.directFiles} files • ${fd.directSubfolders} subfolders")
+                        PropertyKeyValueRow("Total (Recursive)", "${fd.recursiveFiles} files • ${fd.recursiveSubfolders} subfolders")
+                        PropertyKeyValueRow("Total Size", com.example.core.media.FolderDetails.formatBytes(fd.totalSizeBytes))
+                        if (fd.hiddenItems > 0) {
+                            PropertyKeyValueRow("Hidden Items", "${fd.hiddenItems}")
+                        }
+                        if (fd.largestFileName != null) {
+                            PropertyKeyValueRow(
+                                "Largest File",
+                                "${fd.largestFileName} (${com.example.core.media.FolderDetails.formatBytes(fd.largestFileSizeBytes)})"
+                            )
+                        }
+                        if (fd.newestModifiedEpochMs > 0L) {
+                            PropertyKeyValueRow(
+                                "Newest Modified",
+                                com.example.core.media.FolderDetails.formatTimestamp(fd.newestModifiedEpochMs)
+                            )
+                        }
+                        if (fd.oldestModifiedEpochMs > 0L) {
+                            PropertyKeyValueRow(
+                                "Oldest Modified",
+                                com.example.core.media.FolderDetails.formatTimestamp(fd.oldestModifiedEpochMs)
+                            )
+                        }
+                        if (fd.categoryBreakdown.isNotEmpty()) {
+                            Text(
+                                text = "Breakdown by Type",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(top = 4.dp)
+                            )
+                            fd.categoryBreakdown.forEach { stat ->
+                                PropertyKeyValueRow(
+                                    stat.label,
+                                    "${stat.count} • ${com.example.core.media.FolderDetails.formatBytes(stat.bytes)} (${stat.sharePercent(fd.totalSizeBytes)}%)"
+                                )
+                            }
+                        }
+                        if (fd.truncated) {
+                            Text(
+                                text = "Note: Scan stopped at safety limit (${com.example.core.media.FolderDetailsEngine.DEFAULT_MAX_ENTRIES} entries).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
             if (apkInfo != null) {
                 HorizontalDivider()
                 Row(
@@ -2381,6 +2658,7 @@ fun FilePreviewScreen(
     state: FilePreviewState,
     musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings(),
     translucentQueueSheets: Boolean = true,
+    followGlobalThemeInPlayers: Boolean = false,
     playerSheetTransparency: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
@@ -2406,11 +2684,20 @@ fun FilePreviewScreen(
     dictionaryEngine: DictionaryEngine? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
     onOpenProperties: ((FileReference) -> Unit)? = null,
-    onImageEdited: ((File, Boolean) -> Unit)? = null
+    onImageEdited: ((File, Boolean) -> Unit)? = null,
+    onShareFile: ((FileReference) -> Unit)? = null,
+    onDeleteFile: ((FileReference, Boolean) -> Unit)? = null,
+    onRenameFile: ((FileReference, String) -> Unit)? = null,
+    onClipboardTransfer: ((FileReference, Boolean) -> Unit)? = null,
+    onOpenContainingFolder: ((FileReference) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val file = state.currentFile
+    val keyboardController = LocalSoftwareKeyboardController.current
+    LaunchedEffect(file.uriOrPath, keyboardController) {
+        keyboardController?.hide()
+    }
     val ext = file.extension.lowercase()
     val mime = file.mimeType.lowercase()
 
@@ -2420,6 +2707,7 @@ fun FilePreviewScreen(
         "application/acrobat",
         "application/vnd.pdf"
     )
+    val isEpub = ext == "epub" || mime == "application/epub+zip"
     val isImage = ext in FileCategory.IMAGES.extensions ||
         mime.startsWith("image/") ||
         state.archiveContext != null
@@ -2441,8 +2729,9 @@ fun FilePreviewScreen(
     val isCbz = ext in setOf("cbz", "cbr")
     val isMarkdown = ext in setOf("md", "markdown") || mime == "text/markdown"
     val isMedia = isAudio || isVideo
-    val isImageOrDarkMedia = isImage || isVideo || isAudio || isCbz
-    val isPlainTextLike = !isPdf && !isImage && !isAudio && !isVideo && !isDocx && !isPptx && !isSpreadsheet && !isCbz && !isMarkdown
+    val useDarkroomForPreview = isImage || isCbz || (isMedia && !followGlobalThemeInPlayers)
+    val isImageOrDarkMedia = useDarkroomForPreview
+    val isPlainTextLike = !isPdf && !isEpub && !isImage && !isAudio && !isVideo && !isDocx && !isPptx && !isSpreadsheet && !isCbz && !isMarkdown
 
     val currentMediaIndex = state.siblingMedia.indexOfFirst { it.matchesMedia(file) }.let {
         if (it >= 0) it else state.initialMediaIndex.coerceIn(0, (state.siblingMedia.size - 1).coerceAtLeast(0))
@@ -2451,18 +2740,8 @@ fun FilePreviewScreen(
     val hasNextMedia = currentMediaIndex >= 0 && currentMediaIndex < state.siblingMedia.size - 1
 
     var activeTitle by remember(file) { mutableStateOf(file.displayName) }
-    var activeSubtitle by remember(file) {
-        mutableStateOf(
-            if (isImageOrDarkMedia) {
-                file.formattedSize
-            } else {
-                "${file.providerType.label} • ${file.mimeType} • ${file.formattedSize}"
-            }
-        )
-    }
 
-    // Overflow 3-dots menu & viewer tool states
-    var showOverflowMenu by remember { mutableStateOf(false) }
+    // Viewer tool states (actions live in the floating bottom bar + drop-up More sheet)
     var isViewerImmersive by remember(file) { mutableStateOf(false) }
 
     // Hide both status bar and bottom navigation bar when viewing photos or docs in fullscreen
@@ -2493,9 +2772,51 @@ fun FilePreviewScreen(
     }
     var localPageWiseZoom by remember(pdfPageWiseZoom) { mutableStateOf(pdfPageWiseZoom) }
     var showSearchBar by remember(file) { mutableStateOf(false) }
+    var isTextSelectionActive by remember(file) { mutableStateOf(false) }
+    var isTextEditing by remember(file) { mutableStateOf(false) }
+    var canEditTextFile by remember(file) { mutableStateOf(false) }
+    var saveTextNonce by remember(file) { mutableIntStateOf(0) }
+    var cancelTextEditNonce by remember(file) { mutableIntStateOf(0) }
     var pdfOcrTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var pdfSelectTextTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var showDictionaryDialog by remember { mutableStateOf(false) }
+    var activeEpubTheme by remember(file.uriOrPath) { mutableStateOf(com.example.core.document.EpubReaderTheme.DAY) }
+    var activePdfTheme by remember(file.uriOrPath) { mutableStateOf(PdfReadingTheme.DAY) }
+
+    // Keep system status/nav bar icons legible when EPUB/PDF reader theme differs from global app theme
+    val isReaderThemeActive = isEpub || isPdf
+    val useLightReaderBars = when {
+        isEpub -> activeEpubTheme != com.example.core.document.EpubReaderTheme.NIGHT
+        isPdf -> activePdfTheme != PdfReadingTheme.NIGHT
+        else -> true
+    }
+    DisposableEffect(isReaderThemeActive, useLightReaderBars) {
+        val window = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+            ?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        if (isReaderThemeActive && controller != null) {
+            runCatching {
+                controller.isAppearanceLightStatusBars = useLightReaderBars
+                controller.isAppearanceLightNavigationBars = useLightReaderBars
+            }
+        }
+        onDispose {
+            if (isReaderThemeActive && controller != null) {
+                runCatching {
+                    if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
+                    if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+                }
+            }
+        }
+    }
+    var pendingDeleteFile by remember { mutableStateOf<FileReference?>(null) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<FileReference?>(null) }
+    var renameText by remember { mutableStateOf("") }
 
     // Image OCR & Studio Editor state (tracks the currently visible gallery/archive image)
     var activeImageRef by remember(file) { mutableStateOf(file) }
@@ -2537,21 +2858,65 @@ fun FilePreviewScreen(
         }
     }
 
-    // Intercept back gesture immediately to dismiss the preview
+    // Intercept back gesture: exit text edit mode first, otherwise dismiss preview
     BackHandler {
-        onDismiss()
+        if (isTextEditing) {
+            cancelTextEditNonce++
+            isTextEditing = false
+        } else {
+            onDismiss()
+        }
     }
 
+    val readerBarBg = when {
+        isImageOrDarkMedia -> Color.Black.copy(alpha = 0.85f)
+        isEpub -> when (activeEpubTheme) {
+            com.example.core.document.EpubReaderTheme.DAY -> Color(0xFFFFFFFF)
+            com.example.core.document.EpubReaderTheme.WARM -> Color(0xFFF4EAD5)
+            com.example.core.document.EpubReaderTheme.NIGHT -> Color(0xFF1A1D26)
+        }
+        isPdf -> when (activePdfTheme) {
+            PdfReadingTheme.DAY -> MaterialTheme.colorScheme.surfaceContainer
+            PdfReadingTheme.SEPIA -> Color(0xFFECE0C8)
+            PdfReadingTheme.NIGHT -> Color(0xFF121212)
+        }
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val readerBarFg = when {
+        isImageOrDarkMedia -> Color.White
+        isEpub -> when (activeEpubTheme) {
+            com.example.core.document.EpubReaderTheme.DAY -> Color(0xFF1E222A)
+            com.example.core.document.EpubReaderTheme.WARM -> Color(0xFF3E2F1C)
+            com.example.core.document.EpubReaderTheme.NIGHT -> Color(0xFFE6E9F0)
+        }
+        isPdf -> when (activePdfTheme) {
+            PdfReadingTheme.DAY -> MaterialTheme.colorScheme.onSurface
+            PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
+            PdfReadingTheme.NIGHT -> Color(0xFFE6E9F0)
+        }
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val readerDividerColor = when {
+        isEpub || isPdf -> readerBarFg.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val previewRootBg = when {
+        isImageOrDarkMedia -> Color.Black
+        isEpub || isPdf -> readerBarBg
+        else -> MaterialTheme.colorScheme.background
+    }
+
+    val viewerContent: @Composable () -> Unit = {
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = if (isImageOrDarkMedia) Color.Black else MaterialTheme.colorScheme.background
+        color = previewRootBg
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
                     if (isMedia || isViewerImmersive) Modifier
-                    else Modifier.statusBarsPadding().navigationBarsPadding()
+                    else Modifier.statusBarsPadding().navigationBarsPadding().imePadding()
                 )
         ) {
             // Full-Window Top App Bar: hidden in fullscreen immersive mode for photos & docs
@@ -2563,238 +2928,32 @@ fun FilePreviewScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     TopAppBar(
                         title = {
-                            Column {
-                                Text(
-                                    text = activeTitle,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = activeSubtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = if (isImageOrDarkMedia) Color.LightGray else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+                            Text(
+                                text = activeTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         },
                         navigationIcon = {
                             IconButton(onClick = onDismiss) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface
+                                    tint = readerBarFg
                                 )
                             }
                         },
-                        actions = {
-                            if (isImage) {
-                                IconButton(
-                                    onClick = {
-                                        editorInitialTab = ImageEditorTab.FILTERS
-                                        editorAutoRunBgRemoval = false
-                                        isEditingImage = true
-                                    },
-                                    modifier = Modifier.testTag("image_viewer_edit_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Edit,
-                                        contentDescription = "Edit image",
-                                        tint = Color.White
-                                    )
-                                }
-                            }
-                            Box {
-                                IconButton(
-                                    onClick = { showOverflowMenu = true },
-                                    modifier = Modifier.testTag("preview_more_menu_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.MoreVert,
-                                        contentDescription = "More viewer options",
-                                        tint = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-
-                                DropdownMenu(
-                                    expanded = showOverflowMenu,
-                                    onDismissRequest = { showOverflowMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Open With...") },
-                                        leadingIcon = {
-                                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
-                                        },
-                                        onClick = {
-                                            showOverflowMenu = false
-                                            onOpenExternal(file)
-                                        },
-                                        modifier = Modifier.testTag("preview_menu_open_with")
-                                    )
-
-                                    if (isPdf) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Column {
-                                                    Text(
-                                                        text = "PGZ (Page Zoom): ${if (localPageWiseZoom) "On" else "Off"}",
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                    Text(
-                                                        text = if (localPageWiseZoom) "Zoom individual pages" else "Zoom entire PDF",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    imageVector = if (localPageWiseZoom) Icons.Filled.Check else Icons.Filled.ZoomIn,
-                                                    contentDescription = null,
-                                                    tint = if (localPageWiseZoom) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            },
-                                            onClick = {
-                                                val next = !localPageWiseZoom
-                                                localPageWiseZoom = next
-                                                onTogglePdfPageWiseZoom?.invoke(next)
-                                                showOverflowMenu = false
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_pgz")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Search Text") },
-                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showSearchBar = true
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_search")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Select Page Text") },
-                                            leadingIcon = { Icon(Icons.Filled.TextFields, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                pdfSelectTextTriggerNonce++
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_select_text")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("OCR Scan Page") },
-                                            leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                pdfOcrTriggerNonce++
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_ocr")
-                                        )
-                                    }
-
-                                    if (isImage) {
-                                        DropdownMenuItem(
-                                            text = { Text("Edit Image") },
-                                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                editorInitialTab = ImageEditorTab.FILTERS
-                                                editorAutoRunBgRemoval = false
-                                                isEditingImage = true
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_edit_image")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Remove Background") },
-                                            leadingIcon = { Icon(Icons.Filled.AutoFixHigh, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                editorInitialTab = ImageEditorTab.CUTOUT
-                                                editorAutoRunBgRemoval = true
-                                                isEditingImage = true
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_remove_bg")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Make Photo Collage") },
-                                            leadingIcon = { Icon(Icons.Filled.GridView, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                isMakingCollageFromViewer = true
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_make_collage")
-                                        )
-                                        DropdownMenuItem(
-                                            text = { Text("Extract Text (OCR)") },
-                                            leadingIcon = { Icon(Icons.Filled.DocumentScanner, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                triggerImageOcr()
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_image_ocr")
-                                        )
-                                    }
-
-                                    if (isMarkdown || isPlainTextLike) {
-                                        DropdownMenuItem(
-                                            text = { Text("Search Text") },
-                                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showSearchBar = true
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_search")
-                                        )
-                                    }
-
-                                    if (onPasswordProtect != null && resolveLocalBackingFile(file) != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("Password Protection...") },
-                                            leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                onPasswordProtect(file)
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_password")
-                                        )
-                                    }
-
-                                    if (onOpenProperties != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("Properties") },
-                                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                onOpenProperties(file)
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_properties")
-                                        )
-                                    }
-
-                                    // Dictionary lookup only makes sense where text selection applies
-                                    // (PDF/text/documents) - not in the image or media viewer (#29).
-                                    if (dictionaryEngine != null && !isImageOrDarkMedia) {
-                                        DropdownMenuItem(
-                                            text = { Text("Offline Dictionary") },
-                                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
-                                            onClick = {
-                                                showOverflowMenu = false
-                                                showDictionaryDialog = true
-                                            },
-                                            modifier = Modifier.testTag("preview_menu_dictionary")
-                                        )
-                                    }
-                                }
-                            }
-                        },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = if (isImageOrDarkMedia) Color.Black.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceContainer,
-                            titleContentColor = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface,
-                            navigationIconContentColor = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface,
-                            actionIconContentColor = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.primary
+                            containerColor = readerBarBg,
+                            titleContentColor = readerBarFg,
+                            navigationIconContentColor = readerBarFg,
+                            actionIconContentColor = if (isImageOrDarkMedia || isEpub || isPdf) readerBarFg else MaterialTheme.colorScheme.primary
                         )
                     )
 
                     if (!isImageOrDarkMedia) {
-                        HorizontalDivider()
+                        HorizontalDivider(color = readerDividerColor)
                     }
                 }
             }
@@ -2803,7 +2962,7 @@ fun FilePreviewScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(if (isImage || isVideo || isAudio || isCbz || isPdf || isDocx) 0.dp else 12.dp)
+                    .padding(if (isImage || isVideo || isAudio || isCbz || isPdf || isEpub || isDocx || isMarkdown) 0.dp else 12.dp)
             ) {
                 when {
                     isImage -> {
@@ -2811,9 +2970,8 @@ fun FilePreviewScreen(
                             state = state,
                             reloadNonce = imageReloadNonce,
                             onLoadArchiveImage = onLoadArchiveImage,
-                            onPageTitleChanged = { title, sub ->
+                            onPageTitleChanged = { title, _ ->
                                 activeTitle = title
-                                activeSubtitle = sub
                             },
                             onActiveImageChanged = { ref, archiveLocal ->
                                 activeImageRef = ref
@@ -2828,9 +2986,12 @@ fun FilePreviewScreen(
                             },
                             isFavorite = isFavorite,
                             onToggleFavorite = onToggleFavorite?.let { toggle -> { toggle(file) } },
-                            onOpenProperties = if (state.archiveContext == null) {
-                                onOpenProperties?.let { open -> { open(file) } }
-                            } else null
+                            onOpenProperties = onOpenProperties?.let { open -> { open(file) } },
+                            onShareImage = if (state.archiveContext == null) onShareFile else null,
+                            onDeleteImage = if (state.archiveContext == null) {
+                                { target -> pendingDeleteFile = target }
+                            } else null,
+                            onMore = { showMoreSheet = true }
                         )
                     }
                     isPdf -> {
@@ -2844,7 +3005,22 @@ fun FilePreviewScreen(
                             showSearchBar = showSearchBar,
                             onShowSearchBarChange = { showSearchBar = it },
                             ocrTriggerNonce = pdfOcrTriggerNonce,
-                            selectTextTriggerNonce = pdfSelectTextTriggerNonce
+                            selectTextTriggerNonce = pdfSelectTextTriggerNonce,
+                            onShare = onShareFile?.let { share -> { share(file) } },
+                            onOpenMore = { showMoreSheet = true },
+                            onOpenDictionary = if (dictionaryEngine != null) {
+                                { showDictionaryDialog = true }
+                            } else null,
+                            onReadingThemeChanged = { activePdfTheme = it }
+                        )
+                    }
+                    isEpub -> {
+                        EpubDocumentViewer(
+                            file = file,
+                            isBarsVisible = !isViewerImmersive,
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
+                            onOpenExternal = { onOpenExternal(file) },
+                            onReaderThemeChanged = { activeEpubTheme = it }
                         )
                     }
                     isDocx -> {
@@ -2852,7 +3028,10 @@ fun FilePreviewScreen(
                             file = file,
                             dictionaryEngine = dictionaryEngine,
                             isBarsVisible = !isViewerImmersive,
-                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive }
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
+                            showSearchBar = showSearchBar,
+                            onShowSearchBarChange = { showSearchBar = it },
+                            onSelectionActiveChange = { isTextSelectionActive = it }
                         )
                     }
                     isPptx -> {
@@ -2873,7 +3052,15 @@ fun FilePreviewScreen(
                             onSaveText = onSaveTextContent,
                             dictionaryEngine = dictionaryEngine,
                             showSearchBar = showSearchBar,
-                            onShowSearchBarChange = { showSearchBar = it }
+                            onShowSearchBarChange = { showSearchBar = it },
+                            isEditing = isTextEditing,
+                            onEditingChange = { editing ->
+                                isTextEditing = editing
+                                if (editing) showSearchBar = false
+                            },
+                            onCanEditChange = { canEditTextFile = it },
+                            saveTriggerNonce = saveTextNonce,
+                            cancelTriggerNonce = cancelTextEditNonce
                         )
                     }
                     isAudio -> {
@@ -2927,12 +3114,289 @@ fun FilePreviewScreen(
                             onSaveTextContent = onSaveTextContent,
                             dictionaryEngine = dictionaryEngine,
                             showSearchBar = showSearchBar,
-                            onShowSearchBarChange = { showSearchBar = it }
+                            onShowSearchBarChange = { showSearchBar = it },
+                            isEditing = isTextEditing,
+                            onEditingChange = { editing ->
+                                isTextEditing = editing
+                                if (editing) showSearchBar = false
+                            },
+                            onCanEditChange = { canEditTextFile = it },
+                            saveTriggerNonce = saveTextNonce,
+                            cancelTriggerNonce = cancelTextEditNonce
                         )
                     }
                 }
             }
+
+            if (!isMedia && !isImage && !isPdf && !isEpub) {
+                ViewerFloatingPillBar(
+                    visible = (!isViewerImmersive || isTextEditing) && !isTextSelectionActive,
+                    dark = isImageOrDarkMedia,
+                    showSearch = isMarkdown || isPlainTextLike || isDocx,
+                    isSearchActive = showSearchBar,
+                    onToggleSearch = { showSearchBar = !showSearchBar },
+                    showEdit = (isMarkdown || isPlainTextLike) && canEditTextFile && onSaveTextContent != null,
+                    isEditing = isTextEditing,
+                    onStartEdit = {
+                        showSearchBar = false
+                        isTextEditing = true
+                    },
+                    onCancelEdit = {
+                        cancelTextEditNonce++
+                        isTextEditing = false
+                    },
+                    onSaveEdit = {
+                        saveTextNonce++
+                    },
+                    isFavorite = isFavorite,
+                    onToggleFavorite = onToggleFavorite?.let { toggle -> { toggle(file) } },
+                    onShare = onShareFile?.let { share -> { share(file) } },
+                    onOpenProperties = onOpenProperties?.let { open -> { open(file) } },
+                    onOpenMore = { showMoreSheet = true }
+                )
+            }
         }
+    }
+
+    pendingDeleteFile?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteFile = null },
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            },
+            title = {
+                Text(
+                    text = "Delete file?",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(
+                        text = "Move it to Trash to restore later, or delete it permanently - that cannot be undone.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(10.dp)
+                    ) {
+                        FileIconBadge(
+                            file = target,
+                            showThumbnails = true,
+                            isSelected = false,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = target.displayName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOfNotNull(
+                                    target.extension.uppercase().takeIf { it.isNotBlank() },
+                                    target.formattedSize
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    TextButton(
+                        onClick = { pendingDeleteFile = null },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Cancel", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = {
+                            val toDelete = target
+                            pendingDeleteFile = null
+                            onDeleteFile?.invoke(toDelete, true)
+                            onDismiss()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("viewer_delete_trash")
+                    ) {
+                        Text("Trash", maxLines = 1, softWrap = false)
+                    }
+                    Button(
+                        onClick = {
+                            val toDelete = target
+                            pendingDeleteFile = null
+                            onDeleteFile?.invoke(toDelete, false)
+                            onDismiss()
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .testTag("viewer_delete_confirm")
+                    ) {
+                        Text("Delete", maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        )
+    }
+
+    if (showMoreSheet) {
+        // The sheet targets the currently visible pager image, not the file the viewer opened with.
+        val target = activeImageRef
+        val isArchiveEntry = state.archiveContext != null
+        val isImageTarget = isImage || target.extension.lowercase() in FileCategory.IMAGES.extensions
+        MediaMoreActionsSheet(
+            file = target,
+            isFavorite = isFavorite,
+            onDismiss = { showMoreSheet = false },
+            onToggleFavorite = if (!isArchiveEntry) onToggleFavorite?.let { toggle -> { toggle(target) } } else null,
+            onShare = if (!isArchiveEntry) onShareFile?.let { share -> { showMoreSheet = false; share(target) } } else null,
+            onRename = if (!isArchiveEntry && onRenameFile != null) {
+                {
+                    showMoreSheet = false
+                    renameTarget = target
+                    renameText = target.displayName
+                }
+            } else null,
+            onCopy = if (!isArchiveEntry) onClipboardTransfer?.let { transfer -> { showMoreSheet = false; transfer(target, false) } } else null,
+            onMove = if (!isArchiveEntry) onClipboardTransfer?.let { transfer -> { showMoreSheet = false; transfer(target, true) } } else null,
+            onOpenWith = { showMoreSheet = false; onOpenExternal(target) },
+            onContainingFolder = if (!isArchiveEntry) {
+                onOpenContainingFolder?.let { open ->
+                    {
+                        showMoreSheet = false
+                        open(target)
+                        onDismiss()
+                    }
+                }
+            } else null,
+            onSetWallpaper = if (!isArchiveEntry && isImageTarget) {
+                {
+                    showMoreSheet = false
+                    coroutineScope.launch {
+                        val res = MediaSetterEngine.setWallpaper(context, target)
+                        Toast.makeText(
+                            context,
+                            res.fold({ "Wallpaper set" }, { "Could not set wallpaper: ${it.message}" }),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            } else null,
+            onLockFile = if (!isArchiveEntry || resolveLocalBackingFile(target) != null) {
+                onPasswordProtect?.let { lock -> { showMoreSheet = false; lock(target) } }
+            } else null,
+            onProperties = onOpenProperties?.let { open -> { showMoreSheet = false; open(target) } },
+            onDelete = if (!isArchiveEntry && onDeleteFile != null) {
+                { showMoreSheet = false; pendingDeleteFile = target }
+            } else null,
+            pageWiseZoomEnabled = if (isPdf) localPageWiseZoom else null,
+            onTogglePageWiseZoom = if (isPdf) {
+                {
+                    val next = !localPageWiseZoom
+                    localPageWiseZoom = next
+                    onTogglePdfPageWiseZoom?.invoke(next)
+                    showMoreSheet = false
+                }
+            } else null,
+            onSelectText = if (isPdf) {
+                { showMoreSheet = false; pdfSelectTextTriggerNonce++ }
+            } else null,
+            onOcr = if (isPdf) {
+                { showMoreSheet = false; pdfOcrTriggerNonce++ }
+            } else null,
+            onRemoveBackground = if (isImage) {
+                {
+                    showMoreSheet = false
+                    editorInitialTab = ImageEditorTab.CUTOUT
+                    editorAutoRunBgRemoval = true
+                    isEditingImage = true
+                }
+            } else null,
+            onMakeCollage = if (isImage) {
+                { showMoreSheet = false; isMakingCollageFromViewer = true }
+            } else null,
+            onImageOcr = if (isImage) {
+                { showMoreSheet = false; triggerImageOcr() }
+            } else null,
+            onDictionary = if (dictionaryEngine != null && !isImageOrDarkMedia) {
+                { showMoreSheet = false; showDictionaryDialog = true }
+            } else null,
+        )
+    }
+
+    renameTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { renameTarget = null },
+            title = { Text("Rename") },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    singleLine = true,
+                    label = { Text("File name") },
+                    modifier = Modifier.testTag("viewer_rename_field")
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val newName = renameText.trim()
+                        renameTarget = null
+                        if (newName.isNotEmpty() && newName != target.displayName) {
+                            onRenameFile?.invoke(target, newName)
+                        }
+                    },
+                    enabled = renameText.isNotBlank(),
+                    modifier = Modifier.testTag("viewer_rename_confirm")
+                ) {
+                    Text("Rename")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (isEditingImage && isImage) {
@@ -3039,6 +3503,23 @@ fun FilePreviewScreen(
             } else null
         )
     }
+    }
+
+    if (useDarkroomForPreview) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.example.ui.theme.LocalForceDarkroomTheme provides true
+        ) {
+            OpenFileDarkroomTheme(forceSystemBarsDark = !isMedia || !keepSystemStatusBarUntouched) {
+                viewerContent()
+            }
+        }
+    } else {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.example.ui.theme.LocalForceDarkroomTheme provides false
+        ) {
+            viewerContent()
+        }
+    }
 }
 
 @Composable
@@ -3068,10 +3549,12 @@ private fun ImagePagerPreview(
     onEditImage: (() -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
-    onOpenProperties: (() -> Unit)? = null
+    onOpenProperties: (() -> Unit)? = null,
+    onShareImage: ((FileReference) -> Unit)? = null,
+    onDeleteImage: ((FileReference) -> Unit)? = null,
+    onMore: (() -> Unit)? = null
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
-    val pagerScope = rememberCoroutineScope()
     val hazeState = remember { HazeState() }
 
     val archiveContext = state.archiveContext
@@ -3169,19 +3652,9 @@ private fun ImagePagerPreview(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 visible = showFloatingActions,
                 hazeState = hazeState,
-                canGoPrevious = pagerState.currentPage > 0,
-                canGoNext = pagerState.currentPage < entries.size - 1,
-                onPrevious = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
-                    }
-                },
-                onNext = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(entries.size - 1))
-                    }
-                },
-                onEdit = onEditImage
+                onEdit = onEditImage,
+                onOpenProperties = onOpenProperties,
+                onMore = onMore
             )
         }
     } else {
@@ -3238,167 +3711,649 @@ private fun ImagePagerPreview(
                     onSingleTap = onToggleImmersive
                 )
             }
+            val currentImage = images.getOrNull(pagerState.currentPage)
             ImageViewerFloatingBar(
                 modifier = Modifier.align(Alignment.BottomCenter),
                 visible = showFloatingActions,
                 hazeState = hazeState,
-                canGoPrevious = pagerState.currentPage > 0,
-                canGoNext = pagerState.currentPage < images.size - 1,
-                onPrevious = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage - 1).coerceAtLeast(0))
-                    }
-                },
-                onNext = {
-                    pagerScope.launch {
-                        pagerState.animateScrollToPage((pagerState.currentPage + 1).coerceAtMost(images.size - 1))
-                    }
-                },
                 onEdit = onEditImage,
                 isFavorite = isFavorite,
                 onToggleFavorite = onToggleFavorite,
-                onOpenProperties = onOpenProperties
+                onShare = if (onShareImage != null && currentImage != null) {
+                    { onShareImage.invoke(currentImage) }
+                } else null,
+                onDelete = if (onDeleteImage != null && currentImage != null) {
+                    { onDeleteImage.invoke(currentImage) }
+                } else null,
+                onOpenProperties = onOpenProperties,
+                onMore = onMore
             )
         }
     }
 }
 
 /**
- * Floating glass action bar for the image viewer (#30): quick Edit access, favorite and
- * properties plus previous/next navigation, synced with the viewer chrome (hidden in
- * immersive mode). Follows the M3 floating toolbar pattern: fully rounded container,
- * round icon buttons and a highlighted primary action, with live Haze backdrop blur.
+ * Floating glass action bar for the image viewer (#30): a detached properties orb, a labeled
+ * Favorite / Share / Delete pill and a detached filled Edit orb, synced with the viewer chrome
+ * (hidden in immersive mode). Uses Haze backdrop blur when a [HazeState] is provided.
  */
 @Composable
 private fun ImageViewerFloatingBar(
     modifier: Modifier = Modifier,
     visible: Boolean = true,
     hazeState: HazeState? = null,
-    canGoPrevious: Boolean = false,
-    canGoNext: Boolean = false,
-    onPrevious: () -> Unit = {},
-    onNext: () -> Unit = {},
-    onEdit: (() -> Unit)? = null,
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
-    onOpenProperties: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
+    onEdit: (() -> Unit)? = null,
+    onOpenProperties: (() -> Unit)? = null,
+    onMore: (() -> Unit)? = null
 ) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
         exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
-        modifier = modifier.padding(bottom = 20.dp)
+        modifier = modifier.padding(bottom = 18.dp)
     ) {
-        val shape = CircleShape
-        // Dark glass to match the viewer chrome; HazeMaterials tints the blurred backdrop.
+        val circle = CircleShape
         val glassStyle = HazeMaterials.ultraThin(containerColor = Color.Black.copy(alpha = 0.42f))
+        val glassModifier = Modifier
+            .shadow(elevation = 10.dp, shape = circle, clip = false)
+            .clip(circle)
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeEffect(state = hazeState, style = glassStyle)
+                } else {
+                    Modifier.background(Color.Black.copy(alpha = 0.62f))
+                }
+            )
+            .border(0.5.dp, Color.White.copy(alpha = 0.16f), circle)
+
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            modifier = Modifier
-                .shadow(elevation = 10.dp, shape = shape, clip = false)
-                .clip(shape)
-                .then(
-                    if (hazeState != null) {
-                        Modifier.hazeEffect(state = hazeState, style = glassStyle)
-                    } else {
-                        Modifier.background(Color.Black.copy(alpha = 0.62f))
-                    }
-                )
-                .border(
-                    width = 0.5.dp,
-                    color = Color.White.copy(alpha = 0.16f),
-                    shape = shape
-                )
-                .height(54.dp)
-                .padding(horizontal = 5.dp)
-                .testTag("image_viewer_floating_bar")
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.testTag("image_viewer_floating_bar")
         ) {
-            if (canGoPrevious) {
-                FloatingBarAction(
-                    icon = Icons.Filled.ChevronLeft,
-                    contentDescription = "Previous image",
-                    onClick = onPrevious,
-                    testTag = "image_viewer_floating_prev"
-                )
-            }
-            if (onToggleFavorite != null) {
-                FloatingBarAction(
-                    icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
-                    contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
-                    onClick = onToggleFavorite,
-                    testTag = "image_viewer_floating_favorite",
-                    highlighted = isFavorite,
-                    highlightColor = FolderAmber.copy(alpha = 0.22f),
-                    contentColor = if (isFavorite) FolderAmber else null
-                )
-            }
-            if (onEdit != null) {
-                FloatingBarAction(
-                    icon = Icons.Filled.Edit,
-                    contentDescription = "Edit image",
-                    onClick = onEdit,
-                    testTag = "image_viewer_floating_edit",
-                    highlighted = true,
-                    highlightColor = Color.White,
-                    contentColor = Color.Black
-                )
-            }
             if (onOpenProperties != null) {
-                FloatingBarAction(
-                    icon = Icons.Filled.Info,
-                    contentDescription = "Properties",
-                    onClick = onOpenProperties,
-                    testTag = "image_viewer_floating_info"
-                )
+                Box(
+                    modifier = glassModifier
+                        .size(50.dp)
+                        .clickable(onClick = onOpenProperties)
+                        .testTag("image_viewer_floating_info"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Info,
+                        contentDescription = "Properties",
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
-            if (canGoNext) {
-                FloatingBarAction(
-                    icon = Icons.Filled.ChevronRight,
-                    contentDescription = "Next image",
-                    onClick = onNext,
-                    testTag = "image_viewer_floating_next"
-                )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = glassModifier
+                    .height(58.dp)
+                    .padding(horizontal = 16.dp)
+            ) {
+                if (onToggleFavorite != null) {
+                    LabeledMediaAction(
+                        icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                        label = "Favorite",
+                        onClick = onToggleFavorite,
+                        active = isFavorite,
+                        testTag = "image_viewer_floating_favorite"
+                    )
+                }
+                if (onShare != null) {
+                    LabeledMediaAction(
+                        icon = Icons.Filled.Share,
+                        label = "Share",
+                        onClick = onShare,
+                        testTag = "image_viewer_floating_share"
+                    )
+                }
+                if (onDelete != null) {
+                    LabeledMediaAction(
+                        icon = Icons.Filled.Delete,
+                        label = "Delete",
+                        onClick = onDelete,
+                        testTag = "image_viewer_floating_delete"
+                    )
+                }
+                if (onMore != null) {
+                    LabeledMediaAction(
+                        icon = Icons.Filled.MoreHoriz,
+                        label = "More",
+                        onClick = onMore,
+                        testTag = "image_viewer_floating_more"
+                    )
+                }
+            }
+
+            if (onEdit != null) {
+                Box(
+                    modifier = Modifier
+                        .shadow(elevation = 10.dp, shape = circle, clip = false)
+                        .size(50.dp)
+                        .clip(circle)
+                        .background(Color.White)
+                        .clickable(onClick = onEdit)
+                        .testTag("image_viewer_floating_edit"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "Edit image",
+                        tint = Color.Black,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
             }
         }
     }
 }
 
-/** Round icon button used inside [ImageViewerFloatingBar], with animated highlight state. */
+/** Icon + tiny label action used inside floating glass viewer bars. */
 @Composable
-private fun FloatingBarAction(
+private fun LabeledMediaAction(
     icon: ImageVector,
-    contentDescription: String,
+    label: String,
     onClick: () -> Unit,
     testTag: String,
-    highlighted: Boolean = false,
-    highlightColor: Color = MaterialTheme.colorScheme.secondaryContainer,
-    contentColor: Color? = null
+    active: Boolean = false,
+    contentColor: Color = Color.White,
+    activeColor: Color = FolderAmber
 ) {
-    val background by animateColorAsState(
-        targetValue = if (highlighted) highlightColor else Color.Transparent,
-        label = "floating_action_bg"
-    )
     val tint by animateColorAsState(
-        targetValue = contentColor
-            ?: if (highlighted) MaterialTheme.colorScheme.onSecondaryContainer
-            else Color.White.copy(alpha = 0.92f),
-        label = "floating_action_fg"
+        targetValue = if (active) activeColor else contentColor,
+        label = "labeled_media_action_tint"
     )
-    Box(
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
-            .size(46.dp)
-            .clip(CircleShape)
-            .background(background)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .testTag(testTag),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+            .testTag(testTag)
     ) {
         Icon(
             imageVector = icon,
-            contentDescription = contentDescription,
+            contentDescription = label,
             tint = tint,
             modifier = Modifier.size(20.dp)
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = label,
+            color = tint.copy(alpha = if (active) 1f else 0.92f),
+            fontSize = 10.sp,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Rich "More" action sheet for the image viewer: file header with favorite toggle,
+ * primary file operations (Share / Rename / Copy / Move), secondary actions and a
+ * danger-styled Delete. Contextual entries (wallpaper, lock, containing folder) are
+ * only shown when a callback is supplied.
+ */
+/**
+ * Floating bottom glass pill bar + detached orbs for non-image, non-PDF, non-media viewer
+ * windows (DOCX, ODT, XLSX, ODS, PPTX, ODP, CBZ, Markdown, Text/Code). Mirrors
+ * [ImageViewerFloatingBar] so all viewers share one cohesive visual language.
+ */
+@Composable
+private fun ViewerFloatingPillBar(
+    visible: Boolean,
+    dark: Boolean,
+    showSearch: Boolean,
+    isSearchActive: Boolean,
+    onToggleSearch: () -> Unit,
+    showEdit: Boolean = false,
+    isEditing: Boolean = false,
+    onStartEdit: () -> Unit = {},
+    onCancelEdit: () -> Unit = {},
+    onSaveEdit: () -> Unit = {},
+    isFavorite: Boolean,
+    onToggleFavorite: (() -> Unit)?,
+    onShare: (() -> Unit)?,
+    onOpenProperties: (() -> Unit)? = null,
+    onOpenMore: () -> Unit
+) {
+    val bgColor = MaterialTheme.colorScheme.background
+    val isDarkSurface = dark || (0.299f * bgColor.red + 0.587f * bgColor.green + 0.114f * bgColor.blue) < 0.5f
+    val circle = CircleShape
+    val glassBg = if (isDarkSurface) Color(0xFF14161B).copy(alpha = 0.88f) else Color.White.copy(alpha = 0.92f)
+    val glassBorder = if (isDarkSurface) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
+    val contentTint = if (isDarkSurface) Color.White else Color(0xFF1C1C1E)
+    val accentOrbBg = if (isDarkSurface) Color.White else Color(0xFF1C1C1E)
+    val accentOrbTint = if (isDarkSurface) Color.Black else Color.White
+    val glassModifier = Modifier
+        .shadow(elevation = 10.dp, shape = circle, clip = false)
+        .clip(circle)
+        .background(glassBg)
+        .border(0.5.dp, glassBorder, circle)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+        exit = fadeOut() + slideOutVertically(targetOffsetY = { it })
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp)
+                .padding(top = 6.dp, bottom = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isEditing) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = glassModifier
+                        .height(56.dp)
+                        .padding(horizontal = 10.dp)
+                        .testTag("viewer_floating_bar")
+                ) {
+                    TextButton(
+                        onClick = onCancelEdit,
+                        modifier = Modifier.testTag("cancel_text_edit_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = null,
+                            tint = contentTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Cancel", color = contentTint)
+                    }
+                    Button(
+                        onClick = onSaveEdit,
+                        shape = circle,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accentOrbBg,
+                            contentColor = accentOrbTint
+                        ),
+                        modifier = Modifier.testTag("save_text_file_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Save,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Save")
+                    }
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.testTag("viewer_floating_bar")
+                ) {
+                    if (onOpenProperties != null) {
+                        Box(
+                            modifier = glassModifier
+                                .size(50.dp)
+                                .clickable(onClick = onOpenProperties)
+                                .testTag("viewer_bar_info"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Info,
+                                contentDescription = "Properties",
+                                tint = contentTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = glassModifier
+                            .height(58.dp)
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        if (showSearch) {
+                            LabeledMediaAction(
+                                icon = Icons.Filled.Search,
+                                label = "Search",
+                                onClick = onToggleSearch,
+                                active = isSearchActive,
+                                contentColor = contentTint,
+                                activeColor = MaterialTheme.colorScheme.primary,
+                                testTag = "viewer_bar_search"
+                            )
+                        }
+                        if (onToggleFavorite != null) {
+                            LabeledMediaAction(
+                                icon = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                label = "Favorite",
+                                onClick = onToggleFavorite,
+                                active = isFavorite,
+                                contentColor = contentTint,
+                                activeColor = FolderAmber,
+                                testTag = "viewer_bar_favorite"
+                            )
+                        }
+                        if (onShare != null) {
+                            LabeledMediaAction(
+                                icon = Icons.Filled.Share,
+                                label = "Share",
+                                onClick = onShare,
+                                contentColor = contentTint,
+                                testTag = "viewer_bar_share"
+                            )
+                        }
+                        LabeledMediaAction(
+                            icon = Icons.Filled.MoreHoriz,
+                            label = "More",
+                            onClick = onOpenMore,
+                            contentColor = contentTint,
+                            testTag = "viewer_bar_more"
+                        )
+                    }
+
+                    if (showEdit) {
+                        Box(
+                            modifier = Modifier
+                                .shadow(elevation = 10.dp, shape = circle, clip = false)
+                                .size(50.dp)
+                                .clip(circle)
+                                .background(accentOrbBg)
+                                .clickable(onClick = onStartEdit)
+                                .testTag("viewer_bar_edit"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Edit file",
+                                tint = accentOrbTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MediaMoreActionsSheet(
+    file: FileReference,
+    isFavorite: Boolean,
+    onDismiss: () -> Unit,
+    onToggleFavorite: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onCopy: (() -> Unit)? = null,
+    onMove: (() -> Unit)? = null,
+    onOpenWith: () -> Unit,
+    onContainingFolder: (() -> Unit)?,
+    onSetWallpaper: (() -> Unit)?,
+    onLockFile: (() -> Unit)?,
+    onProperties: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    pageWiseZoomEnabled: Boolean? = null,
+    onTogglePageWiseZoom: (() -> Unit)? = null,
+    onSelectText: (() -> Unit)? = null,
+    onOcr: (() -> Unit)? = null,
+    onRemoveBackground: (() -> Unit)? = null,
+    onMakeCollage: (() -> Unit)? = null,
+    onImageOcr: (() -> Unit)? = null,
+    onDictionary: (() -> Unit)? = null,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val isImageHeader = file.extension.lowercase() in FileCategory.IMAGES.extensions
+                if (isImageHeader) {
+                    FileIconBadge(
+                        file = file,
+                        showThumbnails = true,
+                        isSelected = false,
+                        modifier = Modifier.size(52.dp)
+                    )
+                } else {
+                    // Subtle themed tile for non-image files so it follows the active color scheme.
+                    Box(
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                RoundedCornerShape(12.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (file.extension.equals("pdf", ignoreCase = true)) {
+                                Icons.Filled.PictureAsPdf
+                            } else {
+                                Icons.Filled.Description
+                            },
+                            contentDescription = null,
+                            tint = if (file.extension.equals("pdf", ignoreCase = true)) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            },
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = file.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    val mpLabel = ImageMetadataCache.get(file)?.let {
+                        ImageMetadataCache.megapixelLabel(it.width, it.height)?.replace("MP", " MP")
+                    }
+                    Text(
+                        text = listOfNotNull(
+                            file.extension.uppercase().takeIf { it.isNotBlank() },
+                            file.formattedSize,
+                            mpLabel
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (onToggleFavorite != null) {
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier.testTag("more_sheet_favorite")
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                            contentDescription = "Toggle favorite",
+                            tint = if (isFavorite) FolderAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (onShare != null || onRename != null || onCopy != null || onMove != null) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onShare != null) MorePrimaryTile(Icons.Filled.Share, "Share", Modifier.weight(1f), "more_sheet_share", onShare)
+                    if (onRename != null) MorePrimaryTile(Icons.Filled.Edit, "Rename", Modifier.weight(1f), "more_sheet_rename", onRename)
+                    if (onCopy != null) MorePrimaryTile(Icons.Filled.ContentCopy, "Copy", Modifier.weight(1f), "more_sheet_copy", onCopy)
+                    if (onMove != null) MorePrimaryTile(Icons.AutoMirrored.Filled.DriveFileMove, "Move", Modifier.weight(1f), "more_sheet_move", onMove)
+                }
+            }
+
+            // Secondary actions laid out two per row; a lone last action spans full width.
+            // Image reference: [Open With | Containing], [Remove BG | Make Collage], [OCR | Wallpaper], [Lock | Properties]
+            // Document reference: [Open With | Containing], [Page Zoom | Select Text], [OCR | Dictionary], [Lock | Properties]
+            val secondaryActions = buildList {
+                add(Pair(Icons.AutoMirrored.Filled.OpenInNew, "Open With...") to onOpenWith)
+                if (onContainingFolder != null) {
+                    add(Pair(Icons.Filled.Folder, "Containing Folder") to onContainingFolder)
+                }
+                if (onTogglePageWiseZoom != null && pageWiseZoomEnabled != null) {
+                    add(
+                        Pair(
+                            if (pageWiseZoomEnabled) Icons.Filled.Check else Icons.Filled.ZoomIn,
+                            "Page Zoom: ${if (pageWiseZoomEnabled) "On" else "Off"}"
+                        ) to onTogglePageWiseZoom
+                    )
+                }
+                if (onSelectText != null) {
+                    add(Pair(Icons.AutoMirrored.Filled.TextSnippet, "Select Text") to onSelectText)
+                }
+                if (onOcr != null) {
+                    add(Pair(Icons.Filled.DocumentScanner, "OCR Page Text") to onOcr)
+                }
+                if (onRemoveBackground != null) {
+                    add(Pair(Icons.Filled.AutoFixHigh, "Remove BG") to onRemoveBackground)
+                }
+                if (onMakeCollage != null) {
+                    add(Pair(Icons.Filled.GridView, "Make Collage") to onMakeCollage)
+                }
+                if (onImageOcr != null) {
+                    add(Pair(Icons.Filled.DocumentScanner, "Extract Text") to onImageOcr)
+                }
+                if (onDictionary != null) {
+                    add(Pair(Icons.AutoMirrored.Filled.MenuBook, "Dictionary") to onDictionary)
+                }
+                if (onSetWallpaper != null) {
+                    add(Pair(Icons.Filled.Wallpaper, "Set Wallpaper") to onSetWallpaper)
+                }
+                if (onLockFile != null) {
+                    add(Pair(Icons.Filled.Lock, "Lock File") to onLockFile)
+                }
+                if (onProperties != null) {
+                    add(Pair(Icons.Filled.Info, if (onSetWallpaper != null) "Properties & Hashes" else "Properties") to onProperties)
+                }
+            }
+            secondaryActions.chunked(2).forEach { rowActions ->
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rowActions.forEach { (meta, action) ->
+                        val (icon, label) = meta
+                        MoreSecondaryAction(
+                            icon = icon,
+                            label = label,
+                            modifier = Modifier.weight(1f),
+                            testTag = "more_sheet_" + label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_'),
+                            onClick = action
+                        )
+                    }
+                }
+            }
+
+            if (onDelete != null) {
+                Button(
+                    onClick = onDelete,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("more_sheet_delete")
+                ) {
+                    Icon(Icons.Filled.Delete, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Delete")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MorePrimaryTile(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .clickable(onClick = onClick)
+            .padding(vertical = 14.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun MoreSecondaryAction(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                RoundedCornerShape(14.dp)
+            )
+            .background(MaterialTheme.colorScheme.surfaceContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag(testTag)
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -3426,6 +4381,7 @@ private fun ZoomableImagePreview(
     var scale by remember(imageModel) { mutableFloatStateOf(1f) }
     var offsetX by remember(imageModel) { mutableFloatStateOf(0f) }
     var offsetY by remember(imageModel) { mutableFloatStateOf(0f) }
+    var imageFailed by remember(requestModel) { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -3529,6 +4485,9 @@ private fun ZoomableImagePreview(
             model = requestModel,
             contentDescription = title,
             contentScale = ContentScale.Fit,
+            onLoading = { imageFailed = false },
+            onSuccess = { imageFailed = false },
+            onError = { imageFailed = true },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -3538,6 +4497,34 @@ private fun ZoomableImagePreview(
                     translationY = offsetY
                 }
         )
+        if (imageFailed) {
+            Column(
+                modifier = Modifier.padding(horizontal = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.BrokenImage,
+                    contentDescription = null,
+                    tint = Color.LightGray,
+                    modifier = Modifier.size(48.dp)
+                )
+                Text(
+                    text = "Unable to preview image",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.LightGray,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+        }
     }
 }
 
@@ -3547,16 +4534,46 @@ private fun TextAndCodePreview(
     onSaveTextContent: ((FileReference, String) -> Unit)? = null,
     dictionaryEngine: DictionaryEngine? = null,
     showSearchBar: Boolean = false,
-    onShowSearchBarChange: (Boolean) -> Unit = {}
+    onShowSearchBarChange: (Boolean) -> Unit = {},
+    isEditing: Boolean = false,
+    onEditingChange: (Boolean) -> Unit = {},
+    onCanEditChange: (Boolean) -> Unit = {},
+    saveTriggerNonce: Int = 0,
+    cancelTriggerNonce: Int = 0
 ) {
     val context = LocalContext.current
     var contentLines by remember(file) { mutableStateOf<List<String>>(emptyList()) }
+    var savedText by remember(file) { mutableStateOf("") }
     var editableText by remember(file) { mutableStateOf("") }
-    var isEditing by remember(file) { mutableStateOf(false) }
     var canEditFile by remember(file) { mutableStateOf(false) }
     var isLoading by remember(file) { mutableStateOf(true) }
     var searchQuery by remember(file) { mutableStateOf("") }
     var lookupWordText by remember(file) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(canEditFile, onSaveTextContent) {
+        onCanEditChange(canEditFile && onSaveTextContent != null)
+    }
+
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            editableText = savedText
+        }
+    }
+
+    LaunchedEffect(saveTriggerNonce) {
+        if (saveTriggerNonce > 0 && canEditFile && onSaveTextContent != null) {
+            onSaveTextContent(file, editableText)
+            savedText = editableText
+            contentLines = editableText.lines().ifEmpty { listOf("(Empty file)") }
+            onEditingChange(false)
+        }
+    }
+
+    LaunchedEffect(cancelTriggerNonce) {
+        if (cancelTriggerNonce > 0) {
+            editableText = savedText
+        }
+    }
 
     LaunchedEffect(file) {
         withContext(Dispatchers.IO) {
@@ -3568,7 +4585,7 @@ private fun TextAndCodePreview(
                     val isBinary = bytesRead > 0 && sampleBuffer.take(bytesRead).any { it == 0.toByte() }
                     if (isBinary) {
                         canEditFile = false
-                        contentLines = listOf("Binary file: Cannot preview as text. Open the 3-dots menu above and choose 'Open With...' to open with an external application.")
+                        contentLines = listOf("Binary file: Cannot preview as text. Tap More below and choose 'Open With...' to open with an external application.")
                     } else {
                         val raw = targetFile.inputStream().bufferedReader().use { reader ->
                             val maxTotalChars = 1_048_576
@@ -3583,7 +4600,9 @@ private fun TextAndCodePreview(
                             }
                             sb.toString().lineSequence().take(1200).toList()
                         }
-                        editableText = raw.joinToString("\n")
+                        val joined = raw.joinToString("\n")
+                        savedText = joined
+                        editableText = joined
                         canEditFile = resolveLocalBackingFile(file) != null
                         contentLines = raw.ifEmpty { listOf("(Empty file)") }
                     }
@@ -3644,51 +4663,6 @@ private fun TextAndCodePreview(
                         onShowSearchBarChange(false)
                     }) {
                         Icon(Icons.Filled.Close, contentDescription = "Close search")
-                    }
-                }
-            }
-
-            if (canEditFile && onSaveTextContent != null) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (isEditing) "Editing ${file.displayName} (${file.providerType.label})" else "Read-only • Select text to copy or define",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (isEditing) {
-                            OutlinedButton(onClick = { isEditing = false }) {
-                                Text("Cancel")
-                            }
-                            Button(
-                                onClick = {
-                                    onSaveTextContent(file, editableText)
-                                    contentLines = editableText.lines().ifEmpty { listOf("(Empty file)") }
-                                    isEditing = false
-                                },
-                                modifier = Modifier.testTag("save_text_file_btn")
-                            ) {
-                                Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Save")
-                            }
-                        } else {
-                            FilledTonalButton(
-                                onClick = { isEditing = true },
-                                modifier = Modifier.testTag("edit_text_file_btn")
-                            ) {
-                                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Edit File")
-                            }
-                        }
                     }
                 }
             }

@@ -183,6 +183,23 @@ object ImageMetadataCache {
         failedKeys.clear()
     }
 
+    /** Raw camera extensions tagged with a subtle bottom-left `RAW` chip on rich image cards (#28). */
+    val RAW_EXTENSIONS: Set<String> = setOf(
+        "dng", "raw", "arw", "cr2", "cr3", "nef", "orf", "rw2", "raf", "srw", "pef"
+    )
+
+    private val HDR_NAME_REGEX = Regex("""(?i)(?:^|[^a-z0-9])hdr(?:10|10\+|plus)?(?:$|[^a-z0-9])""")
+
+    /** Conditional bottom-left badge label (`RAW` or `HDR`) when clearly applicable (#28). */
+    fun detectFormatTag(file: FileReference): String? {
+        if (file.isDirectory) return null
+        val ext = file.extension.trim().lowercase(Locale.ROOT)
+        if (ext in RAW_EXTENSIONS) return "RAW"
+        if (file.metadata["isHdr"]?.equals("true", ignoreCase = true) == true) return "HDR"
+        if (HDR_NAME_REGEX.containsMatchIn(file.displayName)) return "HDR"
+        return null
+    }
+
     /** Coarse resolution tier for the top-left badge: 4K / 2K / FHD / HD (short side based). */
     fun resolutionTier(width: Int, height: Int): String? {
         if (width <= 0 || height <= 0) return null
@@ -232,7 +249,19 @@ object ImageMetadataCache {
             if (opts.outWidth > 0 && opts.outHeight > 0) {
                 ImageCardMetadata(opts.outWidth, opts.outHeight)
             } else {
-                null
+                // Bounds fallback via ExifInterface for formats where BitmapFactory cannot read
+                // dimensions without full decoding (e.g. HEIC/RAW on older platform builds).
+                val exif = runCatching {
+                    if (isContentUri) {
+                        context.contentResolver.openInputStream(Uri.parse(file.uriOrPath))
+                            ?.use { androidx.exifinterface.media.ExifInterface(it) }
+                    } else if (!localPath.isNullOrBlank()) {
+                        androidx.exifinterface.media.ExifInterface(localPath)
+                    } else null
+                }.getOrNull()
+                val ew = exif?.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_WIDTH, 0) ?: 0
+                val eh = exif?.getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_IMAGE_LENGTH, 0) ?: 0
+                if (ew > 0 && eh > 0) ImageCardMetadata(ew, eh) else null
             }
         }.getOrNull()
 

@@ -211,4 +211,123 @@ class ImageEditorEngineTest {
     fun healTool_isPartOfDrawTools() {
         assertTrue(DrawToolType.entries.contains(DrawToolType.HEAL))
     }
+
+    @Test
+    fun sharpenRow_matchesWholeImageKernel() {
+        val w = 6
+        val h = 5
+        val pixels = IntArray(w * h) { i ->
+            (0xFF shl 24) or (((i * 23) and 0xFF) shl 16) or (((i * 41) and 0xFF) shl 8) or ((i * 59) and 0xFF)
+        }
+        val k = 0.6f
+        val expected = pixels.copyOf()
+        for (y in 1 until h - 1) {
+            for (x in 1 until w - 1) {
+                val idx = y * w + x
+                val c = pixels[idx]
+                val t = pixels[idx - w]
+                val b = pixels[idx + w]
+                val l = pixels[idx - 1]
+                val r = pixels[idx + 1]
+                val a = (c ushr 24) and 0xFF
+                val cr = (c ushr 16) and 0xFF
+                val cg = (c ushr 8) and 0xFF
+                val cb = c and 0xFF
+                val nr = (cr + k * (4 * cr - ((t ushr 16) and 0xFF) - ((b ushr 16) and 0xFF) - ((l ushr 16) and 0xFF) - ((r ushr 16) and 0xFF))).toInt().coerceIn(0, 255)
+                val ng = (cg + k * (4 * cg - ((t ushr 8) and 0xFF) - ((b ushr 8) and 0xFF) - ((l ushr 8) and 0xFF) - ((r ushr 8) and 0xFF))).toInt().coerceIn(0, 255)
+                val nb = (cb + k * (4 * cb - (t and 0xFF) - (b and 0xFF) - (l and 0xFF) - (r and 0xFF))).toInt().coerceIn(0, 255)
+                // Use Math.round to match Kotlin roundToInt for exact parity check
+                val rr = kotlin.math.round(cr + k * (4 * cr - ((t ushr 16) and 0xFF) - ((b ushr 16) and 0xFF) - ((l ushr 16) and 0xFF) - ((r ushr 16) and 0xFF))).toInt().coerceIn(0, 255)
+                val rg = kotlin.math.round(cg + k * (4 * cg - ((t ushr 8) and 0xFF) - ((b ushr 8) and 0xFF) - ((l ushr 8) and 0xFF) - ((r ushr 8) and 0xFF))).toInt().coerceIn(0, 255)
+                val rb = kotlin.math.round(cb + k * (4 * cb - (t and 0xFF) - (b and 0xFF) - (l and 0xFF) - (r and 0xFF))).toInt().coerceIn(0, 255)
+                assertTrue(nr in 0..255 && ng in 0..255 && nb in 0..255)
+                expected[idx] = (a shl 24) or (rr shl 16) or (rg shl 8) or rb
+            }
+        }
+        val actual = pixels.copyOf()
+        val prev = IntArray(w)
+        val curr = IntArray(w)
+        val next = IntArray(w)
+        val out = IntArray(w)
+        for (y in 1 until h - 1) {
+            pixels.copyInto(prev, 0, (y - 1) * w, y * w)
+            pixels.copyInto(curr, 0, y * w, (y + 1) * w)
+            pixels.copyInto(next, 0, (y + 1) * w, (y + 2) * w)
+            ImageEditorEngine.sharpenRow(prev, curr, next, out, w, k)
+            out.copyInto(actual, y * w)
+        }
+        assertArrayEquals(expected, actual)
+    }
+
+    @Test
+    fun flattenRowOntoWhite_compositesAlphaInPlace() {
+        val row = intArrayOf(
+            0x00000000, // fully transparent -> opaque white
+            0xFF123456.toInt(), // opaque -> unchanged
+            0x80000000.toInt() // ~50% black -> mid grey
+        )
+        ImageEditorEngine.flattenRowOntoWhite(row)
+        assertEquals(0xFFFFFFFF.toInt(), row[0])
+        assertEquals(0xFF123456.toInt(), row[1])
+        val greyR = (row[2] ushr 16) and 0xFF
+        assertEquals(255, (row[2] ushr 24) and 0xFF)
+        assertTrue("Expected mid grey near 127, got $greyR", greyR in 125..130)
+    }
+
+    @Test
+    fun exportOutOfMemoryException_preservesMessageAndCause() {
+        val cause = OutOfMemoryError("bitmap too big")
+        val ex = ImageEditorEngine.ExportOutOfMemoryException("Not enough memory at 100%", cause)
+        assertEquals("Not enough memory at 100%", ex.message)
+        assertEquals(cause, ex.cause)
+    }
+
+    @Test
+    fun computeExportDimensions_preserves32MpAnd48MpAndMatchesSampleCap() {
+        val full = ImageEditState()
+        // Issue #24: 32 MP (4896x6528) must export at true full resolution across all preset scales
+        assertEquals(4896 to 6528, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 100))
+        assertEquals(3672 to 4896, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 75))
+        assertEquals(2448 to 3264, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 50))
+        assertEquals(1224 to 1632, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 25))
+
+        // 48 MP and 64 MP stay within EXPORT_MAX_DIM (8192)
+        assertEquals(6000 to 8000, ImageEditorEngine.computeExportDimensions(6000, 8000, full, 100))
+        assertEquals(8000 to 8000, ImageEditorEngine.computeExportDimensions(8000, 8000, full, 100))
+
+        // >8192 px image reports actual decoded cap rather than lying
+        assertEquals(5000 to 3750, ImageEditorEngine.computeExportDimensions(10000, 7500, full, 100))
+
+        // Quarter-turn rotation swaps output axes properly
+        val rotated = ImageEditState(rotationQuarterTurns = 1)
+        assertEquals(6528 to 4896, ImageEditorEngine.computeExportDimensions(4896, 6528, rotated, 100))
+        assertEquals(3264 to 2448, ImageEditorEngine.computeExportDimensions(4896, 6528, rotated, 50))
+
+        // SVG reports actual rasterized target size (minLongEdge = 1600)
+        assertEquals(1600 to 1000, ImageEditorEngine.computeExportDimensions(800, 500, full, 100, isSvg = true))
+        assertEquals(800 to 500, ImageEditorEngine.computeExportDimensions(800, 500, full, 50, isSvg = true))
+    }
+
+    @Test
+    fun computeDecodeSampleSize_savesMemoryAtLowerScalesWithoutUndersampling() {
+        assertEquals(1, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 4896, 6528))
+        assertEquals(1, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 3672, 4896))
+        assertEquals(2, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 2448, 3264))
+        assertEquals(4, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 1224, 1632))
+        // Rotated target dims still pick sample=2 safely
+        assertEquals(2, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 3264, 2448))
+        // >8192 px enforces cap
+        assertEquals(2, ImageEditorEngine.computeDecodeSampleSize(10000, 7500, 8192, 10000, 7500))
+    }
+
+    @Test
+    fun clampTextOverlayCenter_keepsTextBoxInsideFrameBounds() {
+        // Box 200px wide on 1000px image -> halfFrac = 0.10 -> allowed center range [0.10, 0.90]
+        assertEquals(0.10f, ImageEditorEngine.clampTextOverlayCenter(0.0f, 200f, 1000f), 0.0001f)
+        assertEquals(0.90f, ImageEditorEngine.clampTextOverlayCenter(1.0f, 200f, 1000f), 0.0001f)
+        assertEquals(0.55f, ImageEditorEngine.clampTextOverlayCenter(0.55f, 200f, 1000f), 0.0001f)
+        // Oversized box wider than frame centers safely at 0.5
+        assertEquals(0.5f, ImageEditorEngine.clampTextOverlayCenter(0.95f, 1200f, 1000f), 0.0001f)
+        assertEquals(0.5f, ImageEditorEngine.clampTextOverlayCenter(0.05f, 1200f, 1000f), 0.0001f)
+    }
 }

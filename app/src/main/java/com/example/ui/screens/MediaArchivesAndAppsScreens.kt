@@ -126,6 +126,7 @@ import com.example.core.model.FileReference
 import com.example.core.model.FileSizeRangeBucket
 import com.example.core.model.InstalledAppInfo
 import com.example.core.model.ProviderType
+import com.example.ui.components.FileIconBadge
 import com.example.core.model.SortField
 import com.example.core.model.SortOrder
 import com.example.core.model.StorageAnalysisReport
@@ -1724,7 +1725,13 @@ fun ApplicationsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search installed packages...") },
+                placeholder = {
+                    Text(
+                        text = "Search installed packages...",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
                 singleLine = true,
                 modifier = Modifier.weight(1f)
@@ -2111,7 +2118,8 @@ fun BookmarksScreen(
                         )
                     }
                     Text(
-                        text = "${folderBookmarks.size} favorite folders • ${fileBookmarks.size} favorite files",
+                        text = "${folderBookmarks.size} favorite ${if (folderBookmarks.size == 1) "folder" else "folders"} • " +
+                            "${fileBookmarks.size} favorite ${if (fileBookmarks.size == 1) "file" else "files"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2447,22 +2455,28 @@ fun BookmarksScreen(
                                         modifier = Modifier.padding(end = 6.dp)
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .background(
-                                            if (bm.isDirectory) FolderAmber.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer,
-                                            RoundedCornerShape(12.dp)
-                                        ),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = if (bm.isDirectory) Icons.Filled.Folder else Icons.Filled.Bookmark,
-                                        contentDescription = null,
-                                        tint = if (bm.isDirectory) FolderAmber else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(24.dp)
+                                val localFile = remember(bm.uriOrPath) { File(bm.uriOrPath) }
+                                val bmFileRef = remember(bm.id, bm.uriOrPath, bm.title, bm.isDirectory, bm.mimeType, bm.providerType) {
+                                    val resolvedProvider = runCatching {
+                                        ProviderType.valueOf(bm.providerType)
+                                    }.getOrDefault(ProviderType.LOCAL)
+                                    FileReference(
+                                        providerType = resolvedProvider,
+                                        uriOrPath = bm.uriOrPath,
+                                        displayName = bm.title.ifBlank { localFile.name },
+                                        parentUriOrPath = localFile.parent,
+                                        isDirectory = bm.isDirectory,
+                                        sizeBytes = if (!bm.isDirectory && localFile.exists()) localFile.length() else 0L,
+                                        lastModifiedEpochMs = if (localFile.exists()) localFile.lastModified() else 0L,
+                                        mimeType = bm.mimeType
                                     )
                                 }
+                                FileIconBadge(
+                                    file = bmFileRef,
+                                    showThumbnails = true,
+                                    isSelected = false,
+                                    badgeSize = 44.dp
+                                )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -2480,7 +2494,6 @@ fun BookmarksScreen(
                                         overflow = TextOverflow.Ellipsis,
                                         fontFamily = JetBrainsMonoFamily
                                     )
-                                    val localFile = remember(bm.uriOrPath) { File(bm.uriOrPath) }
                                     if (bm.isDirectory && localFile.exists()) {
                                         val childCount = remember(bm.uriOrPath) { localFile.listFiles()?.size ?: 0 }
                                         Text(

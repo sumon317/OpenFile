@@ -292,14 +292,18 @@ data class PresentationSlideModel(
 ) {
     /** Combined plain text representation of all text runs on the slide for search & TalkBack */
     val plainTextSummary: String by lazy {
-        val sb = StringBuilder()
-        if (!title.isNullOrBlank()) {
-            sb.append(title).append("\n")
-        }
+        val elBuf = StringBuilder()
         for (el in elements) {
-            extractText(el, sb)
+            extractText(el, elBuf)
         }
-        sb.toString().trim()
+        val body = elBuf.toString().trim()
+        val t = title?.trim()
+        when {
+            t.isNullOrBlank() -> body
+            body.isEmpty() -> t
+            body.lineSequence().firstOrNull()?.trim() == t -> body
+            else -> "$t\n$body"
+        }
     }
 
     private fun extractText(el: SlideElement, sb: StringBuilder) {

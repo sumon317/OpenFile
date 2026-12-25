@@ -312,17 +312,28 @@ class MainActivity : ComponentActivity() {
         synchronized(Companion) {
             if (imageLoaderConfigured) return
             val appCtx = applicationContext
+            val isLowRam = com.example.core.image.HeifDecoder.isLowRamDevice(appCtx)
+            val parallelism = if (isLowRam) 1 else 2
+            val memPercent = if (isLowRam) 0.08 else 0.15
             val loader = ImageLoader.Builder(appCtx)
-                .components { add(com.example.core.image.HeifDecoder.Factory()) }
+                .components {
+                    add(com.example.core.image.HeifDecoder.Factory())
+                    add(coil.decode.SvgDecoder.Factory())
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        add(coil.decode.ImageDecoderDecoder.Factory())
+                    } else {
+                        add(coil.decode.GifDecoder.Factory())
+                    }
+                }
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
-                        .maxSizePercent(0.15)
+                        .maxSizePercent(memPercent)
                         .build()
                 }
                 .diskCache {
                     DiskCache.Builder()
                         .directory(appCtx.cacheDir.resolve(COIL_DISK_CACHE_DIR))
-                        .maxSizeBytes(64L * 1024L * 1024L)
+                        .maxSizeBytes(if (isLowRam) 32L * 1024L * 1024L else 64L * 1024L * 1024L)
                         .build()
                 }
                 .bitmapConfig(Bitmap.Config.RGB_565)
@@ -331,8 +342,8 @@ class MainActivity : ComponentActivity() {
                 .allowHardware(true)
                 // Bound concurrent decodes: HEIC/HEVC decoding is memory-hungry and a grid of
                 // large images could otherwise run one decode per CPU core at once (#31).
-                .bitmapFactoryMaxParallelism(2)
-                .decoderDispatcher(Dispatchers.IO.limitedParallelism(2))
+                .bitmapFactoryMaxParallelism(parallelism)
+                .decoderDispatcher(Dispatchers.IO.limitedParallelism(parallelism))
                 .crossfade(false)
                 .build()
             Coil.setImageLoader(loader)
@@ -359,6 +370,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            runCatching { Coil.imageLoader(applicationContext).memoryCache?.clear() }
+        }
         // TRIM_MEMORY_COMPLETE (or above) is delivered when the app is in the background
         // and about to be reclaimed - the closest signal to "removed from recents / RAM".
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {

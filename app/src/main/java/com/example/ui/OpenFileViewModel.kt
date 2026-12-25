@@ -322,8 +322,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun requestAllFilesAccessInSettings() {
+        val pkgUri = Uri.parse("package:${context.packageName}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val pkgUri = Uri.parse("package:${context.packageName}")
             val specificIntent = Intent(
                 android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                 pkgUri
@@ -341,6 +341,18 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 context.startActivity(fallbackIntent)
             }.onFailure { err ->
                 showStatus("Unable to open All Files Access settings: ${err.message}")
+            }
+        } else {
+            val appDetailsIntent = Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                pkgUri
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                context.startActivity(appDetailsIntent)
+            }.onFailure { err ->
+                showStatus("Unable to open Storage permission settings: ${err.message}")
             }
         }
     }
@@ -1222,6 +1234,18 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     private val _collageStudioPhotos = MutableStateFlow<List<FileReference>?>(null)
     val collageStudioPhotos: StateFlow<List<FileReference>?> = _collageStudioPhotos.asStateFlow()
+
+    private val _multiAudioToolsTargets = MutableStateFlow<List<FileReference>?>(null)
+    val multiAudioToolsTargets: StateFlow<List<FileReference>?> = _multiAudioToolsTargets.asStateFlow()
+
+    private val _multiVideoToolsTargets = MutableStateFlow<List<FileReference>?>(null)
+    val multiVideoToolsTargets: StateFlow<List<FileReference>?> = _multiVideoToolsTargets.asStateFlow()
+
+    private val _selectionSummaryTargets = MutableStateFlow<List<FileReference>?>(null)
+    val selectionSummaryTargets: StateFlow<List<FileReference>?> = _selectionSummaryTargets.asStateFlow()
+
+    private val _pendingVideoQueue = MutableStateFlow<List<FileReference>>(emptyList())
+    val pendingVideoQueue: StateFlow<List<FileReference>> = _pendingVideoQueue.asStateFlow()
 
     @Volatile
     private var pendingBrowserApkInstall: FileReference? = null
@@ -2356,7 +2380,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         val mime = item.mimeType.lowercase()
         val builtInDocumentExtensions = setOf(
             "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "odf",
-            "pdf", "cbz", "cbr", "md", "markdown",
+            "pdf", "epub", "cbz", "cbr", "md", "markdown",
             "txt", "log", "ini", "conf", "kt", "java", "py", "js", "ts", "sh",
             "yaml", "yml", "json", "xml", "html", "htm", "csv", "tsv", "c", "cpp", "h",
             "hpp", "rs", "go", "rb", "php", "sql", "gradle", "properties", "toml"
@@ -2380,7 +2404,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             "application/xml",
             "application/csv",
             "application/x-cbz",
-            "application/x-cbr"
+            "application/x-cbr",
+            "application/epub+zip"
         )
         return ext in builtInDocumentExtensions || mime in builtInDocumentMimes || mime.startsWith("text/")
     }
@@ -2841,6 +2866,146 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         _collageStudioPhotos.value = null
     }
 
+    fun openMultiAudioTools(tracks: List<FileReference>) {
+        if (tracks.size < 2) return
+        _multiAudioToolsTargets.value = tracks
+    }
+
+    fun dismissMultiAudioTools() {
+        _multiAudioToolsTargets.value = null
+    }
+
+    fun openMultiVideoTools(videos: List<FileReference>) {
+        if (videos.size < 2) return
+        _multiVideoToolsTargets.value = videos
+    }
+
+    fun dismissMultiVideoTools() {
+        _multiVideoToolsTargets.value = null
+    }
+
+    fun openSelectionSummary(items: List<FileReference>) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            openPropertiesSheet(items.first())
+            return
+        }
+        _selectionSummaryTargets.value = items
+    }
+
+    fun dismissSelectionSummary() {
+        _selectionSummaryTargets.value = null
+    }
+
+    fun playSelectedAudioInOrder(tracks: List<FileReference>) {
+        if (tracks.isEmpty()) return
+        clearSelection()
+        mediaPlaybackController.play(tracks.first(), tracks, 0)
+        showStatus("Playing ${tracks.size} selected track(s)")
+    }
+
+    fun enqueueSelectedAudio(tracks: List<FileReference>) {
+        if (tracks.isEmpty()) return
+        clearSelection()
+        val added = mediaPlaybackController.enqueueTracks(tracks)
+        showStatus(
+            if (added > 0) "Added $added track(s) to playback queue"
+            else "Selected track(s) are already in the queue"
+        )
+    }
+
+    fun playSelectedVideosInOrder(videos: List<FileReference>) {
+        if (videos.isEmpty()) return
+        clearSelection()
+        if (mediaPlaybackController.isPlaying.value) {
+            mediaPlaybackController.pause()
+        }
+        val combined = (videos + _pendingVideoQueue.value).distinctBy { it.uriOrPath }
+        _pendingVideoQueue.value = emptyList()
+        _previewState.value = FilePreviewState(
+            currentFile = combined.first(),
+            siblingMedia = combined,
+            initialMediaIndex = 0
+        )
+        _previewFile.value = combined.first()
+    }
+
+    fun enqueueSelectedVideos(videos: List<FileReference>) {
+        if (videos.isEmpty()) return
+        clearSelection()
+        val activePreview = _previewState.value
+        if (activePreview != null && isVideoItem(activePreview.currentFile)) {
+            val existingKeys = activePreview.siblingMedia.map { it.uriOrPath }.toHashSet()
+            val added = videos.filter { it.uriOrPath !in existingKeys }
+            if (added.isNotEmpty()) {
+                _previewState.value = activePreview.copy(siblingMedia = activePreview.siblingMedia + added)
+            }
+            showStatus(
+                if (added.isNotEmpty()) "Added ${added.size} video(s) to video queue"
+                else "Selected video(s) are already in the queue"
+            )
+            return
+        }
+        val existingKeys = _pendingVideoQueue.value.map { it.uriOrPath }.toHashSet()
+        val added = videos.filter { it.uriOrPath !in existingKeys }
+        if (added.isNotEmpty()) {
+            _pendingVideoQueue.value = _pendingVideoQueue.value + added
+        }
+        showStatus(
+            if (added.isNotEmpty()) "Queued ${added.size} video(s) (${_pendingVideoQueue.value.size} total)"
+            else "Selected video(s) are already queued"
+        )
+    }
+
+    fun onAudioTagsUpdated(summary: String) {
+        clearSelection()
+        refreshCurrentDirectory()
+        showStatus(summary)
+    }
+
+    fun onAudioExtracted(files: List<File>, summary: String) {
+        clearSelection()
+        if (files.isNotEmpty()) {
+            refreshCurrentDirectory()
+        }
+        showStatus(summary)
+    }
+
+    fun hideContainingFoldersWithNoMedia(items: List<FileReference>) {
+        val dirs = items.mapNotNull { item ->
+            val local = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: item.uriOrPath
+            val parent = if (item.isDirectory) File(local) else File(local).parentFile
+            parent?.takeIf { it.exists() && it.isDirectory }
+        }.distinctBy { it.absolutePath }
+        if (dirs.isEmpty()) {
+            showStatus("No local folders available for .nomedia")
+            return
+        }
+        clearSelection()
+        viewModelScope.launch {
+            var created = 0
+            withContext(Dispatchers.IO) {
+                dirs.forEach { dir ->
+                    val nomedia = File(dir, ".nomedia")
+                    if (!nomedia.exists() && runCatching { nomedia.createNewFile() }.isSuccess) {
+                        created++
+                    }
+                }
+            }
+            showStatus(
+                if (created > 0) "Added .nomedia to $created folder(s)"
+                else "Folder already hidden with .nomedia"
+            )
+            refreshCurrentDirectory()
+        }
+    }
+
+    fun onPlaylistSaved(playlistFile: File) {
+        clearSelection()
+        refreshCurrentDirectory()
+        showStatus("Saved playlist: ${playlistFile.name}")
+    }
+
     fun resolveActiveLocalOutputDir(): File? {
         val cur = _browserState.value.currentDirectory ?: return null
         if (cur.providerType != ProviderType.LOCAL) return null
@@ -3020,6 +3185,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                         installApkItem(item, openPropertiesOnFailure = false)
                     } else if (fallbackToBuiltInPreview && canPreviewBuiltIn(item)) {
                         openBuiltInPreview(item)
+                    } else if (item.extension.equals("epub", ignoreCase = true) ||
+                        item.mimeType.equals("application/epub+zip", ignoreCase = true)
+                    ) {
+                        showStatus("No EPUB reader installed to open '${item.displayName}'")
                     } else {
                         showStatus("No app installed to open ${item.displayName}")
                     }
@@ -5193,6 +5362,44 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { settingsStore.setShowThumbnails(enabled) }
     }
 
+    fun setGridCellSizeDp(cellSizeDp: Float) {
+        val clamped = com.example.core.datastore.GridDisplayTuning.clampCellSize(cellSizeDp)
+        _settings.value = _settings.value.copy(gridCellSizeDp = clamped)
+        viewModelScope.launch { settingsStore.setGridCellSizeDp(clamped) }
+    }
+
+    fun resetGridCellSizeDp() {
+        _settings.value = _settings.value.copy(
+            gridCellSizeDp = com.example.core.datastore.GridDisplayTuning.DEFAULT_CELL_SIZE_DP
+        )
+        viewModelScope.launch { settingsStore.resetGridCellSizeDp() }
+        showStatus("Grid size reset to default")
+    }
+
+    fun setPreserveThumbnailsInSelection(enabled: Boolean) {
+        _settings.value = _settings.value.copy(preserveThumbnailsInSelection = enabled)
+        viewModelScope.launch { settingsStore.setPreserveThumbnailsInSelection(enabled) }
+    }
+
+    fun setHomeCategoryLayout(order: List<String>, hidden: Set<String>) {
+        val cleanOrder = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanHidden = hidden.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _settings.value = _settings.value.copy(
+            homeCategoryOrder = cleanOrder,
+            hiddenHomeCategories = cleanHidden
+        )
+        viewModelScope.launch { settingsStore.setHomeCategoryLayout(cleanOrder, cleanHidden) }
+    }
+
+    fun resetHomeCategoryLayout() {
+        _settings.value = _settings.value.copy(
+            homeCategoryOrder = emptyList(),
+            hiddenHomeCategories = emptySet()
+        )
+        viewModelScope.launch { settingsStore.resetHomeCategoryLayout() }
+        showStatus("Categories restored to default")
+    }
+
     fun setPdfThumbnailsEnabled(enabled: Boolean) {
         _settings.value = _settings.value.copy(pdfThumbnailsEnabled = enabled)
         com.example.core.media.FolderCollageCache.clear()
@@ -5271,6 +5478,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun setTranslucentQueueSheets(enabled: Boolean) {
         _settings.value = _settings.value.copy(translucentQueueSheets = enabled)
         viewModelScope.launch { settingsStore.setTranslucentQueueSheets(enabled) }
+    }
+
+    fun setFollowGlobalThemeInPlayers(enabled: Boolean) {
+        _settings.value = _settings.value.copy(followGlobalThemeInPlayers = enabled)
+        viewModelScope.launch { settingsStore.setFollowGlobalThemeInPlayers(enabled) }
     }
 
     fun setPlayerSheetTransparency(transparency: Float) {
