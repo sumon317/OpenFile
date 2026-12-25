@@ -433,7 +433,13 @@ enum class FileOpenAction(val label: String, val description: String) {
     ALWAYS_EXTERNAL("Always Use System Chooser", "Always shows Android's system App Chooser to pick an external app")
 }
 
-class SettingsDataStore(private val context: Context) {
+class SettingsDataStore(
+    private val context: Context,
+    private val dataStoreOverride: DataStore<Preferences>? = null
+) {
+
+    private val dataStore: DataStore<Preferences>
+        get() = dataStoreOverride ?: context.openFileDataStore
 
     private val themeCache = context.getSharedPreferences("openfile_theme_cache", Context.MODE_PRIVATE)
 
@@ -526,7 +532,7 @@ class SettingsDataStore(private val context: Context) {
         val MUSIC_BLURRED_COVER_BACKDROP = booleanPreferencesKey("music_blurred_cover_backdrop")
     }
 
-    val settingsFlow: Flow<AppSettingsState> = context.openFileDataStore.data.map { prefs ->
+    val settingsFlow: Flow<AppSettingsState> = dataStore.data.map { prefs ->
         val resolvedThemeMode = runCatching {
             ThemeMode.valueOf(prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name)
         }.getOrDefault(ThemeMode.SYSTEM)
@@ -665,12 +671,12 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setCategoryFolderViewMode(mode: CategoryFolderViewMode) {
-        context.openFileDataStore.edit { it[Keys.CATEGORY_FOLDER_VIEW_MODE] = mode.name }
+        dataStore.edit { it[Keys.CATEGORY_FOLDER_VIEW_MODE] = mode.name }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
         themeCache.edit().putString("theme_mode", mode.name).apply()
-        context.openFileDataStore.edit { it[Keys.THEME_MODE] = mode.name }
+        dataStore.edit { it[Keys.THEME_MODE] = mode.name }
     }
 
     suspend fun setAppThemePreset(preset: AppThemePreset) {
@@ -678,40 +684,40 @@ class SettingsDataStore(private val context: Context) {
             .putString("app_theme_preset", preset.name)
             .putBoolean("dynamic_color", false)
             .apply()
-        context.openFileDataStore.edit {
+        dataStore.edit {
             it[Keys.APP_THEME_PRESET] = preset.name
             it[Keys.DYNAMIC_COLOR] = false
         }
     }
 
     suspend fun setAppIcon(icon: AppIconOption) {
-        context.openFileDataStore.edit { it[Keys.APP_ICON] = icon.name }
+        dataStore.edit { it[Keys.APP_ICON] = icon.name }
     }
 
     suspend fun setDynamicColor(enabled: Boolean) {
         themeCache.edit().putBoolean("dynamic_color", enabled).apply()
-        context.openFileDataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
+        dataStore.edit { it[Keys.DYNAMIC_COLOR] = enabled }
     }
 
     suspend fun setViewMode(mode: ViewMode) {
-        context.openFileDataStore.edit { it[Keys.VIEW_MODE] = mode.name }
+        dataStore.edit { it[Keys.VIEW_MODE] = mode.name }
     }
 
     suspend fun setGridCellSizeDp(cellSizeDp: Float) {
         val clamped = GridDisplayTuning.clampCellSize(cellSizeDp)
-        context.openFileDataStore.edit { it[Keys.GRID_CELL_SIZE_DP] = clamped }
+        dataStore.edit { it[Keys.GRID_CELL_SIZE_DP] = clamped }
     }
 
     suspend fun resetGridCellSizeDp() {
-        context.openFileDataStore.edit { it.remove(Keys.GRID_CELL_SIZE_DP) }
+        dataStore.edit { it.remove(Keys.GRID_CELL_SIZE_DP) }
     }
 
     suspend fun setPreserveThumbnailsInSelection(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.PRESERVE_THUMBNAILS_IN_SELECTION] = enabled }
+        dataStore.edit { it[Keys.PRESERVE_THUMBNAILS_IN_SELECTION] = enabled }
     }
 
     suspend fun setHomeCategoryLayout(order: List<String>, hidden: Set<String>) {
-        context.openFileDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val cleanOrder = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val cleanHidden = hidden.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             if (cleanOrder.isEmpty()) prefs.remove(Keys.HOME_CATEGORY_ORDER)
@@ -722,49 +728,49 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun resetHomeCategoryLayout() {
-        context.openFileDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs.remove(Keys.HOME_CATEGORY_ORDER)
             prefs.remove(Keys.HIDDEN_HOME_CATEGORIES)
         }
     }
 
     suspend fun setShowThumbnails(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.SHOW_THUMBNAILS] = enabled }
+        dataStore.edit { it[Keys.SHOW_THUMBNAILS] = enabled }
     }
 
     suspend fun setShowHiddenFiles(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.SHOW_HIDDEN] = enabled }
+        dataStore.edit { it[Keys.SHOW_HIDDEN] = enabled }
     }
 
     suspend fun setAutoClearCacheOnExit(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.AUTO_CLEAR_CACHE] = enabled }
+        dataStore.edit { it[Keys.AUTO_CLEAR_CACHE] = enabled }
     }
 
     suspend fun setShowFileExtensions(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.SHOW_EXTENSIONS] = enabled }
+        dataStore.edit { it[Keys.SHOW_EXTENSIONS] = enabled }
     }
 
     suspend fun setConfirmBeforeDelete(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.CONFIRM_DELETE] = enabled }
+        dataStore.edit { it[Keys.CONFIRM_DELETE] = enabled }
     }
 
     suspend fun setMoveToTrashByDefault(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.USE_TRASH] = enabled }
+        dataStore.edit { it[Keys.USE_TRASH] = enabled }
     }
 
     suspend fun setVerifyChecksumAfterTransfer(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.VERIFY_CHECKSUM] = enabled }
+        dataStore.edit { it[Keys.VERIFY_CHECKSUM] = enabled }
     }
 
     suspend fun setSorting(field: SortField, order: SortOrder) {
-        context.openFileDataStore.edit {
+        dataStore.edit {
             it[Keys.SORT_FIELD] = field.name
             it[Keys.SORT_ORDER] = order.name
         }
     }
 
     suspend fun setLargeFileThresholdMb(mb: Int) {
-        context.openFileDataStore.edit { it[Keys.LARGE_FILE_MB] = mb.coerceIn(1, 5000) }
+        dataStore.edit { it[Keys.LARGE_FILE_MB] = mb.coerceIn(1, 5000) }
     }
 
     suspend fun updateFtpServerConfig(
@@ -779,7 +785,7 @@ class SettingsDataStore(private val context: Context) {
         idleTimeoutMinutes: Int,
         rootPath: String
     ) {
-        context.openFileDataStore.edit {
+        dataStore.edit {
             val safePasvStart = passiveStart.coerceIn(1025, 65500)
             it[Keys.FTP_PORT] = port.coerceIn(1024, 65535)
             it[Keys.FTP_PASV_START] = safePasvStart
@@ -795,44 +801,44 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
+        dataStore.edit { it[Keys.AUTO_CHECK_UPDATES] = enabled }
     }
 
     suspend fun setFileOpenAction(action: FileOpenAction) {
-        context.openFileDataStore.edit { it[Keys.FILE_OPEN_ACTION] = action.name }
+        dataStore.edit { it[Keys.FILE_OPEN_ACTION] = action.name }
     }
 
     suspend fun setStartupLocationMode(mode: StartupLocationMode) {
-        context.openFileDataStore.edit { it[Keys.STARTUP_LOCATION_MODE] = mode.name }
+        dataStore.edit { it[Keys.STARTUP_LOCATION_MODE] = mode.name }
     }
 
     suspend fun setLastOpenedFolderPath(path: String) {
-        context.openFileDataStore.edit { it[Keys.LAST_OPENED_FOLDER_PATH] = path.trim() }
+        dataStore.edit { it[Keys.LAST_OPENED_FOLDER_PATH] = path.trim() }
     }
 
     suspend fun setCustomStartupFolderPath(path: String) {
-        context.openFileDataStore.edit { it[Keys.CUSTOM_STARTUP_FOLDER_PATH] = path.trim() }
+        dataStore.edit { it[Keys.CUSTOM_STARTUP_FOLDER_PATH] = path.trim() }
     }
 
     suspend fun setPdfPageWiseZoom(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.PDF_PAGE_WISE_ZOOM] = enabled }
+        dataStore.edit { it[Keys.PDF_PAGE_WISE_ZOOM] = enabled }
     }
 
     suspend fun setRichVideoCards(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.RICH_VIDEO_CARDS] = enabled }
+        dataStore.edit { it[Keys.RICH_VIDEO_CARDS] = enabled }
     }
 
     suspend fun setFolderCollagePreviews(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.FOLDER_COLLAGE_PREVIEWS] = enabled }
+        dataStore.edit { it[Keys.FOLDER_COLLAGE_PREVIEWS] = enabled }
     }
 
     suspend fun setFolderCollageStyle(style: FolderCollageStyle) {
-        context.openFileDataStore.edit { it[Keys.FOLDER_COLLAGE_STYLE] = style.name }
+        dataStore.edit { it[Keys.FOLDER_COLLAGE_STYLE] = style.name }
     }
 
     suspend fun setFolderCustomization(folderPath: String, customization: FolderCustomization?) {
         val key = FolderCustomizationCodec.normalizeKey(folderPath)
-        context.openFileDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = FolderCustomizationCodec.decode(prefs[Keys.FOLDER_CUSTOMIZATIONS_JSON]).toMutableMap()
             if (customization == null || !customization.isCustomized) {
                 current.remove(key)
@@ -850,20 +856,20 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun setAnimatedVideoThumbnails(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.ANIMATED_VIDEO_THUMBNAILS] = enabled }
+        dataStore.edit { it[Keys.ANIMATED_VIDEO_THUMBNAILS] = enabled }
     }
 
     suspend fun setTranslucentQueueSheets(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.TRANSLUCENT_QUEUE_SHEETS] = enabled }
+        dataStore.edit { it[Keys.TRANSLUCENT_QUEUE_SHEETS] = enabled }
     }
 
     suspend fun setFollowGlobalThemeInPlayers(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.FOLLOW_GLOBAL_THEME_IN_PLAYERS] = enabled }
+        dataStore.edit { it[Keys.FOLLOW_GLOBAL_THEME_IN_PLAYERS] = enabled }
     }
 
     suspend fun setPlayerSheetTransparency(transparency: Float) {
         val clamped = PlayerUiTuning.clampTransparency(transparency)
-        context.openFileDataStore.edit {
+        dataStore.edit {
             it[Keys.PLAYER_SHEET_TRANSPARENCY] = clamped
             it[Keys.TRANSLUCENT_QUEUE_SHEETS] = clamped > 0.01f
         }
@@ -871,28 +877,28 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setAnimationSpeed(speed: Float) {
         val clamped = PlayerUiTuning.clampAnimationSpeed(speed)
-        context.openFileDataStore.edit { it[Keys.ANIMATION_SPEED] = clamped }
+        dataStore.edit { it[Keys.ANIMATION_SPEED] = clamped }
     }
 
     suspend fun setKeepSystemStatusBarUntouched(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.KEEP_SYSTEM_STATUS_BAR_UNTOUCHED] = enabled }
+        dataStore.edit { it[Keys.KEEP_SYSTEM_STATUS_BAR_UNTOUCHED] = enabled }
     }
 
     suspend fun setPdfThumbnailsEnabled(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.PDF_THUMBNAILS_ENABLED] = enabled }
+        dataStore.edit { it[Keys.PDF_THUMBNAILS_ENABLED] = enabled }
     }
 
     suspend fun setAutoEnableEmbeddedSubtitles(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.AUTO_ENABLE_EMBEDDED_SUBTITLES] = enabled }
+        dataStore.edit { it[Keys.AUTO_ENABLE_EMBEDDED_SUBTITLES] = enabled }
     }
 
     suspend fun setPersistSubtitleState(enabled: Boolean) {
-        context.openFileDataStore.edit { it[Keys.PERSIST_SUBTITLE_STATE] = enabled }
+        dataStore.edit { it[Keys.PERSIST_SUBTITLE_STATE] = enabled }
     }
 
     suspend fun recordSubtitlePreference(enabled: Boolean, preferredLanguage: String?) {
         val normalizedLang = preferredLanguage?.trim().orEmpty()
-        context.openFileDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             prefs[Keys.LAST_SUBTITLE_ENABLED] = if (enabled) "true" else "false"
             if (normalizedLang.isNotEmpty()) {
                 prefs[Keys.PREFERRED_SUBTITLE_LANGUAGE] = normalizedLang
@@ -901,7 +907,7 @@ class SettingsDataStore(private val context: Context) {
     }
 
     suspend fun updateMusicPlayerSettings(transform: (MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) {
-        context.openFileDataStore.edit { prefs ->
+        dataStore.edit { prefs ->
             val current = MusicPlayerCustomSettings(
                 albumArtCornerRadiusDp = prefs[Keys.MUSIC_ART_RADIUS] ?: 24,
                 isAlbumArtCircle = prefs[Keys.MUSIC_ART_IS_CIRCLE] ?: false,

@@ -46,7 +46,7 @@ class PdfEngineAndCacheTest {
     fun testPdfReadingThemes() {
         assertEquals("Day", PdfReadingTheme.DAY.label)
         assertEquals("Night", PdfReadingTheme.NIGHT.label)
-        assertEquals("Sepia", PdfReadingTheme.SEPIA.label)
+        assertEquals("Warm", PdfReadingTheme.SEPIA.label)
         assertEquals(3, PdfReadingTheme.entries.size)
     }
 
