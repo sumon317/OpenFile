@@ -657,10 +657,18 @@ object DocxParser {
                         }
                         "p" -> {
                             inParagraph = true
-                            isHeading = false
-                            headingLevel = 0
+                            val pStyle = (attr(parser, "style-name") ?: "").lowercase()
+                            isHeading = pStyle == "title" || pStyle.startsWith("heading")
+                            headingLevel = if (isHeading) 1 else 0
                             currentRuns.clear()
                             runText.setLength(0)
+                        }
+                        "image" -> {
+                            val href = attr(parser, "href")?.trimStart('/')
+                            if (!href.isNullOrBlank() && !DocumentFormatDetector.isZipSlipAttempt(href)) {
+                                val imgBlock = DocxBlock.Image(mediaEntryPath = href)
+                                if (inTable) currentCellBlocks.add(imgBlock) else blocks.add(imgBlock)
+                            }
                         }
                         "span" -> {
                             flushRun()
@@ -713,7 +721,7 @@ object DocxParser {
                         "h", "p" -> {
                             flushRun()
                             inParagraph = false
-                            if (currentRuns.isNotEmpty()) {
+                            if (currentRuns.any { it.text.isNotBlank() }) {
                                 val bullet = if (listDepth > 0) "• " else null
                                 val paragraph = DocxBlock.Paragraph(
                                     runs = currentRuns.toList(),

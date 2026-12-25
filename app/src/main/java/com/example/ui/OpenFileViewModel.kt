@@ -1223,6 +1223,15 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     private val _collageStudioPhotos = MutableStateFlow<List<FileReference>?>(null)
     val collageStudioPhotos: StateFlow<List<FileReference>?> = _collageStudioPhotos.asStateFlow()
 
+    private val _multiAudioToolsTargets = MutableStateFlow<List<FileReference>?>(null)
+    val multiAudioToolsTargets: StateFlow<List<FileReference>?> = _multiAudioToolsTargets.asStateFlow()
+
+    private val _multiVideoToolsTargets = MutableStateFlow<List<FileReference>?>(null)
+    val multiVideoToolsTargets: StateFlow<List<FileReference>?> = _multiVideoToolsTargets.asStateFlow()
+
+    private val _selectionSummaryTargets = MutableStateFlow<List<FileReference>?>(null)
+    val selectionSummaryTargets: StateFlow<List<FileReference>?> = _selectionSummaryTargets.asStateFlow()
+
     @Volatile
     private var pendingBrowserApkInstall: FileReference? = null
 
@@ -2552,7 +2561,15 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // 6. For Remote Network files (FTP/SFTP/SMB), show built-in preview
+        // 6. EPUB books: safe external-reader chooser with clear message if none installed (#40 Phase 2)
+        if (item.extension.equals("epub", ignoreCase = true) ||
+            item.mimeType.equals("application/epub+zip", ignoreCase = true)
+        ) {
+            openWithExternalApp(item, forceChooser = true, fallbackToBuiltInPreview = false)
+            return
+        }
+
+        // 7. For Remote Network files (FTP/SFTP/SMB), show built-in preview
         if (item.providerType != ProviderType.LOCAL && item.providerType != ProviderType.MEDIA_STORE && item.providerType != ProviderType.SAF) {
             openBuiltInPreview(item)
             return
@@ -2841,6 +2858,103 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         _collageStudioPhotos.value = null
     }
 
+    fun openMultiAudioTools(tracks: List<FileReference>) {
+        if (tracks.size < 2) return
+        _multiAudioToolsTargets.value = tracks
+    }
+
+    fun dismissMultiAudioTools() {
+        _multiAudioToolsTargets.value = null
+    }
+
+    fun openMultiVideoTools(videos: List<FileReference>) {
+        if (videos.size < 2) return
+        _multiVideoToolsTargets.value = videos
+    }
+
+    fun dismissMultiVideoTools() {
+        _multiVideoToolsTargets.value = null
+    }
+
+    fun openSelectionSummary(items: List<FileReference>) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            openPropertiesSheet(items.first())
+            return
+        }
+        _selectionSummaryTargets.value = items
+    }
+
+    fun dismissSelectionSummary() {
+        _selectionSummaryTargets.value = null
+    }
+
+    fun playSelectedAudioInOrder(tracks: List<FileReference>) {
+        if (tracks.isEmpty()) return
+        clearSelection()
+        mediaPlaybackController.play(tracks.first(), tracks, 0)
+        showStatus("Playing ${tracks.size} selected track(s)")
+    }
+
+    fun enqueueSelectedAudio(tracks: List<FileReference>) {
+        if (tracks.isEmpty()) return
+        clearSelection()
+        val added = mediaPlaybackController.enqueueTracks(tracks)
+        showStatus(
+            if (added > 0) "Added $added track(s) to playback queue"
+            else "Selected track(s) are already in the queue"
+        )
+    }
+
+    fun playSelectedVideosInOrder(videos: List<FileReference>) {
+        if (videos.isEmpty()) return
+        clearSelection()
+        if (mediaPlaybackController.isPlaying.value) {
+            mediaPlaybackController.pause()
+        }
+        _previewState.value = FilePreviewState(
+            currentFile = videos.first(),
+            siblingMedia = videos,
+            initialMediaIndex = 0
+        )
+        _previewFile.value = videos.first()
+    }
+
+    fun hideContainingFoldersWithNoMedia(items: List<FileReference>) {
+        val dirs = items.mapNotNull { item ->
+            val local = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: item.uriOrPath
+            val parent = if (item.isDirectory) File(local) else File(local).parentFile
+            parent?.takeIf { it.exists() && it.isDirectory }
+        }.distinctBy { it.absolutePath }
+        if (dirs.isEmpty()) {
+            showStatus("No local folders available for .nomedia")
+            return
+        }
+        clearSelection()
+        viewModelScope.launch {
+            var created = 0
+            withContext(Dispatchers.IO) {
+                dirs.forEach { dir ->
+                    val nomedia = File(dir, ".nomedia")
+                    if (!nomedia.exists() && runCatching { nomedia.createNewFile() }.isSuccess) {
+                        created++
+                    }
+                }
+            }
+            showStatus(
+                if (created > 0) "Added .nomedia to $created folder(s)"
+                else "Folder already hidden with .nomedia"
+            )
+            refreshCurrentDirectory()
+        }
+    }
+
+    fun onPlaylistSaved(playlistFile: File) {
+        clearSelection()
+        refreshCurrentDirectory()
+        showStatus("Saved playlist: ${playlistFile.name}")
+    }
+
     fun resolveActiveLocalOutputDir(): File? {
         val cur = _browserState.value.currentDirectory ?: return null
         if (cur.providerType != ProviderType.LOCAL) return null
@@ -3020,6 +3134,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                         installApkItem(item, openPropertiesOnFailure = false)
                     } else if (fallbackToBuiltInPreview && canPreviewBuiltIn(item)) {
                         openBuiltInPreview(item)
+                    } else if (item.extension.equals("epub", ignoreCase = true) ||
+                        item.mimeType.equals("application/epub+zip", ignoreCase = true)
+                    ) {
+                        showStatus("No EPUB reader installed to open '${item.displayName}'")
                     } else {
                         showStatus("No app installed to open ${item.displayName}")
                     }
@@ -5191,6 +5309,44 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun setShowThumbnails(enabled: Boolean) {
         _settings.value = _settings.value.copy(showThumbnails = enabled)
         viewModelScope.launch { settingsStore.setShowThumbnails(enabled) }
+    }
+
+    fun setGridCellSizeDp(cellSizeDp: Float) {
+        val clamped = com.example.core.datastore.GridDisplayTuning.clampCellSize(cellSizeDp)
+        _settings.value = _settings.value.copy(gridCellSizeDp = clamped)
+        viewModelScope.launch { settingsStore.setGridCellSizeDp(clamped) }
+    }
+
+    fun resetGridCellSizeDp() {
+        _settings.value = _settings.value.copy(
+            gridCellSizeDp = com.example.core.datastore.GridDisplayTuning.DEFAULT_CELL_SIZE_DP
+        )
+        viewModelScope.launch { settingsStore.resetGridCellSizeDp() }
+        showStatus("Grid size reset to default")
+    }
+
+    fun setPreserveThumbnailsInSelection(enabled: Boolean) {
+        _settings.value = _settings.value.copy(preserveThumbnailsInSelection = enabled)
+        viewModelScope.launch { settingsStore.setPreserveThumbnailsInSelection(enabled) }
+    }
+
+    fun setHomeCategoryLayout(order: List<String>, hidden: Set<String>) {
+        val cleanOrder = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanHidden = hidden.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        _settings.value = _settings.value.copy(
+            homeCategoryOrder = cleanOrder,
+            hiddenHomeCategories = cleanHidden
+        )
+        viewModelScope.launch { settingsStore.setHomeCategoryLayout(cleanOrder, cleanHidden) }
+    }
+
+    fun resetHomeCategoryLayout() {
+        _settings.value = _settings.value.copy(
+            homeCategoryOrder = emptyList(),
+            hiddenHomeCategories = emptySet()
+        )
+        viewModelScope.launch { settingsStore.resetHomeCategoryLayout() }
+        showStatus("Categories restored to default")
     }
 
     fun setPdfThumbnailsEnabled(enabled: Boolean) {

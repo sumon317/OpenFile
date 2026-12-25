@@ -237,4 +237,36 @@ class BackgroundRemoverEngineTest {
             BackgroundRemoverEngine.fitsInHeapBudget(est25, max192Mb, usedHeapBytes = 32L * 1024L * 1024L)
         )
     }
+
+    @Test
+    fun sampleBlurredRow_bilinearlyInterpolatesCompactBackdrop() {
+        val bg = intArrayOf(
+            0xFF000000.toInt(), 0xFFFF0000.toInt(),
+            0xFF00FF00.toInt(), 0xFF0000FF.toInt()
+        )
+        val row = IntArray(3)
+        // Middle row (y=1 of 3) hits halfway vertically between top (black, red) and bottom (green, blue)
+        BackgroundRemoverEngine.sampleBlurredRow(bg, 2, 2, y = 1, targetWidth = 3, targetHeight = 3, outRow = row)
+        assertEquals(0xFF008000.toInt(), row[0])
+        assertEquals(0xFF800080.toInt(), row[2])
+        assertEquals(0xFF404040.toInt(), row[1])
+    }
+
+    @Test
+    fun compactMaskSnapshot_roundTripsAndIsImmutableCopy() {
+        val original = com.example.core.image.SubjectAlphaMask(
+            width = 4,
+            height = 1,
+            confidences = floatArrayOf(0f, 0.25f, 0.75f, 1f),
+            engineLabel = "Manual"
+        )
+        val snap = original.toCompactSnapshot()
+        // Mutating original in-place must NOT corrupt the saved undo snapshot
+        original.paintStroke(0f, 0f, 1f, 0f, 0.5f, 0f, mutateInPlace = true)
+        val restored = snap.toSubjectAlphaMask()
+        assertEquals(0f, restored.confidences[0], 0.01f)
+        assertEquals(0.25f, restored.confidences[1], 0.01f)
+        assertEquals(0.75f, restored.confidences[2], 0.01f)
+        assertEquals(1f, restored.confidences[3], 0.01f)
+    }
 }

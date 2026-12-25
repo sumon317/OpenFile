@@ -431,6 +431,7 @@ object PresentationParser {
                 depth++
                 if (name == "solidFill") {
                     val color = parseColorElement(parser, themeColors)
+                    depth--
                     if (color != null) fill = ShapeFill.Solid(color)
                 } else if (name == "blipFill") {
                     val rEmbed = findAttributeValue(parser, "embed")
@@ -462,22 +463,28 @@ object PresentationParser {
             if (parser.eventType == XmlPullParser.START_TAG) {
                 depth++
                 when (name) {
-                    "xfrm" -> bounds = parseTransform(parser)
+                    "xfrm" -> {
+                        bounds = parseTransform(parser)
+                        depth--
+                    }
                     "prstGeom" -> {
                         val prst = parser.getAttributeValue(null, "prst")
                         preset = mapShapePreset(prst)
                     }
                     "solidFill" -> {
                         val color = parseColorElement(parser, themeColors)
+                        depth--
                         if (color != null) fill = ShapeFill.Solid(color)
                     }
                     "ln" -> {
                         val w = parser.getAttributeValue(null, "w")?.toLongOrNull() ?: 12700L
                         val color = parseColorElement(parser, themeColors) ?: 0xFF000000.toInt()
+                        depth--
                         line = ShapeLine(widthEmu = w, colorRgb = color)
                     }
                     "p" -> {
                         val p = parseParagraph(parser, themeColors)
+                        depth--
                         if (p != null) paragraphs.add(p)
                     }
                 }
@@ -508,6 +515,7 @@ object PresentationParser {
                 depth++
                 if (name == "xfrm") {
                     bounds = parseTransform(parser)
+                    depth--
                 } else if (name == "blip") {
                     val rEmbed = findAttributeValue(parser, "embed")
                     if (rEmbed != null) mediaPath = slideRels[rEmbed]
@@ -532,7 +540,10 @@ object PresentationParser {
             if (parser.eventType == XmlPullParser.START_TAG) {
                 depth++
                 when (name) {
-                    "xfrm" -> bounds = parseTransform(parser)
+                    "xfrm" -> {
+                        bounds = parseTransform(parser)
+                        depth--
+                    }
                     "gridCol" -> {
                         val w = parser.getAttributeValue(null, "w")?.toLongOrNull() ?: 1000000L
                         colWidths.add(w)
@@ -540,6 +551,7 @@ object PresentationParser {
                     "tr" -> {
                         val h = parser.getAttributeValue(null, "h")?.toLongOrNull() ?: 300000L
                         val row = parseTableRow(parser, h, themeColors)
+                        depth--
                         rows.add(row)
                     }
                 }
@@ -577,6 +589,7 @@ object PresentationParser {
                         }
                     }
                     cells.add(SlideTableCell(text = text.toString()))
+                    depth--
                 }
             } else if (parser.eventType == XmlPullParser.END_TAG) {
                 depth--

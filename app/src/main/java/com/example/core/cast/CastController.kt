@@ -1,6 +1,8 @@
 package com.example.core.cast
 
 import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import com.example.core.model.FileReference
 import com.google.android.gms.cast.MediaInfo
 import com.google.android.gms.cast.MediaLoadRequestData
@@ -10,6 +12,7 @@ import com.google.android.gms.cast.MediaStatus
 import com.google.android.gms.cast.framework.CastContext
 import com.google.android.gms.cast.framework.CastSession
 import com.google.android.gms.cast.framework.SessionManagerListener
+import com.google.android.gms.common.images.WebImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -18,10 +21,21 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.atomic.AtomicBoolean
 
+data class ExtractedCastMetadata(
+    val title: String,
+    val artist: String = "",
+    val albumArtist: String = "",
+    val album: String = "",
+    val durationMs: Long = 0L,
+    val artworkBytes: ByteArray? = null,
+    val artworkMimeType: String? = null
+)
+
 data class CastRemoteState(
     val isConnected: Boolean = false,
     val deviceName: String = "",
     val mediaTitle: String = "",
+    val mediaArtist: String = "",
     val isPlaying: Boolean = false,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L
@@ -37,7 +51,117 @@ data class CastRemoteState(
 object CastController {
 
     private var server: LocalHttpFileServer? = null
+    private var stagedArtworkFile: File? = null
     private val listenerRegistered = AtomicBoolean(false)
+
+    private val FOLDER_ART_CANDIDATES = listOf(
+        "cover.jpg", "cover.jpeg", "cover.png", "cover.webp",
+        "folder.jpg", "folder.jpeg", "folder.png", "folder.webp",
+        "album.jpg", "album.jpeg", "album.png", "album.webp",
+        "front.jpg", "front.jpeg", "front.png"
+    )
+
+    /** Removes file extension and normalizes underscores for clean fallback Cast titles (#35). */
+    fun cleanTitleFromFileName(displayName: String): String {
+        val stripped = displayName.substringBeforeLast('.', missingDelimiterValue = displayName).trim()
+        return stripped.replace('_', ' ').replace(Regex("\\s+"), " ").trim().ifBlank { displayName }
+    }
+
+    /** Detects image MIME type from magic header bytes so Cast receivers render artwork reliably (#35). */
+    fun detectImageMimeType(bytes: ByteArray?): String? {
+        if (bytes == null || bytes.size < 12) return null
+        if ((bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        ) return "image/jpeg"
+        if ((bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte()
+        ) return "image/png"
+        if (bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) return "image/webp"
+        if (bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == '8'.code.toByte()
+        ) return "image/gif"
+        return null
+    }
+
+    /** Looks for a sibling album-art image when an audio file has no embedded APIC picture (#35). */
+    fun findFolderCoverArt(parentDir: File?): File? {
+        if (parentDir == null || !parentDir.isDirectory) return null
+        val children = parentDir.listFiles() ?: return null
+        val byLower = children.filter { it.isFile && it.length() in 1L..(10L * 1024L * 1024L) }
+            .associateBy { it.name.lowercase() }
+        for (name in FOLDER_ART_CANDIDATES) {
+            byLower[name]?.let { return it }
+        }
+        return null
+    }
+
+    private fun imageMimeToExtension(mimeType: String?): String = when (mimeType?.lowercase()) {
+        "image/png" -> "png"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        else -> "jpg"
+    }
+
+    private fun imageExtensionToMime(file: File): String = when (file.extension.lowercase()) {
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        else -> "image/jpeg"
+    }
+
+    private fun extractLocalCastMetadata(localFile: File, displayName: String, isAudio: Boolean): ExtractedCastMetadata {
+        val fallbackTitle = cleanTitleFromFileName(displayName)
+        var title = ""
+        var artist = ""
+        var albumArtist = ""
+        var album = ""
+        var durationMs = 0L
+        var artBytes: ByteArray? = null
+        var artMime: String? = null
+        var retriever: MediaMetadataRetriever? = null
+        try {
+            retriever = MediaMetadataRetriever()
+            retriever.setDataSource(localFile.absolutePath)
+            title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim().orEmpty()
+            artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim().orEmpty()
+            albumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)?.trim().orEmpty()
+            album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim().orEmpty()
+            durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            if (isAudio) {
+                val pic = retriever.embeddedPicture
+                if (pic != null && pic.isNotEmpty() && pic.size <= 10 * 1024 * 1024) {
+                    artBytes = pic
+                    artMime = detectImageMimeType(pic) ?: "image/jpeg"
+                }
+            }
+        } catch (_: Throwable) {
+            // Fall back cleanly to filename when a container lacks readable tags.
+        } finally {
+            runCatching { retriever?.release() }
+        }
+        return ExtractedCastMetadata(
+            title = title.ifBlank { fallbackTitle },
+            artist = artist,
+            albumArtist = albumArtist.ifBlank { artist },
+            album = album,
+            durationMs = durationMs,
+            artworkBytes = artBytes,
+            artworkMimeType = artMime
+        )
+    }
 
     private val AUDIO_EXTENSIONS = setOf(
         "mp3", "m4a", "aac", "ogg", "opus", "flac", "wav", "wma", "amr", "mid", "midi", "aiff"
@@ -126,6 +250,7 @@ object CastController {
         val mediaInfo = client?.mediaInfo
         val status = client?.mediaStatus
         val title = mediaInfo?.metadata?.getString(MediaMetadata.KEY_TITLE).orEmpty()
+        val artist = mediaInfo?.metadata?.getString(MediaMetadata.KEY_ARTIST).orEmpty()
         val playing = status?.playerState == MediaStatus.PLAYER_STATE_PLAYING ||
             status?.playerState == MediaStatus.PLAYER_STATE_BUFFERING
         val position = (client?.approximateStreamPosition ?: 0L).coerceAtLeast(0L)
@@ -134,6 +259,7 @@ object CastController {
             isConnected = true,
             deviceName = session.castDevice?.friendlyName.orEmpty().ifBlank { "Cast Device" },
             mediaTitle = title,
+            mediaArtist = artist,
             isPlaying = playing,
             positionMs = position,
             durationMs = duration
@@ -244,8 +370,9 @@ object CastController {
                 ?: throw IllegalStateException("Cast session is not ready.")
         }
 
+        val isAudio = isAudioMedia(fileRef)
         val castMimeType = resolveCastMimeType(fileRef)
-        val mediaUrl = withContext(Dispatchers.IO) {
+        val (mediaUrl, artworkUrl, extractedMeta) = withContext(Dispatchers.IO) {
             val host = localIpv4Address()
                 ?: throw IllegalStateException("No local network address found - connect to Wi-Fi.")
 
@@ -260,27 +387,75 @@ object CastController {
             }
 
             stopServer()
-            val httpServer = LocalHttpFileServer(localFile, castMimeType, bindAddress = host)
+            val meta = extractLocalCastMetadata(localFile, fileRef.displayName, isAudio)
+            var tempArt: File? = null
+            var artFileToServe: File? = null
+            var artMimeToServe: String? = null
+            if (isAudio) {
+                val embedded = meta.artworkBytes
+                if (embedded != null && embedded.isNotEmpty()) {
+                    val artDir = File(appContext.cacheDir, "cast_artwork").apply { mkdirs() }
+                    val ext = imageMimeToExtension(meta.artworkMimeType)
+                    val out = File(artDir, "current_cover.$ext")
+                    runCatching {
+                        out.writeBytes(embedded)
+                        tempArt = out
+                        artFileToServe = out
+                        artMimeToServe = meta.artworkMimeType ?: "image/jpeg"
+                    }
+                } else {
+                    findFolderCoverArt(localFile.parentFile)?.let { cover ->
+                        artFileToServe = cover
+                        artMimeToServe = imageExtensionToMime(cover)
+                    }
+                }
+            }
+
+            val httpServer = LocalHttpFileServer(
+                file = localFile,
+                contentType = castMimeType,
+                bindAddress = host,
+                artworkFile = artFileToServe,
+                artworkContentType = artMimeToServe
+            )
             synchronized(CastController) {
                 server = httpServer
+                stagedArtworkFile = tempArt
             }
             httpServer.start()
-            httpServer.url(host)
+            Triple(httpServer.url(host), httpServer.artworkUrl(host), meta)
         }
 
-        val mediaType = if (isAudioMedia(fileRef)) {
+        val mediaType = if (isAudio) {
             MediaMetadata.MEDIA_TYPE_MUSIC_TRACK
         } else {
             MediaMetadata.MEDIA_TYPE_MOVIE
         }
         val mediaMetadata = MediaMetadata(mediaType).apply {
-            putString(MediaMetadata.KEY_TITLE, fileRef.displayName)
+            putString(MediaMetadata.KEY_TITLE, extractedMeta.title)
+            if (extractedMeta.artist.isNotBlank()) {
+                putString(MediaMetadata.KEY_ARTIST, extractedMeta.artist)
+            }
+            if (isAudio) {
+                if (extractedMeta.albumArtist.isNotBlank()) {
+                    putString(MediaMetadata.KEY_ALBUM_ARTIST, extractedMeta.albumArtist)
+                }
+                if (extractedMeta.album.isNotBlank()) {
+                    putString(MediaMetadata.KEY_ALBUM_TITLE, extractedMeta.album)
+                }
+                if (!artworkUrl.isNullOrBlank()) {
+                    addImage(WebImage(Uri.parse(artworkUrl)))
+                }
+            }
         }
-        val mediaInfo = MediaInfo.Builder(mediaUrl)
+        val mediaInfoBuilder = MediaInfo.Builder(mediaUrl)
             .setStreamType(MediaInfo.STREAM_TYPE_BUFFERED)
             .setContentType(castMimeType)
             .setMetadata(mediaMetadata)
-            .build()
+        if (extractedMeta.durationMs > 0L) {
+            mediaInfoBuilder.setStreamDuration(extractedMeta.durationMs)
+        }
+        val mediaInfo = mediaInfoBuilder.build()
         val loadRequest = MediaLoadRequestData.Builder()
             .setMediaInfo(mediaInfo)
             .setAutoplay(true)
@@ -301,5 +476,7 @@ object CastController {
     fun stopServer() {
         server?.stop()
         server = null
+        stagedArtworkFile?.let { runCatching { it.delete() } }
+        stagedArtworkFile = null
     }
 }

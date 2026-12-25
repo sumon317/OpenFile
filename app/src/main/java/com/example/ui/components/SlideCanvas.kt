@@ -144,6 +144,8 @@ fun SlideCanvas(
             // Background Fill
             val bgFill = slide.backgroundFill
             val slideBgColor = if (bgFill is ShapeFill.Solid) Color(bgFill.colorRgb) else Color.White
+            val slideBgBrightness = 0.299f * slideBgColor.red + 0.587f * slideBgColor.green + 0.114f * slideBgColor.blue
+            val defaultSlideTextColor = if (slideBgBrightness > 0.5f) 0xFF1F1F1F.toInt() else 0xFFFFFFFF.toInt()
             drawRect(
                 color = slideBgColor,
                 topLeft = Offset(offsetX, offsetY),
@@ -167,7 +169,8 @@ fun SlideCanvas(
                         shapeFillPaint = shapeFillPaint,
                         shapeStrokePaint = shapeStrokePaint,
                         textPaint = textPaint,
-                        onSurfaceColor = onSurface.toArgb()
+                        onSurfaceColor = defaultSlideTextColor,
+                        canvasScale = scale
                     )
                 }
 
@@ -184,7 +187,8 @@ private fun renderSlideElement(
     shapeFillPaint: Paint,
     shapeStrokePaint: Paint,
     textPaint: TextPaint,
-    onSurfaceColor: Int
+    onSurfaceColor: Int,
+    canvasScale: Float
 ) {
     val bounds = element.bounds
     if (!bounds.isValid) return
@@ -210,7 +214,7 @@ private fun renderSlideElement(
 
     when (element) {
         is SlideElement.Shape -> {
-            renderShape(canvas, element, x, y, w, h, shapeFillPaint, shapeStrokePaint, textPaint, onSurfaceColor)
+            renderShape(canvas, element, x, y, w, h, shapeFillPaint, shapeStrokePaint, textPaint, onSurfaceColor, canvasScale)
         }
         is SlideElement.Picture -> {
             if (presentationFile != null) {
@@ -227,11 +231,11 @@ private fun renderSlideElement(
             }
         }
         is SlideElement.Table -> {
-            renderTable(canvas, element, x, y, w, h, shapeStrokePaint, textPaint, onSurfaceColor)
+            renderTable(canvas, element, x, y, w, h, shapeStrokePaint, textPaint, onSurfaceColor, canvasScale)
         }
         is SlideElement.Group -> {
             for (child in element.children) {
-                renderSlideElement(canvas, child, presentationFile, shapeFillPaint, shapeStrokePaint, textPaint, onSurfaceColor)
+                renderSlideElement(canvas, child, presentationFile, shapeFillPaint, shapeStrokePaint, textPaint, onSurfaceColor, canvasScale)
             }
         }
         else -> {}
@@ -250,7 +254,8 @@ private fun renderShape(
     fillPaint: Paint,
     strokePaint: Paint,
     textPaint: TextPaint,
-    onSurfaceColor: Int
+    onSurfaceColor: Int,
+    canvasScale: Float
 ) {
     val path = buildPresetPath(shape.preset, x, y, w, h)
 
@@ -271,7 +276,7 @@ private fun renderShape(
 
     // Text in shape
     if (shape.paragraphs.isNotEmpty()) {
-        renderParagraphs(canvas, shape.paragraphs, x, y, w, h, textPaint, onSurfaceColor)
+        renderParagraphs(canvas, shape.paragraphs, x, y, w, h, textPaint, onSurfaceColor, canvasScale)
     }
 }
 
@@ -367,11 +372,16 @@ private fun renderParagraphs(
     w: Float,
     h: Float,
     textPaint: TextPaint,
-    defaultColor: Int
+    defaultColor: Int,
+    canvasScale: Float
 ) {
+    // Draw text in screen-pixel space instead of EMU space so Skia/StaticLayout never drops
+    // glyphs from huge EMU font sizes (e.g. 400,000 px) under tiny scale matrices.
+    val safeScale = canvasScale.coerceAtLeast(1e-6f)
+    val invScale = 1f / safeScale
     var curY = y + (h * 0.05f)
     val padX = w * 0.05f
-    val availWidth = (w - (padX * 2)).coerceAtLeast(1000f)
+    val availWidthPx = ((w - (padX * 2)).coerceAtLeast(1000f) * safeScale).toInt().coerceAtLeast(1)
 
     for (p in paragraphs) {
         val bulletPrefix = if (p.bulletChar != null) "${p.bulletChar} " else ""
@@ -380,8 +390,8 @@ private fun renderParagraphs(
 
         val firstRun = p.runs.firstOrNull()
         val fontSizePt = firstRun?.fontSizePt ?: 18f
-        // Convert pt to EMU dimensions (1 pt = 12700 EMU)
-        textPaint.textSize = fontSizePt * 12700f * 0.85f
+        // Convert pt to screen pixels (1 pt = 12700 EMU)
+        textPaint.textSize = (fontSizePt * 12700f * 0.85f * safeScale).coerceAtLeast(1f)
         textPaint.color = firstRun?.colorRgb ?: defaultColor
         val isBold = firstRun?.isBold == true
         val isItalic = firstRun?.isItalic == true
@@ -399,21 +409,22 @@ private fun renderParagraphs(
         }
 
         val layout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            StaticLayout.Builder.obtain(fullText, 0, fullText.length, textPaint, availWidth.toInt())
+            StaticLayout.Builder.obtain(fullText, 0, fullText.length, textPaint, availWidthPx)
                 .setAlignment(align)
                 .setIncludePad(false)
                 .build()
         } else {
             @Suppress("DEPRECATION")
-            StaticLayout(fullText, textPaint, availWidth.toInt(), align, 1f, 0f, false)
+            StaticLayout(fullText, textPaint, availWidthPx, align, 1f, 0f, false)
         }
 
         canvas.save()
         canvas.translate(x + padX, curY)
+        canvas.scale(invScale, invScale)
         layout.draw(canvas)
         canvas.restore()
 
-        curY += layout.height + (fontSizePt * 12700f * 0.35f)
+        curY += (layout.height * invScale) + (fontSizePt * 12700f * 0.35f)
         if (curY > y + h) break
     }
 }
@@ -427,8 +438,11 @@ private fun renderTable(
     h: Float,
     strokePaint: Paint,
     textPaint: TextPaint,
-    onSurfaceColor: Int
+    onSurfaceColor: Int,
+    canvasScale: Float
 ) {
+    val safeScale = canvasScale.coerceAtLeast(1e-6f)
+    val invScale = 1f / safeScale
     val colWidths = table.colWidthsEmu.map { it.toFloat() }.ifEmpty { listOf(w) }
     var curY = y
 
@@ -444,14 +458,17 @@ private fun renderTable(
             // Draw cell border
             canvas.drawRect(curX, curY, curX + cellW, curY + rowH, strokePaint)
 
-            // Draw cell text
+            // Draw cell text in screen-pixel space
             if (cell.text.isNotBlank()) {
-                textPaint.textSize = 14f * 12700f
+                val fontSizePx = (14f * 12700f * safeScale).coerceAtLeast(1f)
+                textPaint.textSize = fontSizePx
                 textPaint.color = onSurfaceColor
                 textPaint.typeface = Typeface.DEFAULT
                 canvas.save()
                 canvas.clipRect(curX + 10000f, curY + 10000f, curX + cellW - 10000f, curY + rowH - 10000f)
-                canvas.drawText(cell.text, curX + 20000f, curY + (rowH / 2f) + (textPaint.textSize / 3f), textPaint)
+                canvas.translate(curX + 20000f, curY + (rowH / 2f))
+                canvas.scale(invScale, invScale)
+                canvas.drawText(cell.text, 0f, fontSizePx / 3f, textPaint)
                 canvas.restore()
             }
             curX += cellW

@@ -144,4 +144,32 @@ class PlayerEnhancementsAndCastTest {
         assertEquals("audio/mp4", CastController.resolveCastMimeType(ref("song.m4a", "m4a", "application/octet-stream")))
         assertEquals("video/mp4", CastController.resolveCastMimeType(ref("sample.mp4", "mp4", "video/mp4")))
     }
+
+    @Test
+    fun castMetadataHelpers_cleanTitleDetectMimeAndFindFolderCover() {
+        assertEquals("My Favorite Song", CastController.cleanTitleFromFileName("My_Favorite__Song.mp3"))
+        assertEquals("sample audio", CastController.cleanTitleFromFileName("sample_audio.flac"))
+
+        val jpeg = ByteArray(16).apply { this[0] = 0xFF.toByte(); this[1] = 0xD8.toByte(); this[2] = 0xFF.toByte() }
+        val png = ByteArray(16).apply { this[0] = 0x89.toByte(); this[1] = 0x50; this[2] = 0x4E; this[3] = 0x47 }
+        val webp = "RIFF0000WEBPVP8 ".toByteArray(Charsets.US_ASCII)
+        val gif = "GIF89a0000000000".toByteArray(Charsets.US_ASCII)
+        assertEquals("image/jpeg", CastController.detectImageMimeType(jpeg))
+        assertEquals("image/png", CastController.detectImageMimeType(png))
+        assertEquals("image/webp", CastController.detectImageMimeType(webp))
+        assertEquals("image/gif", CastController.detectImageMimeType(gif))
+        assertEquals(null, CastController.detectImageMimeType(byteArrayOf(1, 2, 3)))
+
+        val dir = java.nio.file.Files.createTempDirectory("cast_cover_test").toFile()
+        try {
+            val cover = java.io.File(dir, "Cover.PNG").apply { writeBytes(png) }
+            val other = java.io.File(dir, "random.jpg").apply { writeBytes(jpeg) }
+            assertEquals(cover.canonicalPath, CastController.findFolderCoverArt(dir)?.canonicalPath)
+            cover.delete()
+            assertEquals(null, CastController.findFolderCoverArt(dir))
+            other.delete()
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

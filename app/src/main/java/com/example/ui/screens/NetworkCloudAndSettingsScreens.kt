@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -184,7 +185,7 @@ fun NetworkScreen(
             FilterChip(
                 selected = selectedTab == 1,
                 onClick = { selectedTab = 1 },
-                label = { Text("Remote Connections (FTP / SFTP / SMB)") },
+                label = { Text("Remote Connections") },
                 modifier = Modifier.testTag("network_tab_remote_clients")
             )
         }
@@ -1277,7 +1278,9 @@ private fun AddNetworkProfileDialog(
         text = {
             Column(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.heightIn(max = 420.dp)
+                modifier = Modifier
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("FTP" to 2121, "FTPS" to 990, "SFTP" to 22, "SMB" to 445).forEach { (proto, defaultPort) ->
@@ -1338,7 +1341,9 @@ private fun AddNetworkProfileDialog(
                         onValueChange = { secret = it },
                         label = {
                             Text(
-                                if (protocol == "SFTP") "Password or PEM Private Key" else "Password (Encrypted in Keystore)"
+                                text = if (protocol == "SFTP") "Password / Private Key" else "Password (Keystore)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         },
                         visualTransformation = if (secretVisible) VisualTransformation.None else PasswordVisualTransformation(),

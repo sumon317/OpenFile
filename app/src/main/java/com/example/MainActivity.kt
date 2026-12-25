@@ -316,7 +316,15 @@ class MainActivity : ComponentActivity() {
             val parallelism = if (isLowRam) 1 else 2
             val memPercent = if (isLowRam) 0.08 else 0.15
             val loader = ImageLoader.Builder(appCtx)
-                .components { add(com.example.core.image.HeifDecoder.Factory()) }
+                .components {
+                    add(com.example.core.image.HeifDecoder.Factory())
+                    add(coil.decode.SvgDecoder.Factory())
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        add(coil.decode.ImageDecoderDecoder.Factory())
+                    } else {
+                        add(coil.decode.GifDecoder.Factory())
+                    }
+                }
                 .memoryCache {
                     MemoryCache.Builder(appCtx)
                         .maxSizePercent(memPercent)

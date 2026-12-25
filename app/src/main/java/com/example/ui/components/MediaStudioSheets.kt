@@ -92,6 +92,7 @@ import com.example.core.media.EqualizerPreset
 import com.example.core.media.EqualizerUiState
 import com.example.core.media.LrcLine
 import com.example.core.media.LrcParser
+import com.example.ui.theme.OpenFileDarkroomTheme
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,6 +107,7 @@ fun EqualizerStudioSheet(
     val surfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
     val scrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -303,6 +305,7 @@ fun EqualizerStudioSheet(
 
             Spacer(modifier = Modifier.height(18.dp))
         }
+    }
     }
 }
 
@@ -541,6 +544,7 @@ fun SynchronizedLyricsSheet(
         }
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -650,6 +654,7 @@ fun SynchronizedLyricsSheet(
                 }
             }
         }
+    }
     }
 }
 

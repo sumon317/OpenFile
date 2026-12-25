@@ -24,7 +24,9 @@ import kotlin.concurrent.thread
 class LocalHttpFileServer(
     private val file: File,
     private val contentType: String,
-    private val bindAddress: String? = null
+    private val bindAddress: String? = null,
+    private val artworkFile: File? = null,
+    private val artworkContentType: String? = null
 ) {
     private val sessionToken: String = UUID.randomUUID().toString()
     private var serverSocket: ServerSocket? = null
@@ -90,6 +92,13 @@ class LocalHttpFileServer(
         return "http://$host:$port/$sessionToken/$encoded"
     }
 
+    /** Public URL of the cover artwork served alongside this media file, if available. */
+    fun artworkUrl(host: String): String? {
+        val art = artworkFile?.takeIf { it.exists() && it.isFile && it.length() > 0L } ?: return null
+        val encoded = URLEncoder.encode(art.name, "UTF-8").replace("+", "%20")
+        return "http://$host:$port/$sessionToken/artwork/$encoded"
+    }
+
     private fun handleClient(client: Socket) {
         try {
             client.use { sock ->
@@ -111,7 +120,9 @@ class LocalHttpFileServer(
                 }
 
                 val rawPath = parts[1].substringBefore('?')
-                val pathToken = rawPath.removePrefix("/").substringBefore('/')
+                val trimmed = rawPath.removePrefix("/")
+                val pathToken = trimmed.substringBefore('/')
+                val subPath = trimmed.substringAfter('/', missingDelimiterValue = "")
                 val tokenValid = rawPath.startsWith("/") &&
                     java.security.MessageDigest.isEqual(
                         pathToken.toByteArray(Charsets.UTF_8),
@@ -120,6 +131,22 @@ class LocalHttpFileServer(
                 if (!tokenValid) {
                     writeSimpleResponse(output, "404 Not Found")
                     return
+                }
+
+                val isArtworkRequest = subPath.startsWith("artwork/")
+                val servedFile = if (isArtworkRequest) {
+                    artworkFile?.takeIf { it.exists() && it.isFile }
+                } else {
+                    file
+                }
+                if (servedFile == null) {
+                    writeSimpleResponse(output, "404 Not Found")
+                    return
+                }
+                val servedContentType = if (isArtworkRequest) {
+                    artworkContentType?.ifBlank { "image/jpeg" } ?: "image/jpeg"
+                } else {
+                    contentType
                 }
 
                 var rangeHeader: String? = null
@@ -141,7 +168,7 @@ class LocalHttpFileServer(
                     }
                 }
 
-                val fileLength = file.length()
+                val fileLength = servedFile.length()
                 var rangeStart = 0L
                 var rangeEnd = (fileLength - 1).coerceAtLeast(0L)
                 var isRange = false
@@ -159,7 +186,7 @@ class LocalHttpFileServer(
 
                 val length = if (fileLength == 0L) 0L else (rangeEnd - rangeStart + 1)
                 val status = if (isRange) "206 Partial Content" else "200 OK"
-                val safeContentType = contentType.filter { it != '\r' && it != '\n' && it.code >= 0x20 && it.code != 0x7F }
+                val safeContentType = servedContentType.filter { it != '\r' && it != '\n' && it.code >= 0x20 && it.code != 0x7F }
                     .ifBlank { "application/octet-stream" }
                 val headerText = buildString {
                     append("HTTP/1.1 $status\r\n")
@@ -174,7 +201,7 @@ class LocalHttpFileServer(
                 output.write(headerText.toByteArray(Charsets.US_ASCII))
 
                 if (method != "HEAD" && length > 0L) {
-                    file.inputStream().use { stream ->
+                    servedFile.inputStream().use { stream ->
                         stream.skipFully(rangeStart)
                         var remaining = length
                         val buffer = ByteArray(64 * 1024)

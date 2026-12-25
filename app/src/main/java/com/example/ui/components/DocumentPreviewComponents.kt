@@ -26,10 +26,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.ui.draw.shadow
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
+import dev.chrisbanes.haze.materials.HazeMaterials
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,12 +80,14 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TableChart
-import androidx.compose.material.icons.filled.Contrast
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomOut
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.AlertDialog
@@ -86,6 +96,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -93,6 +104,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -284,13 +296,19 @@ fun DocxDocumentPreview(
     file: FileReference,
     dictionaryEngine: DictionaryEngine? = null,
     isBarsVisible: Boolean = true,
-    onToggleImmersive: (() -> Unit)? = null
+    onToggleImmersive: (() -> Unit)? = null,
+    showSearchBar: Boolean? = null,
+    onShowSearchBarChange: ((Boolean) -> Unit)? = null,
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null
 ) {
     DocxViewer(
         file = file,
         dictionaryEngine = dictionaryEngine,
         isBarsVisible = isBarsVisible,
-        onToggleImmersive = onToggleImmersive
+        onToggleImmersive = onToggleImmersive,
+        showSearchBar = showSearchBar,
+        onShowSearchBarChange = onShowSearchBarChange,
+        onSelectionActiveChange = onSelectionActiveChange
     )
 }
 
@@ -1007,14 +1025,43 @@ fun MarkdownDocumentPreview(
     onSaveText: ((FileReference, String) -> Unit)? = null,
     dictionaryEngine: DictionaryEngine? = null,
     showSearchBar: Boolean = false,
-    onShowSearchBarChange: (Boolean) -> Unit = {}
+    onShowSearchBarChange: (Boolean) -> Unit = {},
+    isEditing: Boolean = false,
+    onEditingChange: (Boolean) -> Unit = {},
+    onCanEditChange: (Boolean) -> Unit = {},
+    saveTriggerNonce: Int = 0,
+    cancelTriggerNonce: Int = 0
 ) {
     val context = LocalContext.current
     var rawText by remember(file) { mutableStateOf("") }
-    var isEditMode by remember { mutableStateOf(false) }
-    var editText by remember { mutableStateOf("") }
+    var editText by remember(file) { mutableStateOf("") }
+    var canEditFile by remember(file) { mutableStateOf(false) }
     var searchQuery by remember(file) { mutableStateOf("") }
     var selectedLookupText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(canEditFile, onSaveText) {
+        onCanEditChange(canEditFile && onSaveText != null)
+    }
+
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            editText = rawText
+        }
+    }
+
+    LaunchedEffect(saveTriggerNonce) {
+        if (saveTriggerNonce > 0 && canEditFile && onSaveText != null) {
+            rawText = editText
+            onSaveText(file, editText)
+            onEditingChange(false)
+        }
+    }
+
+    LaunchedEffect(cancelTriggerNonce) {
+        if (cancelTriggerNonce > 0) {
+            editText = rawText
+        }
+    }
 
     LaunchedEffect(file) {
         withContext(Dispatchers.IO) {
@@ -1043,6 +1090,7 @@ fun MarkdownDocumentPreview(
             }
             rawText = content
             editText = content
+            canEditFile = resolveLocalBackingFile(file) != null
         }
     }
 
@@ -1081,49 +1129,7 @@ fun MarkdownDocumentPreview(
             .fillMaxSize()
             .testTag("markdown_document_preview")
     ) {
-        // Toggle bar: Rendered vs Raw Edit
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = !isEditMode,
-                    onClick = { isEditMode = false },
-                    label = { Text("Rendered") },
-                    leadingIcon = { Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                )
-                FilterChip(
-                    selected = isEditMode,
-                    onClick = {
-                        editText = rawText
-                        isEditMode = true
-                    },
-                    label = { Text("Source Edit") },
-                    leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                )
-            }
-
-            if (isEditMode && onSaveText != null) {
-                OutlinedButton(
-                    onClick = {
-                        rawText = editText
-                        onSaveText(file, editText)
-                        isEditMode = false
-                    },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                ) {
-                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Save")
-                }
-            }
-        }
-
-        if (showSearchBar && !isEditMode) {
+        if (showSearchBar && !isEditing) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1153,17 +1159,17 @@ fun MarkdownDocumentPreview(
                     Icon(Icons.Filled.Close, contentDescription = "Close search")
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-        if (isEditMode) {
+        if (isEditing) {
             OutlinedTextField(
                 value = editText,
                 onValueChange = { editText = it },
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(8.dp),
+                    .padding(8.dp)
+                    .testTag("markdown_editor_field"),
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)
             )
         } else {
@@ -1448,6 +1454,19 @@ fun MarkdownInlinesText(
 @Composable
 private fun MarkdownTableView(table: MarkdownNode.Table) {
     val scrollState = rememberScrollState()
+    val maxCols = remember(table) {
+        maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
+    }
+    val colWidthsDp = remember(table, maxCols) {
+        List(maxCols) { colIdx ->
+            val headerLen = table.headers.getOrNull(colIdx)?.length ?: 0
+            val maxBodyLen = table.rows.maxOfOrNull { row ->
+                row.getOrNull(colIdx)?.length ?: 0
+            } ?: 0
+            val maxChars = maxOf(headerLen, maxBodyLen)
+            (maxChars * 7.5f + 24f).coerceIn(88f, 240f)
+        }
+    }
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1462,15 +1481,21 @@ private fun MarkdownTableView(table: MarkdownNode.Table) {
         ) {
             // Headers
             if (table.headers.isNotEmpty()) {
-                Row(modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
-                    table.headers.forEachIndexed { colIdx, header ->
+                Row(
+                    modifier = Modifier
+                        .height(IntrinsicSize.Min)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                ) {
+                    for (colIdx in 0 until maxCols) {
+                        val header = table.headers.getOrNull(colIdx).orEmpty()
                         val cellInlines = table.headerInlines.getOrNull(colIdx)
                             ?: listOf(MarkdownInline(header, isBold = true))
                         Box(
                             modifier = Modifier
+                                .width(colWidthsDp.getOrElse(colIdx) { 120f }.dp)
+                                .fillMaxHeight()
                                 .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .widthIn(min = 80.dp, max = 220.dp)
                         ) {
                             MarkdownInlinesText(
                                 inlines = cellInlines,
@@ -1483,15 +1508,17 @@ private fun MarkdownTableView(table: MarkdownNode.Table) {
             // Rows
             table.rows.forEachIndexed { rowIdx, row ->
                 val rowInlinesList = table.rowInlines.getOrNull(rowIdx)
-                Row {
-                    row.forEachIndexed { colIdx, cell ->
+                Row(modifier = Modifier.height(IntrinsicSize.Min)) {
+                    for (colIdx in 0 until maxCols) {
+                        val cell = row.getOrNull(colIdx).orEmpty()
                         val cellInlines = rowInlinesList?.getOrNull(colIdx)
                             ?: listOf(MarkdownInline(cell))
                         Box(
                             modifier = Modifier
+                                .width(colWidthsDp.getOrElse(colIdx) { 120f }.dp)
+                                .fillMaxHeight()
                                 .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .widthIn(min = 80.dp, max = 220.dp)
                         ) {
                             MarkdownInlinesText(
                                 inlines = cellInlines,
@@ -1517,7 +1544,7 @@ data class PdfPageDimension(val width: Int, val height: Int) {
 enum class PdfReadingTheme(val label: String) {
     DAY("Day"),
     NIGHT("Night"),
-    SEPIA("Sepia")
+    SEPIA("Warm")
 }
 
 private val NightInvertColorMatrix = ColorMatrix(floatArrayOf(
@@ -1527,11 +1554,13 @@ private val NightInvertColorMatrix = ColorMatrix(floatArrayOf(
      0f,  0f,  0f, 1f,   0f
 ))
 
+// Gentle warm paper tint: lowers blue light without desaturating colors or clipping white.
+// Maps pure white (#FFFFFF) -> cozy cream paper (#F5E6C7) while keeping text crisp.
 private val SepiaColorMatrix = ColorMatrix(floatArrayOf(
-    0.393f * 1.15f, 0.769f * 1.15f, 0.189f * 1.15f, 0f, 0f,
-    0.349f * 1.05f, 0.686f * 1.05f, 0.168f * 1.05f, 0f, 0f,
-    0.272f * 0.90f, 0.534f * 0.90f, 0.131f * 0.90f, 0f, 0f,
-    0f,             0f,            0f,            1f, 0f
+    0.96f, 0f,    0f,    0f, 0f,
+    0f,    0.90f, 0f,    0f, 0f,
+    0f,    0f,    0.78f, 0f, 0f,
+    0f,    0f,    0f,    1f, 0f
 ))
 
 object PdfPageCache {
@@ -1764,6 +1793,7 @@ class PdfDocumentSession(
     }
 }
 
+@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 fun PdfDocumentViewer(
     file: FileReference,
@@ -1920,7 +1950,7 @@ fun PdfDocumentViewer(
     val viewportBg = when (readingTheme) {
         PdfReadingTheme.DAY -> MaterialTheme.colorScheme.surfaceContainerLowest
         PdfReadingTheme.NIGHT -> Color(0xFF121212)
-        PdfReadingTheme.SEPIA -> Color(0xFFF7F1E5)
+        PdfReadingTheme.SEPIA -> Color(0xFFECE0C8)
     }
 
     Column(
@@ -1967,7 +1997,11 @@ fun PdfDocumentViewer(
                         text = "Unable to Open PDF",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = if (readingTheme == PdfReadingTheme.NIGHT) Color.White else MaterialTheme.colorScheme.onSurface
+                        color = when (readingTheme) {
+                            PdfReadingTheme.NIGHT -> Color.White
+                            PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
+                            PdfReadingTheme.DAY -> MaterialTheme.colorScheme.onSurface
+                        }
                     )
                     Text(
                         text = errorText!!,
@@ -2088,7 +2122,7 @@ fun PdfDocumentViewer(
                 }
             }
 
-            // External triggers from the 3-dots menu
+            // External triggers from the drop-up More sheet
             LaunchedEffect(ocrTriggerNonce) {
                 if (ocrTriggerNonce > 0) {
                     pageTextSheetPageIndex = mostVisibleIndex
@@ -2171,7 +2205,13 @@ fun PdfDocumentViewer(
                 )
             }
 
-            // Vertical Continuous Scrollable Viewport (supports both PGZ ON and PGZ OFF!)
+            // Vertical Continuous Scrollable Viewport (supports both PGZ ON and PGZ OFF!) with Haze glass floating bar
+            val pdfHazeState = remember { HazeState() }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
             PdfScrollableViewport(
                 pageCount = pageCount,
                 sessionKey = docSession.sessionKey,
@@ -2317,114 +2357,166 @@ fun PdfDocumentViewer(
                     }
                 },
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .hazeSource(pdfHazeState)
             )
 
-            // Bottom Navigation & Controls
+            // Frosted-glass Floating Orbs + Pill matching the Image Viewer aesthetic
             val barBgColor = when (readingTheme) {
-                PdfReadingTheme.DAY -> MaterialTheme.colorScheme.surfaceContainer
-                PdfReadingTheme.NIGHT -> Color(0xFF1E1E1E)
-                PdfReadingTheme.SEPIA -> Color(0xFFEDE3D0)
+                PdfReadingTheme.DAY -> Color.White.copy(alpha = 0.72f)
+                PdfReadingTheme.NIGHT -> Color(0xFF14161B).copy(alpha = 0.68f)
+                PdfReadingTheme.SEPIA -> Color(0xFFE6D6BA).copy(alpha = 0.76f)
+            }
+            val barBorderColor = when (readingTheme) {
+                PdfReadingTheme.DAY -> Color.Black.copy(alpha = 0.10f)
+                PdfReadingTheme.NIGHT -> Color.White.copy(alpha = 0.16f)
+                PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D).copy(alpha = 0.16f)
             }
             val barContentColor = when (readingTheme) {
-                PdfReadingTheme.DAY -> MaterialTheme.colorScheme.onSurface
-                PdfReadingTheme.NIGHT -> Color(0xFFECECEC)
-                PdfReadingTheme.SEPIA -> Color(0xFF3E2F1C)
+                PdfReadingTheme.DAY -> Color(0xFF1C1C1E)
+                PdfReadingTheme.NIGHT -> Color.White
+                PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
             }
-            AnimatedVisibility(
+            val pdfGlassStyle = HazeMaterials.ultraThin(containerColor = barBgColor)
+            val pdfGlassModifier = Modifier
+                .shadow(elevation = 10.dp, shape = CircleShape, clip = false)
+                .clip(CircleShape)
+                .hazeEffect(state = pdfHazeState, style = pdfGlassStyle)
+                .border(0.5.dp, barBorderColor, CircleShape)
+
+            androidx.compose.animation.AnimatedVisibility(
                 visible = isBarsVisible,
-                enter = slideInVertically(initialOffsetY = { it }),
-                exit = slideOutVertically(targetOffsetY = { it })
+                enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 16.dp)
             ) {
-                Surface(
-                    color = barBgColor.copy(alpha = 0.95f),
-                    contentColor = barContentColor,
-                    shape = RoundedCornerShape(24.dp),
-                    shadowElevation = 8.dp,
-                    border = androidx.compose.foundation.BorderStroke(
-                        width = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp)
-                        .padding(bottom = 10.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    // Left detached orb: Search
+                    Box(
+                        modifier = pdfGlassModifier
+                            .size(50.dp)
+                            .clickable { onShowSearchBarChange(!showSearchBar) }
+                            .testTag("pdf_bar_search"),
+                        contentAlignment = Alignment.Center
                     ) {
+                        Icon(
+                            imageVector = Icons.Filled.Search,
+                            contentDescription = "Search in document",
+                            tint = if (showSearchBar) MaterialTheme.colorScheme.primary else barContentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
 
-                        // Navigation & Theme Row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            // Live viewer controls: search, select text, OCR, dictionary, more
-                            IconButton(
-                                onClick = { onShowSearchBarChange(!showSearchBar) },
-                                modifier = Modifier.testTag("pdf_bar_search")
+                    // Central frosted-glass pill: Share | Page Counter | More
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = pdfGlassModifier
+                            .height(58.dp)
+                            .padding(horizontal = 18.dp)
+                    ) {
+                        if (onShare != null) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onShare)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("pdf_bar_share")
                             ) {
-                                Icon(Icons.Filled.Search, contentDescription = "Search in document")
-                            }
-
-                            if (onShare != null) {
-                                IconButton(
-                                    onClick = onShare,
-                                    modifier = Modifier.testTag("pdf_bar_share")
-                                ) {
-                                    Icon(Icons.Filled.Share, contentDescription = "Share")
-                                }
-                            }
-
-                            // Current page / total - tap to jump to a page
-                            TextButton(
-                                onClick = { showJumpDialog = true },
-                                modifier = Modifier.testTag("pdf_bar_page_indicator")
-                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Share,
+                                    contentDescription = "Share",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "$currentPage of $pageCount",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = barContentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    text = "Share",
+                                    color = barContentColor.copy(alpha = 0.92f),
+                                    fontSize = 10.sp,
+                                    maxLines = 1
                                 )
                             }
+                        }
 
-                            // Theme Mode Toggle (Day / Night / Sepia)
-                            IconButton(
-                                onClick = {
-                                    readingTheme = when (readingTheme) {
-                                        PdfReadingTheme.DAY -> PdfReadingTheme.NIGHT
-                                        PdfReadingTheme.NIGHT -> PdfReadingTheme.SEPIA
-                                        PdfReadingTheme.SEPIA -> PdfReadingTheme.DAY
-                                    }
-                                }
+                        // Current page / total - tap to jump to a page
+                        TextButton(
+                            onClick = { showJumpDialog = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("pdf_bar_page_indicator")
+                        ) {
+                            Text(
+                                text = "$currentPage of $pageCount",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = barContentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (onOpenMore != null) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable(onClick = onOpenMore)
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .testTag("pdf_bar_more")
                             ) {
-                                val (themeIcon, themeDesc) = when (readingTheme) {
-                                    PdfReadingTheme.DAY -> Icons.Filled.LightMode to "Day Mode (Switch to Night)"
-                                    PdfReadingTheme.NIGHT -> Icons.Filled.DarkMode to "Night Mode (Switch to Sepia)"
-                                    PdfReadingTheme.SEPIA -> Icons.Filled.Contrast to "Sepia Mode (Switch to Day)"
-                                }
-                                Icon(themeIcon, contentDescription = themeDesc)
-                            }
-
-                            if (onOpenMore != null) {
-                                IconButton(
-                                    onClick = onOpenMore,
-                                    modifier = Modifier.testTag("pdf_bar_more")
-                                ) {
-                                    Icon(Icons.Filled.MoreHoriz, contentDescription = "More actions")
-                                }
+                                Icon(
+                                    imageVector = Icons.Filled.MoreHoriz,
+                                    contentDescription = "More actions",
+                                    tint = barContentColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "More",
+                                    color = barContentColor.copy(alpha = 0.92f),
+                                    fontSize = 10.sp,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
+
+                    // Right detached orb: Reading Theme (Day / Night / Warm)
+                    val (themeIcon, themeDesc) = when (readingTheme) {
+                        PdfReadingTheme.DAY -> Icons.Filled.LightMode to "Day Mode (Switch to Night)"
+                        PdfReadingTheme.NIGHT -> Icons.Filled.DarkMode to "Night Mode (Switch to Warm)"
+                        PdfReadingTheme.SEPIA -> Icons.Filled.WbTwilight to "Warm Mode (Switch to Day)"
+                    }
+                    Box(
+                        modifier = pdfGlassModifier
+                            .size(50.dp)
+                            .clickable {
+                                readingTheme = when (readingTheme) {
+                                    PdfReadingTheme.DAY -> PdfReadingTheme.NIGHT
+                                    PdfReadingTheme.NIGHT -> PdfReadingTheme.SEPIA
+                                    PdfReadingTheme.SEPIA -> PdfReadingTheme.DAY
+                                }
+                            }
+                            .testTag("pdf_bar_theme"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = themeIcon,
+                            contentDescription = themeDesc,
+                            tint = barContentColor,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
                 }
             } // end AnimatedVisibility (bottom bar)
+            } // end Box (PDF viewport + floating glass bar)
 
             // Word Action & Dictionary Meaning Popup (launched from inline "Search" pill with auto online + offline lookup)
             if (lookupWordText != null && dictionaryEngine != null) {
@@ -2475,9 +2567,42 @@ fun PdfDocumentViewer(
                         showJumpDialog = false
                     }
                 }
+                val jumpBg = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFFFCFDFE)
+                    PdfReadingTheme.NIGHT -> Color(0xFF1C202B)
+                    PdfReadingTheme.SEPIA -> Color(0xFFF3E6CE)
+                }
+                val jumpTitle = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF1F2329)
+                    PdfReadingTheme.NIGHT -> Color(0xFFE6E9F0)
+                    PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
+                }
+                val jumpBody = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF525866)
+                    PdfReadingTheme.NIGHT -> Color(0xFFB0B7C6)
+                    PdfReadingTheme.SEPIA -> Color(0xFF5A4530)
+                }
+                val jumpAccent = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF1F5BB0)
+                    PdfReadingTheme.NIGHT -> Color(0xFF90CAF9)
+                    PdfReadingTheme.SEPIA -> Color(0xFF8D532D)
+                }
+                val jumpChipBg = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFFEDF1F7)
+                    PdfReadingTheme.NIGHT -> Color(0xFF252A38)
+                    PdfReadingTheme.SEPIA -> Color(0xFFE6D6BA)
+                }
+                val jumpOutline = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF8A92A6)
+                    PdfReadingTheme.NIGHT -> Color(0xFF4A5164)
+                    PdfReadingTheme.SEPIA -> Color(0xFF8B735A)
+                }
                 AlertDialog(
                     onDismissRequest = { showJumpDialog = false },
-                    title = { Text("Jump to Page") },
+                    containerColor = jumpBg,
+                    titleContentColor = jumpTitle,
+                    textContentColor = jumpBody,
+                    title = { Text("Jump to Page", fontWeight = FontWeight.Bold) },
                     text = {
                         Column {
                             OutlinedTextField(
@@ -2485,6 +2610,15 @@ fun PdfDocumentViewer(
                                 onValueChange = { jumpInput = it.filter { ch -> ch.isDigit() } },
                                 label = { Text("Page number (1 to $pageCount)") },
                                 isError = jumpInput.isNotEmpty() && !isInputValid,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = jumpTitle,
+                                    unfocusedTextColor = jumpTitle,
+                                    focusedBorderColor = jumpAccent,
+                                    unfocusedBorderColor = jumpOutline,
+                                    focusedLabelColor = jumpAccent,
+                                    unfocusedLabelColor = jumpBody,
+                                    cursorColor = jumpAccent
+                                ),
                                 keyboardOptions = KeyboardOptions(
                                     keyboardType = KeyboardType.Number,
                                     imeAction = ImeAction.Go
@@ -2504,7 +2638,16 @@ fun PdfDocumentViewer(
                                         coroutineScope.launch { listState.scrollToItem(0) }
                                         showJumpDialog = false
                                     },
-                                    label = { Text("First (1)") }
+                                    label = { Text("First (1)") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = jumpChipBg,
+                                        labelColor = jumpTitle
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = false,
+                                        borderColor = jumpOutline.copy(alpha = 0.45f)
+                                    )
                                 )
                                 FilterChip(
                                     selected = false,
@@ -2512,7 +2655,16 @@ fun PdfDocumentViewer(
                                         coroutineScope.launch { listState.scrollToItem(pageCount - 1) }
                                         showJumpDialog = false
                                     },
-                                    label = { Text("Last ($pageCount)") }
+                                    label = { Text("Last ($pageCount)") },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = jumpChipBg,
+                                        labelColor = jumpTitle
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = false,
+                                        borderColor = jumpOutline.copy(alpha = 0.45f)
+                                    )
                                 )
                             }
                         }
@@ -2522,12 +2674,12 @@ fun PdfDocumentViewer(
                             onClick = executeJump,
                             enabled = isInputValid
                         ) {
-                            Text("Go")
+                            Text("Go", color = if (isInputValid) jumpAccent else jumpBody.copy(alpha = 0.45f))
                         }
                     },
                     dismissButton = {
                         TextButton(onClick = { showJumpDialog = false }) {
-                            Text("Cancel")
+                            Text("Cancel", color = jumpAccent)
                         }
                     }
                 )
@@ -2696,7 +2848,7 @@ internal fun PdfScrollableViewport(
                         .testTag("pdf_vertical_scroll")
                 },
                 horizontalAlignment = Alignment.CenterHorizontally,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(start = 8.dp, top = 8.dp, end = 8.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(pageCount, key = { it }) { pageIndex ->
@@ -2915,7 +3067,7 @@ private fun PdfPageItem(
     val cardBg = when (readingTheme) {
         PdfReadingTheme.DAY -> Color.White
         PdfReadingTheme.NIGHT -> Color(0xFF1E1E1E)
-        PdfReadingTheme.SEPIA -> Color(0xFFFAF4E8)
+        PdfReadingTheme.SEPIA -> Color(0xFFF5E6C7)
     }
 
     val cardSizeModifier = if (isPageWiseZoom) {

@@ -103,6 +103,7 @@ import com.example.core.document.PresentationDocumentModel
 import com.example.core.document.PresentationParser
 import com.example.core.document.PresentationSlideModel
 import com.example.core.model.FileReference
+import com.example.ui.theme.OpenFileDarkroomTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -415,12 +416,23 @@ fun PresentationViewer(
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
                                 }
-                                SelectionContainer {
-                                    Text(
-                                        text = slide.plainTextSummary,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        lineHeight = 22.sp
-                                    )
+                                val bodyText = remember(slide) {
+                                    val raw = slide.plainTextSummary
+                                    val t = slide.title?.trim()
+                                    if (!t.isNullOrBlank() && raw.lineSequence().firstOrNull()?.trim() == t) {
+                                        raw.removePrefix(t).trimStart('\n', ' ')
+                                    } else {
+                                        raw
+                                    }
+                                }
+                                if (bodyText.isNotBlank()) {
+                                    SelectionContainer {
+                                        Text(
+                                            text = bodyText,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            lineHeight = 22.sp
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -589,7 +601,7 @@ fun PresentationViewer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
-                            .height(24.dp)
+                            .padding(bottom = 8.dp)
                     )
                 }
 
@@ -670,6 +682,7 @@ private fun FullscreenSlideshowMode(
         }
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = true) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -771,6 +784,7 @@ private fun FullscreenSlideshowMode(
                 }
             }
         }
+    }
     }
 }
 

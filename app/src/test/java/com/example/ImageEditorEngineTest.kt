@@ -281,4 +281,53 @@ class ImageEditorEngineTest {
         assertEquals("Not enough memory at 100%", ex.message)
         assertEquals(cause, ex.cause)
     }
+
+    @Test
+    fun computeExportDimensions_preserves32MpAnd48MpAndMatchesSampleCap() {
+        val full = ImageEditState()
+        // Issue #24: 32 MP (4896x6528) must export at true full resolution across all preset scales
+        assertEquals(4896 to 6528, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 100))
+        assertEquals(3672 to 4896, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 75))
+        assertEquals(2448 to 3264, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 50))
+        assertEquals(1224 to 1632, ImageEditorEngine.computeExportDimensions(4896, 6528, full, 25))
+
+        // 48 MP and 64 MP stay within EXPORT_MAX_DIM (8192)
+        assertEquals(6000 to 8000, ImageEditorEngine.computeExportDimensions(6000, 8000, full, 100))
+        assertEquals(8000 to 8000, ImageEditorEngine.computeExportDimensions(8000, 8000, full, 100))
+
+        // >8192 px image reports actual decoded cap rather than lying
+        assertEquals(5000 to 3750, ImageEditorEngine.computeExportDimensions(10000, 7500, full, 100))
+
+        // Quarter-turn rotation swaps output axes properly
+        val rotated = ImageEditState(rotationQuarterTurns = 1)
+        assertEquals(6528 to 4896, ImageEditorEngine.computeExportDimensions(4896, 6528, rotated, 100))
+        assertEquals(3264 to 2448, ImageEditorEngine.computeExportDimensions(4896, 6528, rotated, 50))
+
+        // SVG reports actual rasterized target size (minLongEdge = 1600)
+        assertEquals(1600 to 1000, ImageEditorEngine.computeExportDimensions(800, 500, full, 100, isSvg = true))
+        assertEquals(800 to 500, ImageEditorEngine.computeExportDimensions(800, 500, full, 50, isSvg = true))
+    }
+
+    @Test
+    fun computeDecodeSampleSize_savesMemoryAtLowerScalesWithoutUndersampling() {
+        assertEquals(1, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 4896, 6528))
+        assertEquals(1, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 3672, 4896))
+        assertEquals(2, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 2448, 3264))
+        assertEquals(4, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 1224, 1632))
+        // Rotated target dims still pick sample=2 safely
+        assertEquals(2, ImageEditorEngine.computeDecodeSampleSize(4896, 6528, 8192, 3264, 2448))
+        // >8192 px enforces cap
+        assertEquals(2, ImageEditorEngine.computeDecodeSampleSize(10000, 7500, 8192, 10000, 7500))
+    }
+
+    @Test
+    fun clampTextOverlayCenter_keepsTextBoxInsideFrameBounds() {
+        // Box 200px wide on 1000px image -> halfFrac = 0.10 -> allowed center range [0.10, 0.90]
+        assertEquals(0.10f, ImageEditorEngine.clampTextOverlayCenter(0.0f, 200f, 1000f), 0.0001f)
+        assertEquals(0.90f, ImageEditorEngine.clampTextOverlayCenter(1.0f, 200f, 1000f), 0.0001f)
+        assertEquals(0.55f, ImageEditorEngine.clampTextOverlayCenter(0.55f, 200f, 1000f), 0.0001f)
+        // Oversized box wider than frame centers safely at 0.5
+        assertEquals(0.5f, ImageEditorEngine.clampTextOverlayCenter(0.95f, 1200f, 1000f), 0.0001f)
+        assertEquals(0.5f, ImageEditorEngine.clampTextOverlayCenter(0.05f, 1200f, 1000f), 0.0001f)
+    }
 }

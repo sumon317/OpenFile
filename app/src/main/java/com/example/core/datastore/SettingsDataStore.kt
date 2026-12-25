@@ -67,6 +67,8 @@ data class AppSettingsState(
     val appIcon: AppIconOption = AppIconOption.COBALT_GLASS,
     val useDynamicColor: Boolean = false,
     val defaultViewMode: ViewMode = ViewMode.LIST,
+    val gridCellSizeDp: Float = GridDisplayTuning.DEFAULT_CELL_SIZE_DP,
+    val preserveThumbnailsInSelection: Boolean = false,
     val showThumbnails: Boolean = true,
     val showHiddenFiles: Boolean = false,
     val autoClearCacheOnExit: Boolean = true,
@@ -109,8 +111,38 @@ data class AppSettingsState(
     val persistSubtitleState: Boolean = true,
     val lastSubtitleEnabled: Boolean? = null,
     val preferredSubtitleLanguage: String = "",
+    val homeCategoryOrder: List<String> = emptyList(),
+    val hiddenHomeCategories: Set<String> = emptySet(),
     val musicPlayerSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings()
 )
+
+/**
+ * Shared clamping & responsive column-floor math for pinch-to-zoom grid sizing (#34).
+ */
+object GridDisplayTuning {
+    const val DEFAULT_CELL_SIZE_DP: Float = 140f
+    const val MIN_CELL_SIZE_DP: Float = 88f
+    const val MAX_CELL_SIZE_DP: Float = 260f
+
+    fun clampCellSize(value: Float): Float =
+        if (value.isNaN() || value.isInfinite()) DEFAULT_CELL_SIZE_DP
+        else value.coerceIn(MIN_CELL_SIZE_DP, MAX_CELL_SIZE_DP)
+
+    /**
+     * Prevents pinch-zooming from collapsing narrow phone screens down to 1 column
+     * while preserving free 88..260dp scaling on tablets and landscape screens.
+     */
+    fun effectiveMinCellSizeDp(savedDp: Float, availableWidthDp: Int): Float {
+        val clamped = clampCellSize(savedDp)
+        if (availableWidthDp <= 0) return clamped
+        // 12dp horizontal padding on each side + 10dp spacing between two columns.
+        val twoColumnMax = ((availableWidthDp - 34) / 2f).coerceIn(MIN_CELL_SIZE_DP, MAX_CELL_SIZE_DP)
+        return clamped.coerceAtMost(twoColumnMax)
+    }
+
+    fun isDefault(value: Float): Boolean =
+        abs(clampCellSize(value) - DEFAULT_CELL_SIZE_DP) < 0.5f
+}
 
 
 /**
@@ -424,6 +456,8 @@ class SettingsDataStore(private val context: Context) {
         val APP_ICON = stringPreferencesKey("app_icon")
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val VIEW_MODE = stringPreferencesKey("view_mode")
+        val GRID_CELL_SIZE_DP = floatPreferencesKey("grid_cell_size_dp")
+        val PRESERVE_THUMBNAILS_IN_SELECTION = booleanPreferencesKey("preserve_thumbnails_in_selection")
         val SHOW_THUMBNAILS = booleanPreferencesKey("show_thumbnails")
         val SHOW_HIDDEN = booleanPreferencesKey("show_hidden")
         val AUTO_CLEAR_CACHE = booleanPreferencesKey("auto_clear_cache_on_exit")
@@ -466,6 +500,8 @@ class SettingsDataStore(private val context: Context) {
         val PERSIST_SUBTITLE_STATE = booleanPreferencesKey("persist_subtitle_state")
         val LAST_SUBTITLE_ENABLED = stringPreferencesKey("last_subtitle_enabled")
         val PREFERRED_SUBTITLE_LANGUAGE = stringPreferencesKey("preferred_subtitle_language")
+        val HOME_CATEGORY_ORDER = stringPreferencesKey("home_category_order")
+        val HIDDEN_HOME_CATEGORIES = stringPreferencesKey("hidden_home_categories")
 
         // Custom Music Player & Audio Studio Preferences
         val MUSIC_ART_RADIUS = intPreferencesKey("music_art_radius")
@@ -545,6 +581,10 @@ class SettingsDataStore(private val context: Context) {
             defaultViewMode = runCatching {
                 ViewMode.valueOf(prefs[Keys.VIEW_MODE] ?: ViewMode.LIST.name)
             }.getOrDefault(ViewMode.LIST),
+            gridCellSizeDp = GridDisplayTuning.clampCellSize(
+                prefs[Keys.GRID_CELL_SIZE_DP] ?: GridDisplayTuning.DEFAULT_CELL_SIZE_DP
+            ),
+            preserveThumbnailsInSelection = prefs[Keys.PRESERVE_THUMBNAILS_IN_SELECTION] ?: false,
             showThumbnails = prefs[Keys.SHOW_THUMBNAILS] ?: true,
             showHiddenFiles = prefs[Keys.SHOW_HIDDEN] ?: false,
             autoClearCacheOnExit = prefs[Keys.AUTO_CLEAR_CACHE] ?: true,
@@ -606,6 +646,17 @@ class SettingsDataStore(private val context: Context) {
                 else -> null
             },
             preferredSubtitleLanguage = prefs[Keys.PREFERRED_SUBTITLE_LANGUAGE] ?: "",
+            homeCategoryOrder = prefs[Keys.HOME_CATEGORY_ORDER]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?: emptyList(),
+            hiddenHomeCategories = prefs[Keys.HIDDEN_HOME_CATEGORIES]
+                ?.split(',')
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.toSet()
+                ?: emptySet(),
             musicPlayerSettings = musicSettings
         )
     }
@@ -641,6 +692,37 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setViewMode(mode: ViewMode) {
         context.openFileDataStore.edit { it[Keys.VIEW_MODE] = mode.name }
+    }
+
+    suspend fun setGridCellSizeDp(cellSizeDp: Float) {
+        val clamped = GridDisplayTuning.clampCellSize(cellSizeDp)
+        context.openFileDataStore.edit { it[Keys.GRID_CELL_SIZE_DP] = clamped }
+    }
+
+    suspend fun resetGridCellSizeDp() {
+        context.openFileDataStore.edit { it.remove(Keys.GRID_CELL_SIZE_DP) }
+    }
+
+    suspend fun setPreserveThumbnailsInSelection(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.PRESERVE_THUMBNAILS_IN_SELECTION] = enabled }
+    }
+
+    suspend fun setHomeCategoryLayout(order: List<String>, hidden: Set<String>) {
+        context.openFileDataStore.edit { prefs ->
+            val cleanOrder = order.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            val cleanHidden = hidden.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            if (cleanOrder.isEmpty()) prefs.remove(Keys.HOME_CATEGORY_ORDER)
+            else prefs[Keys.HOME_CATEGORY_ORDER] = cleanOrder.joinToString(",")
+            if (cleanHidden.isEmpty()) prefs.remove(Keys.HIDDEN_HOME_CATEGORIES)
+            else prefs[Keys.HIDDEN_HOME_CATEGORIES] = cleanHidden.joinToString(",")
+        }
+    }
+
+    suspend fun resetHomeCategoryLayout() {
+        context.openFileDataStore.edit { prefs ->
+            prefs.remove(Keys.HOME_CATEGORY_ORDER)
+            prefs.remove(Keys.HIDDEN_HOME_CATEGORIES)
+        }
     }
 
     suspend fun setShowThumbnails(enabled: Boolean) {

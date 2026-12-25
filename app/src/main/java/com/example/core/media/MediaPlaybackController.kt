@@ -96,6 +96,27 @@ class MediaPlaybackController(
         startService(intent)
     }
 
+    /**
+     * Appends selected audio tracks to the active queue without interrupting playback.
+     * If nothing is currently playing, starts playback with the first selected track.
+     */
+    fun enqueueTracks(items: List<FileReference>): Int {
+        if (items.isEmpty()) return 0
+        val currentFile = MediaPlaybackStateHolder.currentFile.value
+        val currentPlaylist = MediaPlaybackStateHolder.playlist.value
+        if (currentFile == null || currentPlaylist.isEmpty()) {
+            play(items.first(), items, 0)
+            return items.size
+        }
+        val existingKeys = currentPlaylist.map { it.uriOrPath }.toHashSet()
+        val toAdd = items.filter { it.uriOrPath !in existingKeys }
+        if (toAdd.isEmpty()) return 0
+        val updated = currentPlaylist + toAdd
+        val curIdx = MediaPlaybackStateHolder.playlistIndex.value.coerceIn(0, (updated.size - 1).coerceAtLeast(0))
+        MediaPlaybackStateHolder.updatePlaylist(updated, curIdx)
+        return toAdd.size
+    }
+
     fun playPause() {
         if (isPlaying.value) {
             pause()

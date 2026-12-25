@@ -41,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -477,7 +478,8 @@ internal fun ImageEditorCanvas(
                 val minDimPx = min(textFrame.width, textFrame.height).coerceAtLeast(1f)
                 editState.textItems.forEach { item ->
                     val isSelected = activeTab == ImageEditorTab.TEXT && item.id == selectedTextId
-                    var dragOffset by remember(item.id, item.x, item.y) { mutableStateOf(Offset.Zero) }
+                    val latestItem by rememberUpdatedState(item)
+                    var measuredSize by remember(item.id) { mutableStateOf(IntSize.Zero) }
                     val fontSp = with(density) { (item.sizeFraction * minDimPx).coerceAtLeast(14f).toSp() }
                     val itemColor = Color(item.colorArgb)
                     val isLightText = itemColor.luminance() > 0.45f
@@ -487,17 +489,28 @@ internal fun ImageEditorCanvas(
                         TextBackgroundStyle.SOLID -> if (isLightText) Color(0xFF12141A) else Color.White
                     }
 
-                    val centerPxX = textFrame.left + item.x * textFrame.width + dragOffset.x
-                    val centerPxY = textFrame.top + item.y * textFrame.height + dragOffset.y
-
                     Box(
                         modifier = Modifier
-                            .offset {
-                                // Shift so the box centers around (centerPxX, centerPxY)
-                                IntOffset(
-                                    (centerPxX - textFrame.width * 0.4f).roundToInt(),
-                                    (centerPxY - 24.dp.toPx()).roundToInt()
+                            .layout { measurable, constraints ->
+                                // Measure unbounded relative to the image frame width so long captions never wrap/clip weirdly,
+                                // then place the box centered identically to ImageEditorEngine.drawTextOverlayOnCanvas (#41).
+                                val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                                measuredSize = IntSize(placeable.width, placeable.height)
+                                val clampedX = ImageEditorEngine.clampTextOverlayCenter(
+                                    latestItem.x,
+                                    placeable.width.toFloat(),
+                                    textFrame.width
                                 )
+                                val clampedY = ImageEditorEngine.clampTextOverlayCenter(
+                                    latestItem.y,
+                                    placeable.height.toFloat(),
+                                    textFrame.height
+                                )
+                                val topLeftX = (textFrame.left + clampedX * textFrame.width - placeable.width * 0.5f).roundToInt()
+                                val topLeftY = (textFrame.top + clampedY * textFrame.height - placeable.height * 0.5f).roundToInt()
+                                layout(constraints.maxWidth, constraints.maxHeight) {
+                                    placeable.place(topLeftX, topLeftY)
+                                }
                             }
                             .clipToBounds()
                             .then(
@@ -507,33 +520,65 @@ internal fun ImageEditorCanvas(
                                             detectTapGestures(
                                                 onTap = {
                                                     if (isSelected) {
-                                                        onEditTextRequested(item)
+                                                        onEditTextRequested(latestItem)
                                                     } else {
-                                                        onSelectText(item.id)
+                                                        onSelectText(latestItem.id)
                                                     }
                                                 },
                                                 onDoubleTap = {
-                                                    onSelectText(item.id)
-                                                    onEditTextRequested(item)
+                                                    onSelectText(latestItem.id)
+                                                    onEditTextRequested(latestItem)
                                                 }
                                             )
                                         }
                                         .pointerInput(item.id, textFrame) {
+                                            var startX = 0.5f
+                                            var startY = 0.5f
+                                            var totalDrag = Offset.Zero
                                             detectDragGestures(
-                                                onDragStart = { onSelectText(item.id) },
-                                                onDragEnd = {
-                                                    val finalX = ((item.x * textFrame.width + dragOffset.x) / textFrame.width).coerceIn(0.05f, 0.95f)
-                                                    val finalY = ((item.y * textFrame.height + dragOffset.y) / textFrame.height).coerceIn(0.05f, 0.95f)
-                                                    dragOffset = Offset.Zero
-                                                    onMoveTextCommit(item.id, finalX, finalY)
+                                                onDragStart = {
+                                                    onSelectText(latestItem.id)
+                                                    startX = ImageEditorEngine.clampTextOverlayCenter(
+                                                        latestItem.x,
+                                                        measuredSize.width.toFloat(),
+                                                        textFrame.width
+                                                    )
+                                                    startY = ImageEditorEngine.clampTextOverlayCenter(
+                                                        latestItem.y,
+                                                        measuredSize.height.toFloat(),
+                                                        textFrame.height
+                                                    )
+                                                    totalDrag = Offset.Zero
                                                 },
-                                                onDragCancel = { dragOffset = Offset.Zero },
+                                                onDragEnd = {
+                                                    val finalX = ImageEditorEngine.clampTextOverlayCenter(
+                                                        startX + totalDrag.x / textFrame.width.coerceAtLeast(1f),
+                                                        measuredSize.width.toFloat(),
+                                                        textFrame.width
+                                                    )
+                                                    val finalY = ImageEditorEngine.clampTextOverlayCenter(
+                                                        startY + totalDrag.y / textFrame.height.coerceAtLeast(1f),
+                                                        measuredSize.height.toFloat(),
+                                                        textFrame.height
+                                                    )
+                                                    totalDrag = Offset.Zero
+                                                    onMoveTextCommit(latestItem.id, finalX, finalY)
+                                                },
+                                                onDragCancel = { totalDrag = Offset.Zero },
                                                 onDrag = { change, amount ->
                                                     change.consume()
-                                                    dragOffset += amount
-                                                    val liveX = ((item.x * textFrame.width + dragOffset.x) / textFrame.width).coerceIn(0.05f, 0.95f)
-                                                    val liveY = ((item.y * textFrame.height + dragOffset.y) / textFrame.height).coerceIn(0.05f, 0.95f)
-                                                    onMoveTextLive(item.id, liveX, liveY)
+                                                    totalDrag += amount
+                                                    val liveX = ImageEditorEngine.clampTextOverlayCenter(
+                                                        startX + totalDrag.x / textFrame.width.coerceAtLeast(1f),
+                                                        measuredSize.width.toFloat(),
+                                                        textFrame.width
+                                                    )
+                                                    val liveY = ImageEditorEngine.clampTextOverlayCenter(
+                                                        startY + totalDrag.y / textFrame.height.coerceAtLeast(1f),
+                                                        measuredSize.height.toFloat(),
+                                                        textFrame.height
+                                                    )
+                                                    onMoveTextLive(latestItem.id, liveX, liveY)
                                                 }
                                             )
                                         }

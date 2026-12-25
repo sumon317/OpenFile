@@ -22,6 +22,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -249,12 +250,17 @@ fun DocxViewer(
     modifier: Modifier = Modifier,
     dictionaryEngine: DictionaryEngine? = null,
     isBarsVisible: Boolean = true,
-    onToggleImmersive: (() -> Unit)? = null
+    onToggleImmersive: (() -> Unit)? = null,
+    showSearchBar: Boolean? = null,
+    onShowSearchBarChange: ((Boolean) -> Unit)? = null,
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
     val coroutineScope = rememberCoroutineScope()
     var lookupWordText by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
+    var isSelectionActive by remember(file.uriOrPath) { mutableStateOf(false) }
+    var selectionResetNonce by remember(file.uriOrPath) { mutableIntStateOf(0) }
 
     var localFileRef by remember { mutableStateOf<File?>(null) }
     var zoomScale by remember { mutableFloatStateOf(1.0f) }
@@ -263,8 +269,14 @@ fun DocxViewer(
     var fullImagePreview by remember { mutableStateOf<Bitmap?>(null) }
 
     // Search state
-    var isSearchActive by remember { mutableStateOf(false) }
+    var internalSearchActive by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    val isSearchActive = showSearchBar ?: internalSearchActive
+    val setSearchActive: (Boolean) -> Unit = { active ->
+        if (onShowSearchBarChange != null) onShowSearchBarChange(active)
+        else internalSearchActive = active
+        if (!active) searchQuery = ""
+    }
     var searchMatches by remember { mutableStateOf<List<Int>>(emptyList()) } // Block indices
     var currentMatchIndex by remember { mutableIntStateOf(0) }
 
@@ -429,29 +441,21 @@ fun DocxViewer(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
-                        Text(
-                            text = file.displayName,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val wordCount = remember(doc) {
-                            doc.plainTextSummary.split(Regex("\\s+")).count { it.isNotBlank() }
-                        }
-                        val readTimeMin = remember(wordCount) { maxOf(1, (wordCount + 199) / 200) }
-                        Text(
-                            text = "$wordCount words • $readTimeMin min read • ${(zoomScale * 100).toInt()}% scale",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val wordCount = remember(doc) {
+                        doc.plainTextSummary.split(Regex("\\s+")).count { it.isNotBlank() }
                     }
+                    val readTimeMin = remember(wordCount) { maxOf(1, (wordCount + 199) / 200) }
+                    Text(
+                        text = "$wordCount words • $readTimeMin min read • ${(zoomScale * 100).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    )
 
                     // Reading Theme Switcher
                     IconButton(
@@ -499,19 +503,6 @@ fun DocxViewer(
                         Icon(Icons.AutoMirrored.Filled.FormatListBulleted, contentDescription = "Table of Contents", modifier = Modifier.size(20.dp))
                     }
 
-                    // Search Toggle
-                    IconButton(
-                        onClick = {
-                            isSearchActive = !isSearchActive
-                            if (!isSearchActive) {
-                                searchQuery = ""
-                            }
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(Icons.Default.Search, contentDescription = "Search", modifier = Modifier.size(20.dp))
-                    }
-
                     // Copy Text
                     IconButton(
                         onClick = {
@@ -520,30 +511,6 @@ fun DocxViewer(
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(Icons.Default.ContentCopy, contentDescription = "Copy text", modifier = Modifier.size(20.dp))
-                    }
-
-                    // Share
-                    IconButton(
-                        onClick = {
-                            try {
-                                val resolvedUri = localFileRef?.let {
-                                    AppManagerEngine.resolveShareableUri(context, it)
-                                } ?: file.uriOrPath.takeIf { it.startsWith("content://", ignoreCase = true) }?.let {
-                                    Uri.parse(it)
-                                } ?: return@IconButton
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    putExtra(Intent.EXTRA_STREAM, resolvedUri)
-                                    type = file.mimeType.ifBlank {
-                                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                                    }
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Share Document"))
-                            } catch (_: Exception) {}
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = "Share", modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -631,32 +598,45 @@ fun DocxViewer(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(readingTheme.backgroundColor)
-                .then(
-                    if (onToggleImmersive != null) {
-                        Modifier.pointerInput(onToggleImmersive) {
-                            detectTapGestures(onTap = { onToggleImmersive() })
+                .pointerInput(onToggleImmersive, isSelectionActive) {
+                    detectTapGestures(
+                        onTap = {
+                            if (isSelectionActive) {
+                                isSelectionActive = false
+                                selectionResetNonce++
+                                onSelectionActiveChange?.invoke(false)
+                            } else {
+                                onToggleImmersive?.invoke()
+                            }
                         }
-                    } else {
-                        Modifier
-                    }
-                ),
+                    )
+                },
             contentAlignment = Alignment.TopCenter
         ) {
             WordLookupTextToolbarProvider(
                 onLookupSelectedText = { text -> lookupWordText = text },
                 onSearchInDocument = { query ->
                     searchQuery = query
-                    isSearchActive = true
+                    setSearchActive(true)
+                },
+                onSelectionActiveChange = { active ->
+                    isSelectionActive = active
+                    onSelectionActiveChange?.invoke(active)
+                },
+                onClearSelection = {
+                    isSelectionActive = false
+                    selectionResetNonce++
                 }
             ) {
+                androidx.compose.runtime.key(selectionResetNonce) {
                 SelectionContainer {
                     LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 840.dp) // Professional desktop reading margin
-                        .background(readingTheme.surfaceColor)
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
+                        .background(readingTheme.surfaceColor),
+                    contentPadding = PaddingValues(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     itemsIndexed(
@@ -741,6 +721,7 @@ fun DocxViewer(
                 }
             }
             }
+            }
 
             if (lookupWordText != null && dictionaryEngine != null) {
                 WordActionPopupSheet(
@@ -750,14 +731,14 @@ fun DocxViewer(
                     onSearchInDocument = { query ->
                         lookupWordText = null
                         searchQuery = query
-                        isSearchActive = true
+                        setSearchActive(true)
                     }
                 )
             }
 
-            // Floating Quick Jump Navigation Buttons
+            // Floating Quick Jump Navigation Buttons (hidden during text selection to prevent overlap)
             androidx.compose.animation.AnimatedVisibility(
-                visible = listState.firstVisibleItemIndex > 2 || listState.canScrollForward,
+                visible = !isSelectionActive && (listState.firstVisibleItemIndex > 2 || listState.canScrollForward),
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -826,12 +807,15 @@ fun DocxViewer(
 
         AlertDialog(
             onDismissRequest = { showOutlineDialog = false },
+            containerColor = readingTheme.surfaceColor,
+            titleContentColor = readingTheme.textColor,
+            textContentColor = readingTheme.secondaryTextColor,
             title = {
                 Text("Table of Contents", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             },
             text = {
                 if (headings.isEmpty()) {
-                    Text("No headings found in this document.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("No headings found in this document.", color = readingTheme.secondaryTextColor)
                 } else {
                     LazyColumn(
                         modifier = Modifier.fillMaxWidth().heightIn(max = 400.dp),
@@ -860,7 +844,7 @@ fun DocxViewer(
                                 Text(
                                     text = text.ifBlank { "Untitled Section" },
                                     style = if (level <= 1) MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.bodySmall,
-                                    color = if (level <= 1) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    color = if (level <= 1) readingTheme.headingColor else readingTheme.textColor
                                 )
                             }
                         }
@@ -869,7 +853,7 @@ fun DocxViewer(
             },
             confirmButton = {
                 TextButton(onClick = { showOutlineDialog = false }) {
-                    Text("Close")
+                    Text("Close", color = readingTheme.headingColor)
                 }
             }
         )
@@ -882,7 +866,7 @@ fun DocxViewer(
         Dialog(onDismissRequest = { fullImagePreview = null }) {
             Surface(
                 shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
+                color = readingTheme.surfaceColor,
                 tonalElevation = 6.dp,
                 modifier = Modifier.fillMaxWidth().padding(16.dp)
             ) {
@@ -899,7 +883,13 @@ fun DocxViewer(
                             .clip(RoundedCornerShape(12.dp))
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { fullImagePreview = null }) {
+                    Button(
+                        onClick = { fullImagePreview = null },
+                        colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                            containerColor = readingTheme.headingColor,
+                            contentColor = if (readingTheme.isDark) Color(0xFF0E1B2A) else Color.White
+                        )
+                    ) {
                         Text("Close")
                     }
                 }
@@ -1093,6 +1083,15 @@ private fun DocxTableView(
     readingTheme: DocxReadingTheme
 ) {
     val scrollState = rememberScrollState()
+    val maxCols = remember(table) { table.rows.maxOfOrNull { it.cells.size } ?: 0 }
+    val colWidthsDp = remember(table, zoomScale, maxCols) {
+        List(maxCols) { cIdx ->
+            val maxChars = table.rows.maxOfOrNull { row ->
+                row.cells.getOrNull(cIdx)?.fullText?.length ?: 0
+            } ?: 6
+            (maxChars * 7.5f + 24f).coerceIn(84f, 260f) * zoomScale
+        }
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = readingTheme.surfaceColor),
@@ -1120,15 +1119,23 @@ private fun DocxTableView(
                         .background(rowBg)
                         .border(0.5.dp, readingTheme.borderColor)
                 ) {
-                    row.cells.forEach { cell ->
+                    row.cells.forEachIndexed { cIdx, cell ->
                         val cellBg = if (cell.fillRgb != null) Color(cell.fillRgb) else Color.Transparent
+                        val effectiveBg = if (cell.fillRgb != null) cellBg else if (rowBg != Color.Transparent) rowBg else readingTheme.surfaceColor
+                        val bgLuma = 0.299f * effectiveBg.red + 0.587f * effectiveBg.green + 0.114f * effectiveBg.blue
+                        val fgColor = if (kotlin.math.abs((0.299f * readingTheme.textColor.red + 0.587f * readingTheme.textColor.green + 0.114f * readingTheme.textColor.blue) - bgLuma) < 0.30f) {
+                            if (bgLuma > 0.5f) Color(0xFF1F1F1F) else Color.White
+                        } else {
+                            readingTheme.textColor
+                        }
+                        val colWidth = colWidthsDp.getOrElse(cIdx) { 120f * zoomScale }.dp
 
                         Box(
                             modifier = Modifier
+                                .width(colWidth)
                                 .border(0.5.dp, readingTheme.borderColor)
                                 .background(cellBg)
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .widthIn(min = (80 * zoomScale).dp, max = (280 * zoomScale).dp)
                         ) {
                             val cellText = cell.fullText
                             val isHighlighted = !searchHighlight.isNullOrBlank() && cellText.contains(searchHighlight, ignoreCase = true)
@@ -1138,7 +1145,7 @@ private fun DocxTableView(
                                 style = TextStyle(
                                     fontSize = (12f * zoomScale).sp,
                                     fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isHighlighted) readingTheme.headingColor else readingTheme.textColor,
+                                    color = if (isHighlighted) Color.Black else fgColor,
                                     background = if (isHighlighted) Color(0xFFFFEB3B) else Color.Transparent
                                 )
                             )
@@ -1176,12 +1183,15 @@ private fun DocxImageView(
                 .padding(vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.3f, 4.0f)
             Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = image.caption ?: "Document Image",
+                contentScale = androidx.compose.ui.layout.ContentScale.Fit,
                 modifier = Modifier
                     .fillMaxWidth(0.9f)
                     .heightIn(max = 360.dp)
+                    .aspectRatio(aspect)
                     .clip(RoundedCornerShape(8.dp))
                     .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
                     .clickable { onImageClick(bitmap) }

@@ -221,6 +221,8 @@ fun SettingsScreen(
     onDynamicColorChange: (Boolean) -> Unit,
     onViewModeChange: (ViewMode) -> Unit,
     onShowThumbnailsChange: (Boolean) -> Unit,
+    onPreserveThumbnailsInSelectionChange: (Boolean) -> Unit = {},
+    onResetGridCellSize: () -> Unit = {},
     onPdfThumbnailsEnabledChange: (Boolean) -> Unit = {},
     onAutoEnableEmbeddedSubtitlesChange: (Boolean) -> Unit = {},
     onPersistSubtitleStateChange: (Boolean) -> Unit = {},
@@ -935,6 +937,62 @@ fun SettingsScreen(
                         checked = settings.showThumbnails,
                         onCheckedChange = onShowThumbnailsChange
                     )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Check,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Keep Thumbnails During Selection",
+                        subtitle = "Keep image, video, audio & folder previews visible with a corner checkmark when multi-selecting",
+                        checked = settings.preserveThumbnailsInSelection,
+                        onCheckedChange = onPreserveThumbnailsInSelectionChange
+                    )
+
+                    SettingsCardDivider()
+
+                    val isGridDefault = com.example.core.datastore.GridDisplayTuning.isDefault(settings.gridCellSizeDp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        SettingsIconBadge(
+                            icon = Icons.Filled.ZoomIn,
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Grid Zoom Size",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (isGridDefault) {
+                                    "Default (${settings.gridCellSizeDp.toInt()} dp) • Pinch grid to resize"
+                                } else {
+                                    "Custom (${settings.gridCellSizeDp.toInt()} dp) • Saved globally"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(
+                            onClick = onResetGridCellSize,
+                            enabled = !isGridDefault,
+                            modifier = Modifier.testTag("settings_reset_grid_zoom")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.RestartAlt,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Reset to Default")
+                        }
+                    }
 
                     SettingsCardDivider()
 

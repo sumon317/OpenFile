@@ -263,7 +263,8 @@ class EditHistoryStack(initial: ImageEditState = ImageEditState(), private val m
 object ImageEditorEngine {
 
     private const val PREVIEW_MAX_DIM = 1600
-    private const val EXPORT_MAX_DIM = 4096
+    internal const val EXPORT_MAX_DIM = 8192
+    internal const val SVG_EXPORT_MIN_LONG_EDGE = 1600
 
     /**
      * Loads a memory-safe, EXIF-upright preview bitmap plus true original dimensions.
@@ -271,6 +272,18 @@ object ImageEditorEngine {
     suspend fun loadEditableImage(sourceFile: File): Result<LoadedEditableImage> = withContext(Dispatchers.IO) {
         runCatching {
             require(sourceFile.exists() && sourceFile.isFile) { "Image file does not exist" }
+            if (isSvgFile(sourceFile)) {
+                val (rawW, rawH) = readSvgDimensions(sourceFile)
+                val preview = decodeSvgBitmap(sourceFile, PREVIEW_MAX_DIM, minLongEdge = 1280)
+                    ?: error("Unable to parse SVG image")
+                return@runCatching LoadedEditableImage(
+                    previewBitmap = preview,
+                    originalWidth = rawW,
+                    originalHeight = rawH,
+                    sourceFile = sourceFile,
+                    exifOrientation = ExifInterface.ORIENTATION_NORMAL
+                )
+            }
             val exifOrientation = readExifOrientation(sourceFile)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
@@ -492,6 +505,77 @@ object ImageEditorEngine {
     }
 
     /**
+     * Computes true export dimensions matching [decodeUprightBitmap] / [decodeSvgBitmap]
+     * capping so the Save dialog never reports dimensions that export will silently downscale.
+     */
+    fun computeExportDimensions(
+        originalWidth: Int,
+        originalHeight: Int,
+        state: ImageEditState,
+        scalePercent: Int = 100,
+        isSvg: Boolean = false
+    ): Pair<Int, Int> {
+        if (originalWidth <= 0 || originalHeight <= 0) return 1 to 1
+        if (isSvg) {
+            val baseMax = max(originalWidth, originalHeight).toFloat().coerceAtLeast(1f)
+            val targetLong = baseMax.coerceIn(SVG_EXPORT_MIN_LONG_EDGE.toFloat(), EXPORT_MAX_DIM.toFloat())
+            val s = targetLong / baseMax
+            val baseW = (originalWidth * s).roundToInt().coerceIn(1, EXPORT_MAX_DIM)
+            val baseH = (originalHeight * s).roundToInt().coerceIn(1, EXPORT_MAX_DIM)
+            return computeOutputDimensions(baseW, baseH, state, scalePercent)
+        }
+        val rawTarget = computeOutputDimensions(originalWidth, originalHeight, state, scalePercent)
+        val sample = computeDecodeSampleSize(
+            rawWidth = originalWidth,
+            rawHeight = originalHeight,
+            maxDim = EXPORT_MAX_DIM,
+            targetWidth = if (state.cropRect.isFull) rawTarget.first else null,
+            targetHeight = if (state.cropRect.isFull) rawTarget.second else null
+        )
+        val decodedW = max(1, originalWidth / sample)
+        val decodedH = max(1, originalHeight / sample)
+        return if (state.cropRect.isFull) {
+            val quarterSwapped = (state.rotationQuarterTurns % 2) != 0
+            val rotDecodedW = if (quarterSwapped) decodedH else decodedW
+            val rotDecodedH = if (quarterSwapped) decodedW else decodedH
+            min(rawTarget.first, rotDecodedW).coerceAtLeast(1) to
+                min(rawTarget.second, rotDecodedH).coerceAtLeast(1)
+        } else {
+            computeOutputDimensions(decodedW, decodedH, state, scalePercent)
+        }
+    }
+
+    /**
+     * Picks the largest power-of-2 `inSampleSize` that stays within [maxDim] without
+     * undersampling below `[targetWidth] x [targetHeight]` (when provided).
+     */
+    fun computeDecodeSampleSize(
+        rawWidth: Int,
+        rawHeight: Int,
+        maxDim: Int,
+        targetWidth: Int? = null,
+        targetHeight: Int? = null
+    ): Int {
+        val rawMax = max(rawWidth, rawHeight)
+        if (rawMax <= 0) return 1
+        var sample = 1
+        while (rawMax / sample > maxDim) {
+            sample *= 2
+        }
+        if (targetWidth != null && targetHeight != null && targetWidth > 0 && targetHeight > 0) {
+            // Note: rawWidth/rawHeight may be swapped relative to targetWidth/targetHeight when rotated 90/270.
+            val rawLong = max(rawWidth, rawHeight)
+            val rawShort = min(rawWidth, rawHeight)
+            val targetLong = max(targetWidth, targetHeight)
+            val targetShort = min(targetWidth, targetHeight)
+            while (rawLong / (sample * 2) >= targetLong && rawShort / (sample * 2) >= targetShort) {
+                sample *= 2
+            }
+        }
+        return sample
+    }
+
+    /**
      * Renders the full edit pipeline onto a new [Bitmap] and writes it to disk, returning the
      * saved [File].
      */
@@ -504,18 +588,56 @@ object ImageEditorEngine {
         subjectMask: SubjectAlphaMask? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val exifOrientation = readExifOrientation(sourceFile)
-            val decoded = decodeUprightBitmap(sourceFile, exifOrientation, EXPORT_MAX_DIM)
-                ?: error("Could not decode source image for export")
+            val isSvg = isSvgFile(sourceFile)
+            val exifOrientation = if (isSvg) ExifInterface.ORIENTATION_NORMAL else readExifOrientation(sourceFile)
+            var explicitTargetSize: Pair<Int, Int>? = null
+            val decoded = if (isSvg) {
+                decodeSvgBitmap(sourceFile, EXPORT_MAX_DIM, minLongEdge = SVG_EXPORT_MIN_LONG_EDGE)
+            } else {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(sourceFile.absolutePath, bounds)
+                val swapped = exifOrientation == ExifInterface.ORIENTATION_ROTATE_90 ||
+                    exifOrientation == ExifInterface.ORIENTATION_ROTATE_270 ||
+                    exifOrientation == ExifInterface.ORIENTATION_TRANSPOSE ||
+                    exifOrientation == ExifInterface.ORIENTATION_TRANSVERSE
+                val uprightW = if (swapped) bounds.outHeight else bounds.outWidth
+                val uprightH = if (swapped) bounds.outWidth else bounds.outHeight
+                if (uprightW > 0 && uprightH > 0 && state.cropRect.isFull) {
+                    explicitTargetSize = computeExportDimensions(uprightW, uprightH, state, options.scalePercent, isSvg = false)
+                }
+                val target = if (uprightW > 0 && uprightH > 0 && state.cropRect.isFull) {
+                    computeOutputDimensions(uprightW, uprightH, state, options.scalePercent)
+                } else null
+                decodeUprightBitmap(
+                    file = sourceFile,
+                    exifOrientation = exifOrientation,
+                    maxDim = EXPORT_MAX_DIM,
+                    targetWidth = target?.first,
+                    targetHeight = target?.second,
+                    mutable = true
+                )
+            } ?: error("Could not decode source image for export")
 
             val rendered = try {
-                renderEditedBitmap(decoded, state, options.scalePercent, subjectMask)
-            } finally {
+                renderEditedBitmap(
+                    source = decoded,
+                    state = state,
+                    scalePercent = options.scalePercent,
+                    subjectMask = subjectMask,
+                    allowMutateSource = true,
+                    targetSizeOverride = explicitTargetSize
+                )
+            } catch (t: Throwable) {
                 if (!decoded.isRecycled) decoded.recycle()
+                throw t
+            }
+            if (rendered !== decoded && !decoded.isRecycled) {
+                decoded.recycle()
             }
 
             val outputFile = try {
-                val targetFile = if (options.overwriteOriginal && sourceFile.parentFile?.canWrite() == true) {
+                // Never overwrite a vector .svg file with rasterized PNG/JPEG/WebP bytes
+                val targetFile = if (options.overwriteOriginal && !isSvg && sourceFile.parentFile?.canWrite() == true) {
                     sourceFile
                 } else {
                     resolveCopyOutputFile(sourceFile, options.format, preferredOutputDirectory)
@@ -659,118 +781,165 @@ object ImageEditorEngine {
     /**
      * Applies transforms (rotation, flip, fine straighten, crop), color matrix adjustments/filters,
      * sharpness, vignette, drawing/pixelate strokes, and text overlays to [source].
+     *
+     * Uses a single combined transform/crop/color pass and in-place row-wise cutout/sharpen when
+     * [allowMutateSource] is true so peak native RAM stays near 1x-2x instead of 3x-4x (#24).
      */
     fun renderEditedBitmap(
         source: Bitmap,
         state: ImageEditState,
         scalePercent: Int = 100,
-        subjectMask: SubjectAlphaMask? = null
+        subjectMask: SubjectAlphaMask? = null,
+        allowMutateSource: Boolean = false,
+        targetSizeOverride: Pair<Int, Int>? = null
     ): Bitmap {
-        // 0. Optional Background Removal (transparent cutout, solid backdrop, or bokeh blur)
+        // 0. Optional Background Removal (in-place when exporting our own mutable decoded bitmap)
         val cutoutSource = if (state.backgroundRemoval.enabled && subjectMask != null) {
-            BackgroundRemoverEngine.applyBackgroundRemoval(source, subjectMask, state.backgroundRemoval)
+            BackgroundRemoverEngine.applyBackgroundRemoval(
+                sourceBitmap = source,
+                mask = subjectMask,
+                config = state.backgroundRemoval,
+                inPlace = allowMutateSource && source.isMutable
+            )
         } else {
             source
         }
 
-        // 1. Apply 90° quarter-turn rotation + flip (skip full-size clone when identity to save RAM on 32MP exports)
-        val quarterDeg = ((state.rotationQuarterTurns % 4) + 4) % 4 * 90f
-        val hasBaseTransform = state.flipHorizontal || state.flipVertical || quarterDeg != 0f
-        val transformed = if (hasBaseTransform) {
-            val baseMatrix = Matrix().apply {
-                if (state.flipHorizontal || state.flipVertical) {
-                    postScale(if (state.flipHorizontal) -1f else 1f, if (state.flipVertical) -1f else 1f)
-                }
-                if (quarterDeg != 0f) {
-                    postRotate(quarterDeg)
-                }
-            }
-            val rotated = Bitmap.createBitmap(cutoutSource, 0, 0, cutoutSource.width, cutoutSource.height, baseMatrix, true)
-            if (cutoutSource !== source && cutoutSource !== rotated && !cutoutSource.isRecycled) {
-                cutoutSource.recycle()
-            }
-            rotated
-        } else {
-            cutoutSource
-        }
+        // Compute rotated dimensions and single-pass transform matrix (quarter rotate + flip + fine straighten + crop + scale)
+        val quarterTurns = ((state.rotationQuarterTurns % 4) + 4) % 4
+        val quarterDeg = quarterTurns * 90f
+        val quarterSwapped = (quarterTurns % 2) != 0
+        val srcW = cutoutSource.width
+        val srcH = cutoutSource.height
+        val rotW = if (quarterSwapped) srcH else srcW
+        val rotH = if (quarterSwapped) srcW else srcH
 
-        // 2. Apply fine straighten rotation (zooming cleanly to avoid empty black corners)
-        val straightened = if (abs(state.fineRotationDegrees) > 0.05f) {
-            val out = Bitmap.createBitmap(transformed.width, transformed.height, Bitmap.Config.ARGB_8888)
-            val c = Canvas(out)
-            val rad = Math.toRadians(abs(state.fineRotationDegrees).toDouble())
-            val w = transformed.width.toDouble()
-            val h = transformed.height.toDouble()
-            val scaleX = (w * cos(rad) + h * sin(rad)) / w
-            val scaleY = (h * cos(rad) + w * sin(rad)) / h
-            val autoZoom = max(scaleX, scaleY).toFloat()
-            val m = Matrix().apply {
-                postTranslate(-transformed.width / 2f, -transformed.height / 2f)
-                postRotate(state.fineRotationDegrees)
-                postScale(autoZoom, autoZoom)
-                postTranslate(transformed.width / 2f, transformed.height / 2f)
-            }
-            c.drawBitmap(transformed, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
-            if (transformed !== source) transformed.recycle()
-            out
-        } else {
-            transformed
-        }
-
-        // 3. Apply crop & optional resize
         val crop = state.cropRect.clamped()
-        val cropLeft = (crop.left * straightened.width).roundToInt().coerceIn(0, max(0, straightened.width - 1))
-        val cropTop = (crop.top * straightened.height).roundToInt().coerceIn(0, max(0, straightened.height - 1))
-        val cropW = (crop.width * straightened.width).roundToInt().coerceIn(1, straightened.width - cropLeft)
-        val cropH = (crop.height * straightened.height).roundToInt().coerceIn(1, straightened.height - cropTop)
+        val cropLeft = (crop.left * rotW).roundToInt().coerceIn(0, max(0, rotW - 1))
+        val cropTop = (crop.top * rotH).roundToInt().coerceIn(0, max(0, rotH - 1))
+        val cropW = (crop.width * rotW).roundToInt().coerceIn(1, rotW - cropLeft)
+        val cropH = (crop.height * rotH).roundToInt().coerceIn(1, rotH - cropTop)
 
         val scaleFactor = (scalePercent.coerceIn(10, 100) / 100f)
-        val outW = max(1, (cropW * scaleFactor).roundToInt())
-        val outH = max(1, (cropH * scaleFactor).roundToInt())
+        val outW = (targetSizeOverride?.first ?: (cropW * scaleFactor).roundToInt()).coerceAtLeast(1)
+        val outH = (targetSizeOverride?.second ?: (cropH * scaleFactor).roundToInt()).coerceAtLeast(1)
 
-        val result = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(result)
+        val combinedMatrixValues = buildCombinedColorMatrixValues(state)
+        val isIdentityColor = isIdentityColorMatrix(combinedMatrixValues)
+        val hasBaseTransform = state.flipHorizontal || state.flipVertical || quarterTurns != 0
+        val hasFineRotate = abs(state.fineRotationDegrees) > 0.05f
+        val canReuseCutout = cutoutSource.isMutable &&
+            (allowMutateSource || cutoutSource !== source) &&
+            !hasBaseTransform &&
+            !hasFineRotate &&
+            crop.isFull &&
+            outW == srcW &&
+            outH == srcH &&
+            isIdentityColor
 
-        // 4. Draw cropped image with combined ColorMatrix (tone + filter preset)
-        val colorPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(ColorMatrix(buildCombinedColorMatrixValues(state)))
+        val result = try {
+            if (canReuseCutout) {
+                cutoutSource
+            } else {
+                val dest = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+                try {
+                    val canvas = Canvas(dest)
+                    try {
+                        val m = Matrix()
+                        // Center source at origin, apply flip & quarter-turn rotation, move to rotated bounds
+                        m.postTranslate(-srcW / 2f, -srcH / 2f)
+                        if (state.flipHorizontal || state.flipVertical) {
+                            m.postScale(if (state.flipHorizontal) -1f else 1f, if (state.flipVertical) -1f else 1f)
+                        }
+                        if (quarterDeg != 0f) {
+                            m.postRotate(quarterDeg)
+                        }
+                        // Apply fine straighten with auto-zoom around the rotated center
+                        if (hasFineRotate) {
+                            val rad = Math.toRadians(abs(state.fineRotationDegrees).toDouble())
+                            val w = rotW.toDouble()
+                            val h = rotH.toDouble()
+                            val scaleX = (w * cos(rad) + h * sin(rad)) / w
+                            val scaleY = (h * cos(rad) + w * sin(rad)) / h
+                            val autoZoom = max(scaleX, scaleY).toFloat()
+                            m.postRotate(state.fineRotationDegrees)
+                            m.postScale(autoZoom, autoZoom)
+                        }
+                        // Translate rotated image center into place, apply crop origin, and scale to output size
+                        m.postTranslate(rotW / 2f - cropLeft, rotH / 2f - cropTop)
+                        m.postScale(outW.toFloat() / cropW.toFloat(), outH.toFloat() / cropH.toFloat())
+
+                        val colorPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG).apply {
+                            if (!isIdentityColor) {
+                                colorFilter = ColorMatrixColorFilter(ColorMatrix(combinedMatrixValues))
+                            }
+                        }
+                        canvas.drawBitmap(cutoutSource, m, colorPaint)
+                    } finally {
+                        canvas.setBitmap(null)
+                    }
+                    dest
+                } catch (t: Throwable) {
+                    if (!dest.isRecycled) dest.recycle()
+                    throw t
+                }
+            }
+        } catch (t: Throwable) {
+            if (cutoutSource !== source && !cutoutSource.isRecycled) cutoutSource.recycle()
+            throw t
         }
-        canvas.drawBitmap(
-            straightened,
-            Rect(cropLeft, cropTop, cropLeft + cropW, cropTop + cropH),
-            Rect(0, 0, outW, outH),
-            colorPaint
-        )
-        if (straightened !== source) straightened.recycle()
-
-        // 5. Optional unsharp-mask sharpness pass
-        val finalBitmap = if (state.sharpness > 0.02f) {
-            val sharpened = applySharpen(result, state.sharpness)
-            result.recycle()
-            sharpened
-        } else {
-            result
+        if (result !== cutoutSource && cutoutSource !== source && !cutoutSource.isRecycled) {
+            cutoutSource.recycle()
         }
 
-        val overlayCanvas = Canvas(finalBitmap)
-
-        // 6. Optional vignette
-        if (state.vignette > 0.01f) {
-            drawVignette(overlayCanvas, outW.toFloat(), outH.toFloat(), state.vignette)
+        // Optional unsharp-mask sharpness pass (in-place 3-row ring buffer when mutable!)
+        val finalBitmap = try {
+            if (state.sharpness > 0.02f) {
+                val sharpened = applySharpen(result, state.sharpness, inPlace = result.isMutable)
+                if (sharpened !== result && result !== source && !result.isRecycled) result.recycle()
+                sharpened
+            } else {
+                result
+            }
+        } catch (t: Throwable) {
+            if (result !== source && !result.isRecycled) result.recycle()
+            throw t
         }
 
-        // 7. Draw strokes (including Mosaic/Pixelate privacy brush!)
-        val minDim = min(outW, outH).toFloat()
-        for (stroke in state.strokes) {
-            drawStrokeOnCanvas(overlayCanvas, finalBitmap, stroke, outW.toFloat(), outH.toFloat(), minDim)
-        }
+        val needsOverlay = state.vignette > 0.01f || state.strokes.isNotEmpty() || state.textItems.isNotEmpty()
+        if (needsOverlay) {
+            val overlayCanvas = Canvas(finalBitmap)
+            try {
+                // Optional vignette
+                if (state.vignette > 0.01f) {
+                    drawVignette(overlayCanvas, outW.toFloat(), outH.toFloat(), state.vignette)
+                }
 
-        // 8. Draw text overlays
-        for (item in state.textItems) {
-            drawTextOverlayOnCanvas(overlayCanvas, item, outW.toFloat(), outH.toFloat(), minDim)
+                // Draw strokes (including Mosaic/Pixelate privacy brush!)
+                val minDim = min(outW, outH).toFloat()
+                for (stroke in state.strokes) {
+                    drawStrokeOnCanvas(overlayCanvas, finalBitmap, stroke, outW.toFloat(), outH.toFloat(), minDim)
+                }
+
+                // Draw text overlays
+                for (item in state.textItems) {
+                    drawTextOverlayOnCanvas(overlayCanvas, item, outW.toFloat(), outH.toFloat(), minDim)
+                }
+            } finally {
+                // Detach Skia canvas immediately so rendered.recycle() frees native pixels without waiting for GC.
+                overlayCanvas.setBitmap(null)
+            }
         }
 
         return finalBitmap
+    }
+
+    private fun isIdentityColorMatrix(m: FloatArray): Boolean {
+        val id = identityMatrix()
+        for (i in 0 until 20) {
+            if (abs(m[i] - id[i]) > 0.001f) return false
+        }
+        return true
     }
 
     private fun drawVignette(canvas: Canvas, width: Float, height: Float, amount: Float) {
@@ -921,6 +1090,17 @@ object ImageEditorEngine {
         }
     }
 
+    /**
+     * Single source of truth for clamping a text overlay's normalized center `[0f, 1f]` so its
+     * rendered box stays inside `[0, frameExtent]` (1:1 WYSIWYG between drag preview and export).
+     */
+    fun clampTextOverlayCenter(normCenter: Float, boxExtent: Float, frameExtent: Float): Float {
+        if (frameExtent <= 0f) return 0.5f
+        val halfFrac = ((boxExtent * 0.5f) / frameExtent).coerceAtLeast(0f)
+        if (halfFrac >= 0.5f) return 0.5f
+        return normCenter.coerceIn(halfFrac, 1f - halfFrac)
+    }
+
     private fun drawTextOverlayOnCanvas(
         canvas: Canvas,
         item: TextOverlayItem,
@@ -944,12 +1124,14 @@ object ImageEditorEngine {
         val lineHeight = (fm.descent - fm.ascent) * 1.15f
         val maxLineW = lines.maxOf { textPaint.measureText(it) }
         val totalH = lineHeight * lines.size
-        val cx = item.x * width
-        val cy = item.y * height
+        val padH = if (item.backgroundStyle != TextBackgroundStyle.NONE) textSizePx * 0.45f else textSizePx * 0.15f
+        val padV = if (item.backgroundStyle != TextBackgroundStyle.NONE) textSizePx * 0.28f else textSizePx * 0.10f
+        val boxW = maxLineW + padH * 2f
+        val boxH = totalH + padV * 2f
+        val cx = clampTextOverlayCenter(item.x, boxW, width) * width
+        val cy = clampTextOverlayCenter(item.y, boxH, height) * height
 
         if (item.backgroundStyle != TextBackgroundStyle.NONE) {
-            val padH = textSizePx * 0.45f
-            val padV = textSizePx * 0.28f
             val isLightText = Color.luminance(item.colorArgb) > 0.45f
             val bgColor = when (item.backgroundStyle) {
                 TextBackgroundStyle.TRANSLUCENT -> if (isLightText) Color.argb(145, 16, 18, 24) else Color.argb(175, 255, 255, 255)
@@ -1187,38 +1369,39 @@ object ImageEditorEngine {
         if (w <= 0 || h <= 0) return
 
         val maskBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val maskCanvas = Canvas(maskBitmap)
-        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.STROKE
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
-            strokeWidth = radius * 2f
-        }
-        if (stroke.points.size == 1) {
-            val p = stroke.points.first()
-            maskCanvas.drawCircle(p.x * bitmap.width - left, p.y * bitmap.height - top, radius, maskPaint)
-        } else {
-            val path = Path()
-            val first = stroke.points.first()
-            path.moveTo(first.x * bitmap.width - left, first.y * bitmap.height - top)
-            for (i in 1 until stroke.points.size) {
-                val prev = stroke.points[i - 1]
-                val cur = stroke.points[i]
-                val px = prev.x * bitmap.width - left
-                val py = prev.y * bitmap.height - top
-                val mx = (prev.x + cur.x) * 0.5f * bitmap.width - left
-                val my = (prev.y + cur.y) * 0.5f * bitmap.height - top
-                path.quadTo(px, py, mx, my)
+        val maskPixels = try {
+            val maskCanvas = Canvas(maskBitmap)
+            val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                strokeWidth = radius * 2f
             }
-            val last = stroke.points.last()
-            path.lineTo(last.x * bitmap.width - left, last.y * bitmap.height - top)
-            maskCanvas.drawPath(path, maskPaint)
+            if (stroke.points.size == 1) {
+                val p = stroke.points.first()
+                maskCanvas.drawCircle(p.x * bitmap.width - left, p.y * bitmap.height - top, radius, maskPaint)
+            } else {
+                val path = Path()
+                val first = stroke.points.first()
+                path.moveTo(first.x * bitmap.width - left, first.y * bitmap.height - top)
+                for (i in 1 until stroke.points.size) {
+                    val prev = stroke.points[i - 1]
+                    val cur = stroke.points[i]
+                    val px = prev.x * bitmap.width - left
+                    val py = prev.y * bitmap.height - top
+                    val mx = (prev.x + cur.x) * 0.5f * bitmap.width - left
+                    val my = (prev.y + cur.y) * 0.5f * bitmap.height - top
+                    path.quadTo(px, py, mx, my)
+                }
+                val last = stroke.points.last()
+                path.lineTo(last.x * bitmap.width - left, last.y * bitmap.height - top)
+                maskCanvas.drawPath(path, maskPaint)
+            }
+            IntArray(w * h).also { maskBitmap.getPixels(it, 0, w, 0, 0, w, h) }
+        } finally {
+            if (!maskBitmap.isRecycled) maskBitmap.recycle()
         }
-
-        val maskPixels = IntArray(w * h)
-        maskBitmap.getPixels(maskPixels, 0, w, 0, 0, w, h)
-        maskBitmap.recycle()
         val mask = BooleanArray(w * h) { ((maskPixels[it] ushr 24) and 0xFF) > 32 }
         if (!mask.any { it }) return
 
@@ -1228,12 +1411,13 @@ object ImageEditorEngine {
         bitmap.setPixels(filled, 0, w, left, top, w, h)
     }
 
-    private fun applySharpen(src: Bitmap, strength: Float): Bitmap {
+    private fun applySharpen(src: Bitmap, strength: Float, inPlace: Boolean = false): Bitmap {
         val w = src.width
         val h = src.height
-        if (w < 3 || h < 3) return src.copy(Bitmap.Config.ARGB_8888, true)
+        if (w < 3 || h < 3) return if (inPlace && src.isMutable) src else src.copy(Bitmap.Config.ARGB_8888, true)
         val k = (strength.coerceIn(0f, 1f) * 0.85f)
-        val outBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val mutateInPlace = inPlace && src.isMutable
+        val outBitmap = if (mutateInPlace) src else Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         try {
             var prevRow = IntArray(w)
             var currRow = IntArray(w)
@@ -1241,10 +1425,13 @@ object ImageEditorEngine {
             val outRow = IntArray(w)
 
             src.getPixels(prevRow, 0, w, 0, 0, w, 1)
-            outBitmap.setPixels(prevRow, 0, w, 0, 0, w, 1)
+            if (!mutateInPlace) {
+                outBitmap.setPixels(prevRow, 0, w, 0, 0, w, 1)
+            }
             src.getPixels(currRow, 0, w, 0, 1, w, 1)
 
             for (y in 1 until h - 1) {
+                // Read row y+1 BEFORE overwriting row y so in-place writes never corrupt neighbor reads.
                 src.getPixels(nextRow, 0, w, 0, y + 1, w, 1)
                 sharpenRow(prevRow, currRow, nextRow, outRow, w, k)
                 outBitmap.setPixels(outRow, 0, w, 0, y, w, 1)
@@ -1254,11 +1441,13 @@ object ImageEditorEngine {
                 currRow = nextRow
                 nextRow = recycled
             }
-            // Last row (currRow holds row h - 1) is copied unchanged.
-            outBitmap.setPixels(currRow, 0, w, 0, h - 1, w, 1)
+            if (!mutateInPlace) {
+                // Last row (currRow holds row h - 1) is copied unchanged.
+                outBitmap.setPixels(currRow, 0, w, 0, h - 1, w, 1)
+            }
             return outBitmap
         } catch (t: Throwable) {
-            if (!outBitmap.isRecycled) outBitmap.recycle()
+            if (!mutateInPlace && !outBitmap.isRecycled) outBitmap.recycle()
             throw t
         }
     }
@@ -1296,6 +1485,78 @@ object ImageEditorEngine {
         }
     }
 
+    /** Returns true when [file] appears to be an SVG vector document. */
+    fun isSvgFile(file: File): Boolean {
+        if (file.extension.equals("svg", ignoreCase = true) ||
+            file.extension.equals("svgz", ignoreCase = true)
+        ) return true
+        return runCatching {
+            file.inputStream().use { input ->
+                val buf = ByteArray(1024)
+                val read = input.read(buf)
+                if (read <= 0) return@runCatching false
+                String(buf, 0, read, Charsets.UTF_8).contains("<svg", ignoreCase = true)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun readSvgDimensions(file: File): Pair<Int, Int> {
+        return runCatching {
+            file.inputStream().use { input ->
+                val svg = com.caverock.androidsvg.SVG.getFromInputStream(input) ?: return@runCatching 1024 to 1024
+                val vb = svg.documentViewBox
+                val w = when {
+                    vb != null && vb.width() > 0f -> vb.width()
+                    svg.documentWidth > 0f -> svg.documentWidth
+                    else -> 1024f
+                }
+                val h = when {
+                    vb != null && vb.height() > 0f -> vb.height()
+                    svg.documentHeight > 0f -> svg.documentHeight
+                    else -> 1024f
+                }
+                w.roundToInt().coerceAtLeast(1) to h.roundToInt().coerceAtLeast(1)
+            }
+        }.getOrDefault(1024 to 1024)
+    }
+
+    private fun decodeSvgBitmap(file: File, maxDim: Int, minLongEdge: Int = 1024): Bitmap? {
+        return try {
+            val svg = file.inputStream().use { input ->
+                com.caverock.androidsvg.SVG.getFromInputStream(input)
+            } ?: return null
+            val vb = svg.documentViewBox
+            val rawW = when {
+                vb != null && vb.width() > 0f -> vb.width()
+                svg.documentWidth > 0f -> svg.documentWidth
+                else -> 1024f
+            }
+            val rawH = when {
+                vb != null && vb.height() > 0f -> vb.height()
+                svg.documentHeight > 0f -> svg.documentHeight
+                else -> 1024f
+            }
+            val baseMax = max(rawW, rawH).coerceAtLeast(1f)
+            val targetLongEdge = baseMax.coerceIn(minLongEdge.toFloat(), maxDim.toFloat())
+            val scale = targetLongEdge / baseMax
+            val outW = (rawW * scale).roundToInt().coerceIn(1, maxDim)
+            val outH = (rawH * scale).roundToInt().coerceIn(1, maxDim)
+
+            svg.setDocumentPreserveAspectRatio(com.caverock.androidsvg.PreserveAspectRatio.LETTERBOX)
+            svg.setDocumentWidth(outW.toFloat())
+            svg.setDocumentHeight(outH.toFloat())
+
+            val bitmap = Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            svg.renderToCanvas(canvas)
+            bitmap
+        } catch (_: OutOfMemoryError) {
+            null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun readExifOrientation(file: File): Int {
         return runCatching {
             ExifInterface(file.absolutePath).getAttributeInt(
@@ -1305,19 +1566,29 @@ object ImageEditorEngine {
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
     }
 
-    private fun decodeUprightBitmap(file: File, exifOrientation: Int, maxDim: Int): Bitmap? {
+    private fun decodeUprightBitmap(
+        file: File,
+        exifOrientation: Int,
+        maxDim: Int,
+        targetWidth: Int? = null,
+        targetHeight: Int? = null,
+        mutable: Boolean = false
+    ): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val rawMax = max(bounds.outWidth, bounds.outHeight)
-        if (rawMax <= 0) return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
-        var sample = 1
-        while (rawMax / sample > maxDim) {
-            sample *= 2
-        }
+        val sample = computeDecodeSampleSize(
+            rawWidth = bounds.outWidth,
+            rawHeight = bounds.outHeight,
+            maxDim = maxDim,
+            targetWidth = targetWidth,
+            targetHeight = targetHeight
+        )
         val opts = BitmapFactory.Options().apply {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
+            inMutable = mutable
         }
         val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
 
@@ -1333,9 +1604,16 @@ object ImageEditorEngine {
             ExifInterface.ORIENTATION_TRANSVERSE -> { m.postRotate(270f); m.postScale(-1f, 1f); needsTransform = true }
         }
         if (!needsTransform) return decoded
-        val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
-        if (upright !== decoded) decoded.recycle()
-        return upright
+        return try {
+            val upright = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, m, true)
+            if (upright !== decoded && !decoded.isRecycled) decoded.recycle()
+            // Avoid a redundant full-resolution copy solely for mutability on EXIF-rotated photos;
+            // downstream compositing/transforms already allocate mutable outputs only when needed.
+            upright
+        } catch (t: Throwable) {
+            if (!decoded.isRecycled) decoded.recycle()
+            throw t
+        }
     }
 
     // ---- Pure Kotlin 4x5 ColorMatrix helpers (testable on pure JVM without android.graphics.ColorMatrix) ----

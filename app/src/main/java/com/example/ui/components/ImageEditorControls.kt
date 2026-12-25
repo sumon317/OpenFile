@@ -8,9 +8,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,6 +53,7 @@ import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Vignette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -754,11 +758,13 @@ internal fun TextOverlayEditorDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ImageExportOptionsDialog(
     originalWidth: Int,
     originalHeight: Int,
     editState: ImageEditState,
+    isSvgSource: Boolean = false,
     canOverwriteOriginal: Boolean,
     isExporting: Boolean,
     onExport: (ImageExportOptions) -> Unit,
@@ -771,18 +777,26 @@ internal fun ImageExportOptionsDialog(
     var scalePercent by remember { mutableStateOf(100) }
     var overwriteOriginal by remember { mutableStateOf(false) }
 
-    val (outW, outH) = remember(originalWidth, originalHeight, editState, scalePercent) {
-        ImageEditorEngine.computeOutputDimensions(originalWidth, originalHeight, editState, scalePercent)
+    val (outW, outH) = remember(originalWidth, originalHeight, editState, scalePercent, isSvgSource) {
+        ImageEditorEngine.computeExportDimensions(originalWidth, originalHeight, editState, scalePercent, isSvgSource)
     }
-    var overrideMemoryGuard by remember(scalePercent, editState.backgroundRemoval) { mutableStateOf(false) }
-    val estimatedBytes = remember(outW, outH, editState) {
+    val hasTransformOrColor = editState.flipHorizontal || editState.flipVertical ||
+        editState.rotationQuarterTurns % 4 != 0 ||
+        kotlin.math.abs(editState.fineRotationDegrees) > 0.05f ||
+        !editState.cropRect.isFull ||
+        editState.filterPreset != ImageFilterPreset.ORIGINAL ||
+        kotlin.math.abs(editState.exposure) > 0.005f ||
+        kotlin.math.abs(editState.brightness) > 0.005f ||
+        kotlin.math.abs(editState.contrast) > 0.005f ||
+        kotlin.math.abs(editState.saturation) > 0.005f ||
+        kotlin.math.abs(editState.warmth) > 0.005f
+    val estimatedBytes = remember(outW, outH, editState, hasTransformOrColor) {
         com.example.core.image.BackgroundRemoverEngine.estimateExportWorkingSetBytes(
             width = outW,
             height = outH,
             hasBackgroundRemoval = editState.backgroundRemoval.enabled,
             hasBlurBackground = editState.backgroundRemoval.fillMode == com.example.core.image.BackgroundFillMode.BLUR_BG,
-            hasTransform = editState.flipHorizontal || editState.flipVertical ||
-                editState.rotationQuarterTurns % 4 != 0 || kotlin.math.abs(editState.fineRotationDegrees) > 0.05f
+            hasTransform = hasTransformOrColor
         )
     }
     val exceedsMemoryBudget = remember(estimatedBytes) {
@@ -794,13 +808,16 @@ internal fun ImageExportOptionsDialog(
             usedHeapBytes = used
         )
     }
-    val showMemoryWarning = exceedsMemoryBudget && !overrideMemoryGuard
+    val showMemoryWarning = exceedsMemoryBudget
 
     AlertDialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
         title = { Text("Save Edited Image", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "Output Resolution: $outW × $outH px",
                     style = MaterialTheme.typography.labelLarge,
@@ -812,10 +829,23 @@ internal fun ImageExportOptionsDialog(
                     Text("Format", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ImageExportFormat.entries.forEach { f ->
+                            val selected = format == f
                             FilterChip(
-                                selected = format == f,
+                                selected = selected,
                                 onClick = { format = f },
                                 label = { Text(f.label) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                    selectedBorderColor = Color.Transparent
+                                ),
                                 modifier = Modifier.testTag("export_format_${f.name.lowercase()}")
                             )
                         }
@@ -846,7 +876,12 @@ internal fun ImageExportOptionsDialog(
                         Slider(
                             value = quality,
                             onValueChange = { quality = it },
-                            valueRange = 50f..100f
+                            valueRange = 50f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            )
                         )
                     }
                 }
@@ -856,10 +891,23 @@ internal fun ImageExportOptionsDialog(
                     Text("Resize Scale", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(100, 75, 50, 25).forEach { pct ->
+                            val selected = scalePercent == pct
                             FilterChip(
-                                selected = scalePercent == pct,
+                                selected = selected,
                                 onClick = { scalePercent = pct },
                                 label = { Text("$pct%") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    labelColor = MaterialTheme.colorScheme.onSurface,
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                    selectedBorderColor = Color.Transparent
+                                ),
                                 modifier = Modifier.testTag("export_scale_$pct")
                             )
                         }
@@ -884,23 +932,23 @@ internal fun ImageExportOptionsDialog(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 listOf(75, 50, 25).filter { it < scalePercent }.forEach { lower ->
                                     TextButton(
                                         onClick = { scalePercent = lower },
-                                        modifier = Modifier.testTag("export_guard_scale_$lower")
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                                        modifier = Modifier
+                                            .height(34.dp)
+                                            .testTag("export_guard_scale_$lower")
                                     ) {
-                                        Text("Save at $lower%")
+                                        Text("Save at $lower%", style = MaterialTheme.typography.labelMedium)
                                     }
-                                }
-                                TextButton(
-                                    onClick = { overrideMemoryGuard = true },
-                                    modifier = Modifier.testTag("export_guard_try_anyway")
-                                ) {
-                                    Text("Try anyway")
                                 }
                             }
                         }
@@ -945,18 +993,14 @@ internal fun ImageExportOptionsDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (showMemoryWarning) {
-                        overrideMemoryGuard = true
-                    } else {
-                        onExport(
-                            ImageExportOptions(
-                                format = format,
-                                quality = quality.roundToInt(),
-                                scalePercent = scalePercent,
-                                overwriteOriginal = overwriteOriginal && canOverwriteOriginal
-                            )
+                    onExport(
+                        ImageExportOptions(
+                            format = format,
+                            quality = quality.roundToInt(),
+                            scalePercent = scalePercent,
+                            overwriteOriginal = overwriteOriginal && canOverwriteOriginal
                         )
-                    }
+                    )
                 },
                 enabled = !isExporting,
                 modifier = Modifier.testTag("export_confirm_save")

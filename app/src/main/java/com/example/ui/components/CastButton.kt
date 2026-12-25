@@ -53,6 +53,7 @@ import androidx.mediarouter.media.MediaRouter
 import com.example.core.cast.CastController
 import com.example.core.cast.CastRemoteState
 import com.example.core.model.FileReference
+import com.example.ui.theme.OpenFileDarkroomTheme
 import com.google.android.gms.cast.CastMediaControlIntent
 import com.google.android.gms.cast.framework.CastContext
 import kotlinx.coroutines.delay
@@ -69,6 +70,7 @@ fun CastToTvButton(
     file: FileReference,
     tint: Color = Color.White,
     containerColor: Color = Color(0xFF1E1F28),
+    onCastStarted: () -> Unit = {},
     onDialogVisibilityChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -103,6 +105,7 @@ fun CastToTvButton(
             CastController.castLocalFile(context, file)
                 .onSuccess {
                     connected = true
+                    onCastStarted()
                     Toast.makeText(context, "Casting ${file.displayName}", Toast.LENGTH_SHORT).show()
                 }
                 .onFailure { err ->
@@ -186,6 +189,7 @@ fun CastRemoteControlDialog(
         }
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = containerColor,
@@ -198,8 +202,12 @@ fun CastRemoteControlDialog(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val subtitle = listOfNotNull(
+                    remoteState.mediaTitle.ifBlank { currentFile.displayName }.takeIf { it.isNotBlank() },
+                    remoteState.mediaArtist.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
                 Text(
-                    text = remoteState.mediaTitle.ifBlank { currentFile.displayName },
+                    text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -291,6 +299,7 @@ fun CastRemoteControlDialog(
             }
         }
     )
+    }
 }
 
 private fun formatCastTime(ms: Long): String {
@@ -341,6 +350,7 @@ fun CastDevicePickerDialog(
         onDispose { router.removeCallback(callback) }
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = containerColor,
@@ -399,4 +409,5 @@ fun CastDevicePickerDialog(
             }
         }
     )
+    }
 }

@@ -661,7 +661,10 @@ class AppManagerEngine(
                 if (wildcard != null && !wildcard.equals(normalizedMime, ignoreCase = true)) {
                     add(wildcard)
                 }
-                if (normalizedMime != "*/*" && !normalizedMime.equals(APK_MIME_TYPE, ignoreCase = true)) {
+                if (normalizedMime != "*/*" &&
+                    !normalizedMime.equals(APK_MIME_TYPE, ignoreCase = true) &&
+                    !normalizedMime.equals("application/epub+zip", ignoreCase = true)
+                ) {
                     add("*/*")
                 }
             }
@@ -684,6 +687,10 @@ class AppManagerEngine(
                     externalMatches = resolved
                     break
                 }
+            }
+
+            if (normalizedMime.equals("application/epub+zip", ignoreCase = true) && externalMatches.isEmpty()) {
+                throw android.content.ActivityNotFoundException("No EPUB reader installed for $displayName")
             }
 
             // Rely on ClipData + FLAG_GRANT_READ_URI_PERMISSION on the launched Intent/chooser so

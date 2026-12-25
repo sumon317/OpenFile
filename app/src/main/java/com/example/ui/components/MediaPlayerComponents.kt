@@ -276,6 +276,7 @@ import com.example.core.model.FileCategory
 import com.example.core.media.MediaContainerSupport
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
+import com.example.ui.theme.OpenFileDarkroomTheme
 import com.example.ui.theme.PlayerOnDarkPrimary
 import com.example.ui.theme.AudioPurple
 import com.example.ui.theme.VideoCoral
@@ -1350,7 +1351,19 @@ fun AudioPlayerPreview(
                         )
                     }
                 }
-                CastToTvButton(file = file, tint = PlayerOnDarkPrimary, containerColor = Color(0xFF1E1F28).copy(alpha = audioSurfaceAlpha))
+                CastToTvButton(
+                    file = file,
+                    tint = PlayerOnDarkPrimary,
+                    containerColor = Color(0xFF1E1F28).copy(alpha = audioSurfaceAlpha),
+                    onCastStarted = {
+                        // Hand off playback cleanly to the TV receiver instead of playing on both phone and TV (#35).
+                        exoPlayer.pause()
+                        exoPlayer.playWhenReady = false
+                        isPlaying = false
+                        wasPlaying = false
+                        sendAudioServiceCommand(context, MediaPlaybackForegroundService.ACTION_PAUSE)
+                    }
+                )
                 Box {
                     IconButton(
                         onClick = { showMoreMenu = true },
@@ -3015,6 +3028,7 @@ private fun InPlayerMusicSettingsSheet(
 
     val sheetAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
     val sheetScrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -3406,6 +3420,7 @@ private fun InPlayerMusicSettingsSheet(
             }
             Spacer(modifier = Modifier.height(16.dp))
         }
+    }
     }
 }
 
@@ -4836,6 +4851,7 @@ fun VideoPlayerPreview(
         }
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -5329,6 +5345,7 @@ fun VideoPlayerPreview(
 
         // 5. Full On-Screen Controls Overlay (Hidden in PiP, Locked, or Error)
         val isCompactHeight = configuration.screenHeightDp < 450
+        val isNarrowWidth = configuration.screenWidthDp < 600
         AnimatedVisibility(
             visible = !isInPipMode && errorMessage == null && !isControlsLocked && showControls,
             enter = fadeIn(tween(180)),
@@ -5340,19 +5357,93 @@ fun VideoPlayerPreview(
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                // Top Overlay Bar: Back, Title, HW badge, Queue, Audio track, Subtitle, EQ
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .displayCutoutPadding()
-                        .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 2.dp else 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                // Top Overlay Bar: Single row on wide screens, two-row layout on narrow/portrait screens
+                val decoderBadge: @Composable () -> Unit = {
+                    Box(
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClickLabel = "Decoder mode ${decoderMode.code}") {
+                                showHwInfoDialog = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = when (decoderMode) {
+                                DecoderMode.HW -> Color.White.copy(alpha = 0.2f)
+                                DecoderMode.HW_PLUS -> VideoCoral.copy(alpha = 0.85f)
+                                DecoderMode.SW -> Color(0xFF7E57C2)
+                            }
+                        ) {
+                            Text(
+                                text = decoderMode.code,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = PlayerOnDarkPrimary,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                val topActionIcons: @Composable () -> Unit = {
+                    // Queue / Playlist Icon
+                    IconButton(onClick = { showPlaylistSheet = true }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
+                            contentDescription = "Playlist Queue",
+                            tint = PlayerOnDarkPrimary
+                        )
+                    }
+
+                    // Audio Track Selector
+                    IconButton(onClick = { showAudioTrackDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Audiotrack,
+                            contentDescription = "Audio Tracks",
+                            tint = PlayerOnDarkPrimary
+                        )
+                    }
+
+                    // Subtitles Selector
+                    IconButton(onClick = { showSubtitleSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.Subtitles,
+                            contentDescription = "Subtitles",
+                            tint = PlayerOnDarkPrimary
+                        )
+                    }
+
+                    // Studio Equalizer & Audio FX
+                    IconButton(onClick = { showEqualizerSheet = true }) {
+                        Icon(
+                            imageVector = Icons.Filled.GraphicEq,
+                            contentDescription = "Studio Equalizer & DSP",
+                            tint = PlayerOnDarkPrimary
+                        )
+                    }
+
+                    // Cast the current video to a TV (opens a device picker when none is connected)
+                    CastToTvButton(
+                        file = file,
+                        containerColor = Color(0xFF1E1E24).copy(alpha = videoSurfaceAlpha),
+                        onCastStarted = {
+                            exoPlayer?.pause()
+                            exoPlayer?.playWhenReady = false
+                            wasPlaying = false
+                            isPlaying = false
+                        },
+                        onDialogVisibilityChange = { open ->
+                            isCastDialogOpen = open
+                            if (open) showControls = true
+                        }
+                    )
+                }
+
+                val titleBlock: @Composable (Modifier) -> Unit = { rowModifier ->
                     Row(
-                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        modifier = rowModifier,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = { onDismiss?.invoke() }) {
@@ -5375,83 +5466,56 @@ fun VideoPlayerPreview(
                             Text(
                                 text = "${file.extension.uppercase()} • ${file.formattedSize}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.LightGray
+                                color = Color.LightGray,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
+                }
 
-                    // Top Action Icons (Horizontally scrollable on narrow screens so nothing clips)
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        // HW / HW+ / SW Decoder Mode Badge
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = when (decoderMode) {
-                                DecoderMode.HW -> Color.White.copy(alpha = 0.2f)
-                                DecoderMode.HW_PLUS -> VideoCoral.copy(alpha = 0.85f)
-                                DecoderMode.SW -> Color(0xFF7E57C2)
-                            },
-                            modifier = Modifier
-                                .clickable { showHwInfoDialog = true }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(horizontal = 12.dp, vertical = if (isCompactHeight) 2.dp else 6.dp)
+                ) {
+                    if (isNarrowWidth) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = decoderMode.code,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = PlayerOnDarkPrimary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
+                            titleBlock(Modifier.weight(1f).padding(end = 6.dp))
+                            decoderBadge()
                         }
-
-                        // Queue / Playlist Icon
-                        IconButton(onClick = { showPlaylistSheet = true }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.PlaylistPlay,
-                                contentDescription = "Playlist Queue",
-                                tint = PlayerOnDarkPrimary
-                            )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 2.dp, vertical = if (isCompactHeight) 0.dp else 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            topActionIcons()
                         }
-
-                        // Audio Track Selector
-                        IconButton(onClick = { showAudioTrackDialog = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.Audiotrack,
-                                contentDescription = "Audio Tracks",
-                                tint = PlayerOnDarkPrimary
-                            )
-                        }
-
-                        // Subtitles Selector
-                        IconButton(onClick = { showSubtitleSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.Subtitles,
-                                contentDescription = "Subtitles",
-                                tint = PlayerOnDarkPrimary
-                            )
-                        }
-
-                        // Studio Equalizer & Audio FX
-                        IconButton(onClick = { showEqualizerSheet = true }) {
-                            Icon(
-                                imageVector = Icons.Filled.GraphicEq,
-                                contentDescription = "Studio Equalizer & DSP",
-                                tint = PlayerOnDarkPrimary
-                            )
-                        }
-
-                        // Cast the current video to a TV (opens a device picker when none is connected)
-                        CastToTvButton(
-                            file = file,
-                            containerColor = Color(0xFF1E1E24).copy(alpha = videoSurfaceAlpha),
-                            onDialogVisibilityChange = { open ->
-                                isCastDialogOpen = open
-                                if (open) showControls = true
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            titleBlock(Modifier.weight(1f).padding(end = 6.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                decoderBadge()
+                                topActionIcons()
                             }
-                        )
+                        }
                     }
                 }
 
@@ -5632,8 +5696,15 @@ fun VideoPlayerPreview(
                                     containerColor = Color(0xFF1E1E24).copy(alpha = videoSurfaceAlpha)
                                 ) {
                                     listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { speed ->
+                                        val isCurrentSpeed = playbackSpeed == speed
                                         DropdownMenuItem(
-                                            text = { Text("${speed}x") },
+                                            text = {
+                                                Text(
+                                                    text = "${speed}x",
+                                                    color = if (isCurrentSpeed) VideoCoral else PlayerOnDarkPrimary,
+                                                    fontWeight = if (isCurrentSpeed) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
                                             onClick = {
                                                 playbackSpeed = speed
                                                 exoPlayer?.setPlaybackSpeed(speed)
@@ -6155,6 +6226,7 @@ fun VideoPlayerPreview(
             transparency = playerSheetTransparency
         )
     }
+    }
 }
 
 /**
@@ -6227,6 +6299,7 @@ private fun VideoSubtitleSheet(
 
     val subSurfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
     val subScrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -6528,6 +6601,7 @@ private fun VideoSubtitleSheet(
             Spacer(modifier = Modifier.height(16.dp))
         }
     }
+    }
 }
 
 /**
@@ -6556,6 +6630,7 @@ private fun VideoPlaylistSheet(
             runCatching { videoListState.scrollToItem((currentVideoIdx - 1).coerceAtLeast(0)) }
         }
     }
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -6690,6 +6765,7 @@ private fun VideoPlaylistSheet(
             }
         }
     }
+    }
 }
 
 /**
@@ -6734,6 +6810,7 @@ private fun AudioTrackSelectorDialog(
         tracksList
     }
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -6825,6 +6902,7 @@ private fun AudioTrackSelectorDialog(
         },
         containerColor = Color(0xFF22222A).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
     )
+    }
 }
 
 /**
@@ -6850,6 +6928,7 @@ private fun VideoDecoderSelectorDialog(
     } else "Auto"
     val codecText = videoFormat?.sampleMimeType ?: "MediaCodec / Hardware Accelerated"
 
+    OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -6964,5 +7043,6 @@ private fun VideoDecoderSelectorDialog(
         },
         containerColor = Color(0xFF22222A).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
     )
+    }
 }
 

@@ -73,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.image.BackgroundRemovalMode
 import com.example.core.image.BackgroundRemoverEngine
+import com.example.core.image.CompactMaskSnapshot
 import com.example.core.image.MaskBrushMode
 import com.example.core.image.CollagePhotoSource
 import com.example.core.image.CropAspectRatio
@@ -85,6 +86,7 @@ import com.example.core.image.NormalizedCropRect
 import com.example.core.image.SubjectAlphaMask
 import com.example.core.image.TextOverlayItem
 import com.example.core.model.FileReference
+import com.example.ui.theme.OpenFileDarkroomTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -137,7 +139,7 @@ fun ImageEditorScreen(
     // instead of being rebuilt for every pointer-move event.
     var maskRevision by remember(sourceFileRef, explicitLocalFile) { mutableIntStateOf(0) }
     var maskBrushSize by remember { mutableFloatStateOf(0.06f) }
-    var maskUndoStack by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<List<SubjectAlphaMask>>(emptyList()) }
+    var maskUndoStack by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<List<CompactMaskSnapshot>>(emptyList()) }
 
     var isComparingOriginal by remember { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
@@ -258,9 +260,11 @@ fun ImageEditorScreen(
     val canOverwriteOriginal = remember(sourceFileRef, loadedImage) {
         val local = resolveLocalBackingFile(sourceFileRef)
         local != null && local.exists() && local.parentFile?.canWrite() == true &&
-            !local.absolutePath.contains("/cache/")
+            !local.absolutePath.contains("/cache/") &&
+            !ImageEditorEngine.isSvgFile(local)
     }
 
+    OpenFileDarkroomTheme {
     Surface(
         modifier = Modifier
             .fillMaxSize()
@@ -441,10 +445,15 @@ fun ImageEditorScreen(
                             maskBrushRadiusFraction = maskBrushSize,
                             onMaskBrushStrokeStart = {
                                 val current = subjectMask ?: loadedImage?.previewBitmap?.let { bmp ->
-                                    SubjectAlphaMask.createFullForeground(bmp.width.coerceAtMost(768), bmp.height.coerceAtMost(768))
+                                    val maxD = 768
+                                    val scale = minOf(1f, maxD.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
+                                    SubjectAlphaMask.createFullForeground(
+                                        (bmp.width * scale).toInt().coerceAtLeast(1),
+                                        (bmp.height * scale).toInt().coerceAtLeast(1)
+                                    )
                                 }
                                 if (current != null) {
-                                    maskUndoStack = (maskUndoStack + current).takeLast(15)
+                                    maskUndoStack = (maskUndoStack + current.toCompactSnapshot()).takeLast(10)
                                     if (subjectMask == null) {
                                         subjectMask = current
                                     }
@@ -568,7 +577,8 @@ fun ImageEditorScreen(
                                             val prev = maskUndoStack.lastOrNull()
                                             if (prev != null) {
                                                 maskUndoStack = maskUndoStack.dropLast(1)
-                                                subjectMask = prev
+                                                subjectMask = prev.toSubjectAlphaMask()
+                                                maskRevision++
                                             }
                                         }
                                     )
@@ -823,6 +833,7 @@ fun ImageEditorScreen(
             originalWidth = exportLoaded.originalWidth,
             originalHeight = exportLoaded.originalHeight,
             editState = editState,
+            isSvgSource = ImageEditorEngine.isSvgFile(exportLoaded.sourceFile),
             canOverwriteOriginal = canOverwriteOriginal,
             isExporting = isExporting,
             onExport = { options -> triggerExport(options) },
@@ -914,5 +925,6 @@ fun ImageEditorScreen(
             },
             onDismiss = { collageInitialSources = null }
         )
+    }
     }
 }
