@@ -1,8 +1,10 @@
 package com.example.core.filesystem
 
+import android.Manifest
 import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,6 +13,7 @@ import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
+import androidx.core.content.ContextCompat
 import androidx.documentfile.provider.DocumentFile
 import com.example.core.model.FileCategory
 import com.example.core.model.FileReference
@@ -64,10 +67,25 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 Environment.isExternalStorageManager()
             } else {
-                val ext = Environment.getExternalStorageDirectory()
-                ext != null && ext.exists() && ext.canRead()
+                val hasRead = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+                val hasWrite = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                ) == PackageManager.PERMISSION_GRANTED
+                hasRead && hasWrite
             }
-        }.getOrDefault(true)
+        }.getOrDefault(false)
+    }
+
+    internal fun hasLegacyWritePermission(): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return true
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.WRITE_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED
     }
 
     fun invalidateRootCache() {
@@ -549,18 +567,31 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             // 3. Fallback: MediaStore delete (for photos, videos, audio, downloads)
             runCatching {
                 val contentUri = MediaStore.Files.getContentUri("external")
+                val absPath = file.absolutePath
+                val canonPath = runCatching { file.canonicalPath }.getOrNull()
+                val candidates = if (canonPath != null && canonPath != absPath) {
+                    arrayOf(absPath, canonPath)
+                } else {
+                    arrayOf(absPath)
+                }
+                val placeholders = candidates.joinToString(",") { "?" }
                 val deletedRows = context.contentResolver.delete(
                     contentUri,
-                    "${MediaStore.MediaColumns.DATA} = ?",
-                    arrayOf(file.absolutePath)
+                    "${MediaStore.MediaColumns.DATA} IN ($placeholders)",
+                    candidates
                 )
                 if (deletedRows > 0 && !file.exists()) {
                     return@runCatching true
                 }
             }
 
-            // 4. Verify whether file was deleted
+            // 4. Verify whether file was deleted and report an actionable reason
             if (file.exists()) {
+                if (!hasLegacyWritePermission()) {
+                    throw SecurityException(
+                        "Storage write permission is required to delete '${target.displayName}'. Enable Storage permission in App Settings."
+                    )
+                }
                 throw IOException("Unable to delete '${target.displayName}'. File is write-protected or requires SAF access on this storage.")
             }
             true
@@ -587,8 +618,9 @@ class LocalFileSystemProvider(private val context: Context) : VirtualFileSystemP
             return target.delete()
         }
         if (target.isDirectory) {
-            target.listFiles()?.forEach { child ->
-                deleteSafelyNoFollow(child)
+            val children = target.listFiles() ?: return false
+            for (child in children) {
+                if (!deleteSafelyNoFollow(child)) return false
             }
         }
         return target.delete()

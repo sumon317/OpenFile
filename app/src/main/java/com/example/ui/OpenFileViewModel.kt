@@ -322,8 +322,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun requestAllFilesAccessInSettings() {
+        val pkgUri = Uri.parse("package:${context.packageName}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val pkgUri = Uri.parse("package:${context.packageName}")
             val specificIntent = Intent(
                 android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                 pkgUri
@@ -341,6 +341,18 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 context.startActivity(fallbackIntent)
             }.onFailure { err ->
                 showStatus("Unable to open All Files Access settings: ${err.message}")
+            }
+        } else {
+            val appDetailsIntent = Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                pkgUri
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching {
+                context.startActivity(appDetailsIntent)
+            }.onFailure { err ->
+                showStatus("Unable to open Storage permission settings: ${err.message}")
             }
         }
     }

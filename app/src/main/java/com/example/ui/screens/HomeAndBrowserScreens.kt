@@ -276,7 +276,7 @@ fun HomeScreen(
     val allHomeTiles = remember(categoryCounts, bookmarks, remoteProfilesCount, ftpState.isRunning) {
         fun countLabel(cat: FileCategory, fallback: String): String {
             val c = categoryCounts[cat]
-            return if (c != null) "$c items" else fallback
+            return if (c != null) "$c ${if (c == 1) "item" else "items"}" else fallback
         }
         listOf(
             HomeTileSpec(
@@ -447,6 +447,7 @@ fun HomeScreen(
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        val isAndroid11Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Filled.Warning,
@@ -455,14 +456,18 @@ fun HomeScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Full File System Access Required",
+                                text = if (isAndroid11Plus) "Full File System Access Required" else "Storage Write Permission Required",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
                         }
                         Text(
-                            text = "Android hides non-media files (PDFs, ZIPs, APKs, Documents, and folders) unless 'All files access' is enabled. Grant access to see your complete file system.",
+                            text = if (isAndroid11Plus) {
+                                "Android hides non-media files (PDFs, ZIPs, APKs, Documents, and folders) unless 'All files access' is enabled. Grant access to see your complete file system."
+                            } else {
+                                "Grant Storage permission (read and write) so OpenFile can create, rename, move to Trash, and delete files on this device."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
@@ -472,7 +477,7 @@ fun HomeScreen(
                                 .fillMaxWidth()
                                 .testTag("grant_all_files_access_button")
                         ) {
-                            Text("Grant All Files Access")
+                            Text(if (isAndroid11Plus) "Grant All Files Access" else "Open Storage Permission Settings")
                         }
                     }
                 }
@@ -2238,8 +2243,13 @@ fun FileBrowserScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
+                        val isAndroid11Plus = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
                         Text(
-                            text = "Grant 'All files access' to view all non-media files & folders",
+                            text = if (isAndroid11Plus) {
+                                "Grant 'All files access' to view all non-media files & folders"
+                            } else {
+                                "Grant Storage permission to move to Trash, edit & delete files"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )

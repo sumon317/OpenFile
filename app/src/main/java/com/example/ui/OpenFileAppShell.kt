@@ -192,6 +192,9 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 add(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
+                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+                    add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                }
             }
         }
         runCatching { permissionsLauncher.launch(permsToRequest.toTypedArray()) }
@@ -1521,13 +1524,15 @@ private fun DestinationRouter(
                 onDeletePermanently = { item ->
                     scope.launch {
                         viewModel.transferEngine.permanentlyDeleteTrashItem(item)
-                        viewModel.showStatus("Permanently deleted '${item.displayName}'")
+                            .onSuccess { viewModel.showStatus("Permanently deleted '${item.displayName}'") }
+                            .onFailure { viewModel.showStatus(it.message ?: "Failed to delete '${item.displayName}'") }
                     }
                 },
                 onEmptyTrash = {
                     scope.launch {
                         viewModel.transferEngine.emptyTrash()
-                        viewModel.showStatus("Emptied Trash")
+                            .onSuccess { viewModel.showStatus("Emptied Trash") }
+                            .onFailure { viewModel.showStatus(it.message ?: "Failed to empty Trash") }
                     }
                 }
             )
