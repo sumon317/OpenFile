@@ -6302,6 +6302,7 @@ private fun VideoSubtitleSheet(
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
     val subFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else PlayerOnDarkPrimary
+    val subMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color.LightGray
     val subContainer = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF1E1E24)).copy(alpha = subSurfaceAlpha)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -6358,12 +6359,12 @@ private fun VideoSubtitleSheet(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Local & Embedded", color = if (selectedTab == 0) VideoCoral else Color.LightGray) }
+                    text = { Text("Local & Embedded", color = if (selectedTab == 0) VideoCoral else subMuted) }
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Online Search", color = if (selectedTab == 1) VideoCoral else Color.LightGray) }
+                    text = { Text("Online Search", color = if (selectedTab == 1) VideoCoral else subMuted) }
                 )
             }
 
@@ -6393,7 +6394,7 @@ private fun VideoSubtitleSheet(
                             .padding(vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Filled.Close, contentDescription = null, tint = subMuted, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(12.dp))
                         Text(
                             "Disable Subtitles (Off)",
@@ -6444,7 +6445,7 @@ private fun VideoSubtitleSheet(
                                 Icon(
                                     Icons.Filled.Subtitles,
                                     contentDescription = null,
-                                    tint = if (isSelected) VideoCoral else Color.LightGray,
+                                    tint = if (isSelected) VideoCoral else subMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -6487,7 +6488,7 @@ private fun VideoSubtitleSheet(
                                     .padding(vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Filled.FileDownload, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Filled.FileDownload, contentDescription = null, tint = subMuted, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Text(subFile.name, color = subFg, style = MaterialTheme.typography.bodyMedium)
                             }
@@ -6518,7 +6519,7 @@ private fun VideoSubtitleSheet(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
-                        label = { Text("Movie / Video Name", color = Color.LightGray) },
+                        label = { Text("Movie / Video Name", color = subMuted) },
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = Color.White,
                             unfocusedTextColor = Color.White,
@@ -6546,7 +6547,7 @@ private fun VideoSubtitleSheet(
                     }
                 } else if (searchMessage != null) {
                     Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                        Text(searchMessage!!, color = Color.LightGray, textAlign = TextAlign.Center)
+                        Text(searchMessage!!, color = subMuted, textAlign = TextAlign.Center)
                     }
                 } else {
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -6560,7 +6561,7 @@ private fun VideoSubtitleSheet(
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(sub.title, color = subFg, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${sub.language} • ${sub.format.uppercase()}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                                    Text("${sub.language} • ${sub.format.uppercase()}", color = subMuted, style = MaterialTheme.typography.labelSmall)
                                 }
 
                                 if (downloadingUrl == sub.downloadUrl) {
@@ -6741,7 +6742,7 @@ private fun VideoPlaylistSheet(
                                     } else {
                                         Text(
                                             text = "${idx + 1}",
-                                            color = plFg,
+                                            color = Color.White,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -6755,7 +6756,7 @@ private fun VideoPlaylistSheet(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.displayName,
-                                    color = if (isCurrent) VideoCoral else Color.White,
+                                    color = if (isCurrent) VideoCoral else plFg,
                                     fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
                                     style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 1,
@@ -6763,7 +6764,7 @@ private fun VideoPlaylistSheet(
                                 )
                                 Text(
                                     text = "${item.extension.uppercase()} • ${item.formattedSize}",
-                                    color = Color.LightGray,
+                                    color = plMuted,
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -6935,7 +6936,7 @@ private fun VideoDecoderSelectorDialog(
     val videoFormat = exoPlayer.videoFormat
     val resText = if (videoFormat != null && videoFormat.width > 0 && videoFormat.height > 0) {
         "${videoFormat.width} x ${videoFormat.height}"
-    } else "Resolution: Native"
+    } else "Native"
     val fpsText = if (videoFormat != null && videoFormat.frameRate > 0f) {
         "${videoFormat.frameRate.toInt()} fps"
     } else "Auto"
