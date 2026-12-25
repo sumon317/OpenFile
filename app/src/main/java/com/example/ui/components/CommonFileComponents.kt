@@ -2780,6 +2780,39 @@ fun FilePreviewScreen(
     var pdfOcrTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var pdfSelectTextTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var showDictionaryDialog by remember { mutableStateOf(false) }
+    var activeEpubTheme by remember(file.uriOrPath) { mutableStateOf(com.example.core.document.EpubReaderTheme.DAY) }
+    var activePdfTheme by remember(file.uriOrPath) { mutableStateOf(PdfReadingTheme.DAY) }
+
+    // Keep system status/nav bar icons legible when EPUB/PDF reader theme differs from global app theme
+    val isReaderThemeActive = isEpub || isPdf
+    val useLightReaderBars = when {
+        isEpub -> activeEpubTheme != com.example.core.document.EpubReaderTheme.NIGHT
+        isPdf -> activePdfTheme != PdfReadingTheme.NIGHT
+        else -> true
+    }
+    DisposableEffect(isReaderThemeActive, useLightReaderBars) {
+        val window = generateSequence(context) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>()
+            .firstOrNull()
+            ?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val prevLightStatus = controller?.isAppearanceLightStatusBars
+        val prevLightNav = controller?.isAppearanceLightNavigationBars
+        if (isReaderThemeActive && controller != null) {
+            runCatching {
+                controller.isAppearanceLightStatusBars = useLightReaderBars
+                controller.isAppearanceLightNavigationBars = useLightReaderBars
+            }
+        }
+        onDispose {
+            if (isReaderThemeActive && controller != null) {
+                runCatching {
+                    if (prevLightStatus != null) controller.isAppearanceLightStatusBars = prevLightStatus
+                    if (prevLightNav != null) controller.isAppearanceLightNavigationBars = prevLightNav
+                }
+            }
+        }
+    }
     var pendingDeleteFile by remember { mutableStateOf<FileReference?>(null) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<FileReference?>(null) }
@@ -2835,10 +2868,48 @@ fun FilePreviewScreen(
         }
     }
 
+    val readerBarBg = when {
+        isImageOrDarkMedia -> Color.Black.copy(alpha = 0.85f)
+        isEpub -> when (activeEpubTheme) {
+            com.example.core.document.EpubReaderTheme.DAY -> Color(0xFFFFFFFF)
+            com.example.core.document.EpubReaderTheme.WARM -> Color(0xFFF4EAD5)
+            com.example.core.document.EpubReaderTheme.NIGHT -> Color(0xFF1A1D26)
+        }
+        isPdf -> when (activePdfTheme) {
+            PdfReadingTheme.DAY -> MaterialTheme.colorScheme.surfaceContainer
+            PdfReadingTheme.SEPIA -> Color(0xFFECE0C8)
+            PdfReadingTheme.NIGHT -> Color(0xFF121212)
+        }
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val readerBarFg = when {
+        isImageOrDarkMedia -> Color.White
+        isEpub -> when (activeEpubTheme) {
+            com.example.core.document.EpubReaderTheme.DAY -> Color(0xFF1E222A)
+            com.example.core.document.EpubReaderTheme.WARM -> Color(0xFF3E2F1C)
+            com.example.core.document.EpubReaderTheme.NIGHT -> Color(0xFFE6E9F0)
+        }
+        isPdf -> when (activePdfTheme) {
+            PdfReadingTheme.DAY -> MaterialTheme.colorScheme.onSurface
+            PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
+            PdfReadingTheme.NIGHT -> Color(0xFFE6E9F0)
+        }
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    val readerDividerColor = when {
+        isEpub || isPdf -> readerBarFg.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.outlineVariant
+    }
+    val previewRootBg = when {
+        isImageOrDarkMedia -> Color.Black
+        isEpub || isPdf -> readerBarBg
+        else -> MaterialTheme.colorScheme.background
+    }
+
     val viewerContent: @Composable () -> Unit = {
     Surface(
         modifier = Modifier.fillMaxSize(),
-        color = if (isImageOrDarkMedia) Color.Black else MaterialTheme.colorScheme.background
+        color = previewRootBg
     ) {
         Column(
             modifier = Modifier
@@ -2869,20 +2940,20 @@ fun FilePreviewScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface
+                                    tint = readerBarFg
                                 )
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = if (isImageOrDarkMedia) Color.Black.copy(alpha = 0.85f) else MaterialTheme.colorScheme.surfaceContainer,
-                            titleContentColor = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface,
-                            navigationIconContentColor = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.onSurface,
-                            actionIconContentColor = if (isImageOrDarkMedia) Color.White else MaterialTheme.colorScheme.primary
+                            containerColor = readerBarBg,
+                            titleContentColor = readerBarFg,
+                            navigationIconContentColor = readerBarFg,
+                            actionIconContentColor = if (isImageOrDarkMedia || isEpub || isPdf) readerBarFg else MaterialTheme.colorScheme.primary
                         )
                     )
 
                     if (!isImageOrDarkMedia) {
-                        HorizontalDivider()
+                        HorizontalDivider(color = readerDividerColor)
                     }
                 }
             }
@@ -2939,7 +3010,8 @@ fun FilePreviewScreen(
                             onOpenMore = { showMoreSheet = true },
                             onOpenDictionary = if (dictionaryEngine != null) {
                                 { showDictionaryDialog = true }
-                            } else null
+                            } else null,
+                            onReadingThemeChanged = { activePdfTheme = it }
                         )
                     }
                     isEpub -> {
@@ -2947,7 +3019,8 @@ fun FilePreviewScreen(
                             file = file,
                             isBarsVisible = !isViewerImmersive,
                             onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
-                            onOpenExternal = { onOpenExternal(file) }
+                            onOpenExternal = { onOpenExternal(file) },
+                            onReaderThemeChanged = { activeEpubTheme = it }
                         )
                     }
                     isDocx -> {

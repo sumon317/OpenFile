@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -393,10 +394,12 @@ private fun FtpServerControlTab(
     ) {
         // Collapsible Unencrypted FTP Security Warning Banner (collapsed by default)
         item {
+            val isDarkNoticeBg = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val noticeAccent = if (isDarkNoticeBg) FolderAmber else Color(0xFF9A5B00)
             Card(
                 onClick = { isNoticeExpanded = !isNoticeExpanded },
                 colors = CardDefaults.cardColors(
-                    containerColor = FolderAmber.copy(alpha = 0.14f)
+                    containerColor = if (isDarkNoticeBg) FolderAmber.copy(alpha = 0.14f) else Color(0xFFFFF3DC)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -419,7 +422,7 @@ private fun FtpServerControlTab(
                             Icon(
                                 imageVector = Icons.Filled.Warning,
                                 contentDescription = null,
-                                tint = FolderAmber,
+                                tint = noticeAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -427,7 +430,7 @@ private fun FtpServerControlTab(
                                 text = "Security Notice",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = FolderAmber
+                                color = noticeAccent
                             )
                         }
                         IconButton(
@@ -439,7 +442,7 @@ private fun FtpServerControlTab(
                             Icon(
                                 imageVector = if (isNoticeExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                                 contentDescription = if (isNoticeExpanded) "Collapse security notice" else "Expand security notice",
-                                tint = FolderAmber
+                                tint = noticeAccent
                             )
                         }
                     }

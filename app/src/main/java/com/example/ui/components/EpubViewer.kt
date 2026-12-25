@@ -139,6 +139,7 @@ fun EpubDocumentViewer(
     isBarsVisible: Boolean = true,
     onToggleImmersive: (() -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
+    onReaderThemeChanged: ((EpubReaderTheme) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -153,6 +154,10 @@ fun EpubDocumentViewer(
     var showTocSheet by remember { mutableStateOf(false) }
     var pendingRestoreScrollRatio by remember(file.uriOrPath) { mutableStateOf(saved.scrollRatio) }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
+
+    LaunchedEffect(readerTheme) {
+        onReaderThemeChanged?.invoke(readerTheme)
+    }
 
     LaunchedEffect(file.uriOrPath) {
         isLoadingBook = true
@@ -461,9 +466,33 @@ fun EpubDocumentViewer(
 
     if (showTocSheet && book != null) {
         val loadedBook = book!!
+        val tocBg = when (readerTheme) {
+            EpubReaderTheme.DAY -> Color(0xFFFFFFFF)
+            EpubReaderTheme.WARM -> Color(0xFFF4EAD5)
+            EpubReaderTheme.NIGHT -> Color(0xFF1A1D26)
+        }
+        val tocFg = when (readerTheme) {
+            EpubReaderTheme.DAY -> Color(0xFF1E222A)
+            EpubReaderTheme.WARM -> Color(0xFF3E2F1C)
+            EpubReaderTheme.NIGHT -> Color(0xFFE6E9F0)
+        }
+        val tocMuted = tocFg.copy(alpha = 0.68f)
+        val tocAccent = when (readerTheme) {
+            EpubReaderTheme.DAY -> Color(0xFF1F5BB0)
+            EpubReaderTheme.WARM -> Color(0xFF8D532D)
+            EpubReaderTheme.NIGHT -> Color(0xFF90CAF9)
+        }
+        val tocHighlight = when (readerTheme) {
+            EpubReaderTheme.DAY -> Color(0x1A1F5BB0)
+            EpubReaderTheme.WARM -> Color(0x228D532D)
+            EpubReaderTheme.NIGHT -> Color(0x2690CAF9)
+        }
+        val tocDivider = tocFg.copy(alpha = 0.14f)
         ModalBottomSheet(
             onDismissRequest = { showTocSheet = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = tocBg,
+            contentColor = tocFg,
             modifier = Modifier.testTag("epub_toc_sheet")
         ) {
             Column(
@@ -476,6 +505,7 @@ fun EpubDocumentViewer(
                     text = loadedBook.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
+                    color = tocFg,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -483,11 +513,11 @@ fun EpubDocumentViewer(
                     Text(
                         text = loadedBook.author,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = tocMuted
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                HorizontalDivider()
+                HorizontalDivider(color = tocDivider)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -505,7 +535,7 @@ fun EpubDocumentViewer(
                                     showTocSheet = false
                                 }
                                 .background(
-                                    if (isCurrent) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                    if (isCurrent) tocHighlight
                                     else Color.Transparent
                                 )
                                 .padding(horizontal = 12.dp, vertical = 12.dp),
@@ -515,7 +545,7 @@ fun EpubDocumentViewer(
                                 text = "${chap.index + 1}. ${chap.title}",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                color = if (isCurrent) tocAccent else tocFg,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)

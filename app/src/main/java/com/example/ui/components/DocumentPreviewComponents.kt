@@ -1808,7 +1808,8 @@ fun PdfDocumentViewer(
     selectTextTriggerNonce: Int = 0,
     onOpenMore: (() -> Unit)? = null,
     onOpenDictionary: (() -> Unit)? = null,
-    onShare: (() -> Unit)? = null
+    onShare: (() -> Unit)? = null,
+    onReadingThemeChanged: ((PdfReadingTheme) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1823,6 +1824,9 @@ fun PdfDocumentViewer(
     var reloadNonce by remember(file.uriOrPath) { mutableIntStateOf(0) }
     var showJumpDialog by remember { mutableStateOf(false) }
     var readingTheme by rememberSaveable { mutableStateOf(PdfReadingTheme.DAY) }
+    LaunchedEffect(readingTheme) {
+        onReadingThemeChanged?.invoke(readingTheme)
+    }
 
     // Page-wise zoom (PGZ ON) vs Whole-PDF zoom (PGZ OFF)
     val pageTransforms = remember(file.uriOrPath) { mutableStateMapOf<Int, PdfPageTransform>() }
