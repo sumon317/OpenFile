@@ -24,6 +24,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -57,9 +59,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.media.AudioTagEditor
+import com.example.core.media.AudioTagPatch
 import com.example.core.media.MediaSummaryKind
 import com.example.core.media.MultiItemSummary
 import com.example.core.media.MultiMediaSummaryEngine
+import com.example.core.media.VideoAudioExtractor
 import com.example.core.model.FileReference
 import com.example.ui.theme.AudioPurple
 import com.example.ui.theme.VideoCoral
@@ -239,12 +244,41 @@ fun AudioToolsBottomSheet(
     onOpenSummary: (List<FileReference>) -> Unit,
     onOpenExternal: (List<FileReference>) -> Unit,
     onPlaylistSaved: (File) -> Unit,
+    onTagsUpdated: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showBatchTagDialog by remember { mutableStateOf(false) }
+
+    if (showBatchTagDialog) {
+        BatchEditAudioTagsDialog(
+            selectedAudio = selectedAudio,
+            onDismiss = { showBatchTagDialog = false },
+            onApply = { patch ->
+                showBatchTagDialog = false
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        val localFiles = selectedAudio.mapNotNull { ref ->
+                            val path = ref.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: ref.uriOrPath
+                            File(path).takeIf { it.exists() && it.isFile }
+                        }
+                        AudioTagEditor.applyBatchPatch(localFiles, patch)
+                    }
+                    val parts = buildList {
+                        if (result.updatedCount > 0) add("Updated ${result.updatedCount} MP3 file(s)")
+                        if (result.skippedUnsupported > 0) add("skipped ${result.skippedUnsupported} non-MP3")
+                        if (result.failedFiles.isNotEmpty()) add("failed ${result.failedFiles.size}")
+                    }
+                    onDismiss()
+                    onTagsUpdated(parts.joinToString(", ").ifBlank { "No tags updated" })
+                }
+            }
+        )
+        return
+    }
 
     if (showPlaylistDialog) {
         val defaultName = remember {
@@ -358,20 +392,120 @@ fun AudioToolsBottomSheet(
                 )
             }
 
-            MediaStudioActionCard(
-                icon = Icons.AutoMirrored.Filled.OpenInNew,
-                title = "Open in External Player",
-                subtitle = "Send first track via system chooser",
-                accentColor = MaterialTheme.colorScheme.secondary,
-                testTag = "audio_tool_external",
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    onDismiss()
-                    onOpenExternal(selectedAudio)
-                }
-            )
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MediaStudioActionCard(
+                    icon = Icons.Filled.Edit,
+                    title = "Batch Edit Tags",
+                    subtitle = "Artist, album, genre, year",
+                    accentColor = Color(0xFF5C6BC0),
+                    testTag = "audio_tool_edit_tags",
+                    modifier = Modifier.weight(1f),
+                    onClick = { showBatchTagDialog = true }
+                )
+                MediaStudioActionCard(
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    title = "External Player",
+                    subtitle = "Open via system chooser",
+                    accentColor = MaterialTheme.colorScheme.secondary,
+                    testTag = "audio_tool_external",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onDismiss()
+                        onOpenExternal(selectedAudio)
+                    }
+                )
+            }
         }
     }
+}
+
+@Composable
+private fun BatchEditAudioTagsDialog(
+    selectedAudio: List<FileReference>,
+    onApply: (AudioTagPatch) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var artist by remember { mutableStateOf("") }
+    var album by remember { mutableStateOf("") }
+    var genre by remember { mutableStateOf("") }
+    var year by remember { mutableStateOf("") }
+    val mp3Count = remember(selectedAudio) {
+        selectedAudio.count { it.extension.equals("mp3", ignoreCase = true) }
+    }
+    val hasInput = listOf(artist, album, genre, year).any { it.isNotBlank() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Batch Edit Audio Tags") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = if (mp3Count == selectedAudio.size) {
+                        "Updates $mp3Count MP3 file(s). Leave a field blank to keep each file's existing value. Cover art & titles are preserved."
+                    } else {
+                        "Supports ID3v2.3 tags on MP3 ($mp3Count of ${selectedAudio.size} selected). Non-MP3 files are skipped safely."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = artist,
+                    onValueChange = { artist = it },
+                    label = { Text("Artist (keep existing if blank)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("batch_tag_artist")
+                )
+                OutlinedTextField(
+                    value = album,
+                    onValueChange = { album = it },
+                    label = { Text("Album") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("batch_tag_album")
+                )
+                OutlinedTextField(
+                    value = genre,
+                    onValueChange = { genre = it },
+                    label = { Text("Genre") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("batch_tag_genre")
+                )
+                OutlinedTextField(
+                    value = year,
+                    onValueChange = { year = it.filter { ch -> ch.isDigit() }.take(4) },
+                    label = { Text("Year") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("batch_tag_year")
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = hasInput && mp3Count > 0,
+                onClick = {
+                    onApply(
+                        AudioTagPatch(
+                            artist = artist.takeIf { it.isNotBlank() },
+                            album = album.takeIf { it.isNotBlank() },
+                            genre = genre.takeIf { it.isNotBlank() },
+                            year = year.takeIf { it.isNotBlank() }
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("batch_tag_save_button")
+            ) {
+                Text("Apply Tags")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 /**
@@ -383,6 +517,8 @@ fun VideoToolsBottomSheet(
     selectedVideos: List<FileReference>,
     outputDirectory: File?,
     onPlayInSequence: (List<FileReference>) -> Unit,
+    onAddToQueue: (List<FileReference>) -> Unit = {},
+    onAudioExtracted: (List<File>, String) -> Unit = { _, _ -> },
     onOpenSummary: (List<FileReference>) -> Unit,
     onHideWithNoMedia: (List<FileReference>) -> Unit,
     onOpenExternal: (List<FileReference>) -> Unit,
@@ -393,6 +529,7 @@ fun VideoToolsBottomSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var isExtractingAudio by remember { mutableStateOf(false) }
 
     if (showPlaylistDialog) {
         val defaultName = remember {
@@ -463,6 +600,58 @@ fun VideoToolsBottomSheet(
                     onClick = {
                         onDismiss()
                         onPlayInSequence(selectedVideos)
+                    }
+                )
+                MediaStudioActionCard(
+                    icon = Icons.AutoMirrored.Filled.QueueMusic,
+                    title = "Add to Queue",
+                    subtitle = "Append to video queue",
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    testTag = "video_tool_add_to_queue",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        onDismiss()
+                        onAddToQueue(selectedVideos)
+                    }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MediaStudioActionCard(
+                    icon = Icons.Filled.AudioFile,
+                    title = if (isExtractingAudio) "Extracting…" else "Extract Audio",
+                    subtitle = "Lossless .m4a / .ogg copy",
+                    accentColor = AudioPurple,
+                    testTag = "video_tool_extract_audio",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (isExtractingAudio) return@MediaStudioActionCard
+                        isExtractingAudio = true
+                        scope.launch {
+                            val res = VideoAudioExtractor.extractBatch(
+                                context = context,
+                                videos = selectedVideos,
+                                outputDirectory = outputDirectory
+                            )
+                            isExtractingAudio = false
+                            val summaryParts = buildList {
+                                if (res.createdFiles.isNotEmpty()) {
+                                    add("Extracted ${res.createdFiles.size} audio track(s)")
+                                }
+                                if (res.skippedNames.isNotEmpty()) {
+                                    add("skipped ${res.skippedNames.size} unsupported")
+                                }
+                                if (res.errors.isNotEmpty()) {
+                                    add("failed ${res.errors.size}")
+                                }
+                            }
+                            val message = summaryParts.joinToString(", ").ifBlank { "No audio extracted" }
+                            onDismiss()
+                            onAudioExtracted(res.createdFiles, message)
+                        }
                     }
                 )
                 MediaStudioActionCard(

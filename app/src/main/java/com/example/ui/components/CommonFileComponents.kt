@@ -2658,6 +2658,7 @@ fun FilePreviewScreen(
     state: FilePreviewState,
     musicSettings: MusicPlayerCustomSettings = MusicPlayerCustomSettings(),
     translucentQueueSheets: Boolean = true,
+    followGlobalThemeInPlayers: Boolean = false,
     playerSheetTransparency: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_TRANSPARENCY,
     onPlayerSheetTransparencyChange: ((Float) -> Unit)? = null,
     animationSpeed: Float = com.example.core.datastore.PlayerUiTuning.DEFAULT_ANIMATION_SPEED,
@@ -2706,6 +2707,7 @@ fun FilePreviewScreen(
         "application/acrobat",
         "application/vnd.pdf"
     )
+    val isEpub = ext == "epub" || mime == "application/epub+zip"
     val isImage = ext in FileCategory.IMAGES.extensions ||
         mime.startsWith("image/") ||
         state.archiveContext != null
@@ -2727,8 +2729,9 @@ fun FilePreviewScreen(
     val isCbz = ext in setOf("cbz", "cbr")
     val isMarkdown = ext in setOf("md", "markdown") || mime == "text/markdown"
     val isMedia = isAudio || isVideo
-    val isImageOrDarkMedia = isImage || isVideo || isAudio || isCbz
-    val isPlainTextLike = !isPdf && !isImage && !isAudio && !isVideo && !isDocx && !isPptx && !isSpreadsheet && !isCbz && !isMarkdown
+    val useDarkroomForPreview = isImage || isCbz || (isMedia && !followGlobalThemeInPlayers)
+    val isImageOrDarkMedia = useDarkroomForPreview
+    val isPlainTextLike = !isPdf && !isEpub && !isImage && !isAudio && !isVideo && !isDocx && !isPptx && !isSpreadsheet && !isCbz && !isMarkdown
 
     val currentMediaIndex = state.siblingMedia.indexOfFirst { it.matchesMedia(file) }.let {
         if (it >= 0) it else state.initialMediaIndex.coerceIn(0, (state.siblingMedia.size - 1).coerceAtLeast(0))
@@ -2888,7 +2891,7 @@ fun FilePreviewScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(if (isImage || isVideo || isAudio || isCbz || isPdf || isDocx || isMarkdown) 0.dp else 12.dp)
+                    .padding(if (isImage || isVideo || isAudio || isCbz || isPdf || isEpub || isDocx || isMarkdown) 0.dp else 12.dp)
             ) {
                 when {
                     isImage -> {
@@ -2937,6 +2940,14 @@ fun FilePreviewScreen(
                             onOpenDictionary = if (dictionaryEngine != null) {
                                 { showDictionaryDialog = true }
                             } else null
+                        )
+                    }
+                    isEpub -> {
+                        EpubDocumentViewer(
+                            file = file,
+                            isBarsVisible = !isViewerImmersive,
+                            onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
+                            onOpenExternal = { onOpenExternal(file) }
                         )
                     }
                     isDocx -> {
@@ -3044,7 +3055,7 @@ fun FilePreviewScreen(
                 }
             }
 
-            if (!isMedia && !isImage && !isPdf) {
+            if (!isMedia && !isImage && !isPdf && !isEpub) {
                 ViewerFloatingPillBar(
                     visible = (!isViewerImmersive || isTextEditing) && !isTextSelectionActive,
                     dark = isImageOrDarkMedia,
@@ -3421,12 +3432,20 @@ fun FilePreviewScreen(
     }
     }
 
-    if (isImageOrDarkMedia) {
-        OpenFileDarkroomTheme(forceSystemBarsDark = !isMedia || !keepSystemStatusBarUntouched) {
-            viewerContent()
+    if (useDarkroomForPreview) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.example.ui.theme.LocalForceDarkroomTheme provides true
+        ) {
+            OpenFileDarkroomTheme(forceSystemBarsDark = !isMedia || !keepSystemStatusBarUntouched) {
+                viewerContent()
+            }
         }
     } else {
-        viewerContent()
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.example.ui.theme.LocalForceDarkroomTheme provides false
+        ) {
+            viewerContent()
+        }
     }
 }
 

@@ -1232,6 +1232,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     private val _selectionSummaryTargets = MutableStateFlow<List<FileReference>?>(null)
     val selectionSummaryTargets: StateFlow<List<FileReference>?> = _selectionSummaryTargets.asStateFlow()
 
+    private val _pendingVideoQueue = MutableStateFlow<List<FileReference>>(emptyList())
+    val pendingVideoQueue: StateFlow<List<FileReference>> = _pendingVideoQueue.asStateFlow()
+
     @Volatile
     private var pendingBrowserApkInstall: FileReference? = null
 
@@ -2365,7 +2368,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         val mime = item.mimeType.lowercase()
         val builtInDocumentExtensions = setOf(
             "docx", "doc", "pptx", "ppt", "xlsx", "xls", "odt", "ods", "odp", "odf",
-            "pdf", "cbz", "cbr", "md", "markdown",
+            "pdf", "epub", "cbz", "cbr", "md", "markdown",
             "txt", "log", "ini", "conf", "kt", "java", "py", "js", "ts", "sh",
             "yaml", "yml", "json", "xml", "html", "htm", "csv", "tsv", "c", "cpp", "h",
             "hpp", "rs", "go", "rb", "php", "sql", "gradle", "properties", "toml"
@@ -2389,7 +2392,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             "application/xml",
             "application/csv",
             "application/x-cbz",
-            "application/x-cbr"
+            "application/x-cbr",
+            "application/epub+zip"
         )
         return ext in builtInDocumentExtensions || mime in builtInDocumentMimes || mime.startsWith("text/")
     }
@@ -2561,15 +2565,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // 6. EPUB books: safe external-reader chooser with clear message if none installed (#40 Phase 2)
-        if (item.extension.equals("epub", ignoreCase = true) ||
-            item.mimeType.equals("application/epub+zip", ignoreCase = true)
-        ) {
-            openWithExternalApp(item, forceChooser = true, fallbackToBuiltInPreview = false)
-            return
-        }
-
-        // 7. For Remote Network files (FTP/SFTP/SMB), show built-in preview
+        // 6. For Remote Network files (FTP/SFTP/SMB), show built-in preview
         if (item.providerType != ProviderType.LOCAL && item.providerType != ProviderType.MEDIA_STORE && item.providerType != ProviderType.SAF) {
             openBuiltInPreview(item)
             return
@@ -2912,12 +2908,55 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         if (mediaPlaybackController.isPlaying.value) {
             mediaPlaybackController.pause()
         }
+        val combined = (videos + _pendingVideoQueue.value).distinctBy { it.uriOrPath }
+        _pendingVideoQueue.value = emptyList()
         _previewState.value = FilePreviewState(
-            currentFile = videos.first(),
-            siblingMedia = videos,
+            currentFile = combined.first(),
+            siblingMedia = combined,
             initialMediaIndex = 0
         )
-        _previewFile.value = videos.first()
+        _previewFile.value = combined.first()
+    }
+
+    fun enqueueSelectedVideos(videos: List<FileReference>) {
+        if (videos.isEmpty()) return
+        clearSelection()
+        val activePreview = _previewState.value
+        if (activePreview != null && isVideoItem(activePreview.currentFile)) {
+            val existingKeys = activePreview.siblingMedia.map { it.uriOrPath }.toHashSet()
+            val added = videos.filter { it.uriOrPath !in existingKeys }
+            if (added.isNotEmpty()) {
+                _previewState.value = activePreview.copy(siblingMedia = activePreview.siblingMedia + added)
+            }
+            showStatus(
+                if (added.isNotEmpty()) "Added ${added.size} video(s) to video queue"
+                else "Selected video(s) are already in the queue"
+            )
+            return
+        }
+        val existingKeys = _pendingVideoQueue.value.map { it.uriOrPath }.toHashSet()
+        val added = videos.filter { it.uriOrPath !in existingKeys }
+        if (added.isNotEmpty()) {
+            _pendingVideoQueue.value = _pendingVideoQueue.value + added
+        }
+        showStatus(
+            if (added.isNotEmpty()) "Queued ${added.size} video(s) (${_pendingVideoQueue.value.size} total)"
+            else "Selected video(s) are already queued"
+        )
+    }
+
+    fun onAudioTagsUpdated(summary: String) {
+        clearSelection()
+        refreshCurrentDirectory()
+        showStatus(summary)
+    }
+
+    fun onAudioExtracted(files: List<File>, summary: String) {
+        clearSelection()
+        if (files.isNotEmpty()) {
+            refreshCurrentDirectory()
+        }
+        showStatus(summary)
     }
 
     fun hideContainingFoldersWithNoMedia(items: List<FileReference>) {
@@ -5427,6 +5466,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     fun setTranslucentQueueSheets(enabled: Boolean) {
         _settings.value = _settings.value.copy(translucentQueueSheets = enabled)
         viewModelScope.launch { settingsStore.setTranslucentQueueSheets(enabled) }
+    }
+
+    fun setFollowGlobalThemeInPlayers(enabled: Boolean) {
+        _settings.value = _settings.value.copy(followGlobalThemeInPlayers = enabled)
+        viewModelScope.launch { settingsStore.setFollowGlobalThemeInPlayers(enabled) }
     }
 
     fun setPlayerSheetTransparency(transparency: Float) {

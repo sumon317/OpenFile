@@ -190,9 +190,10 @@ fun CastRemoteControlDialog(
     }
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobalRemote = !com.example.ui.theme.LocalForceDarkroomTheme.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = containerColor,
+        containerColor = if (followGlobalRemote) MaterialTheme.colorScheme.surfaceContainerHigh else containerColor,
         title = {
             Column {
                 Text(
@@ -351,9 +352,13 @@ fun CastDevicePickerDialog(
     }
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val resolvedContainer = if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else containerColor
+    val titleColor = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
+    val bodyMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFB4B8C8)
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = containerColor,
+        containerColor = resolvedContainer,
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
         },
@@ -364,7 +369,7 @@ fun CastDevicePickerDialog(
                 Text("Rescan")
             }
         },
-        title = { Text("Cast to TV", color = Color.White, fontWeight = FontWeight.Bold) },
+        title = { Text("Cast to TV", color = titleColor, fontWeight = FontWeight.Bold) },
         text = {
             if (routes.isEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -374,12 +379,12 @@ fun CastDevicePickerDialog(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(10.dp))
-                        Text("Searching for Cast devices…", style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                        Text("Searching for Cast devices…", style = MaterialTheme.typography.bodyMedium, color = titleColor)
                     }
                     Text(
                         "Make sure your TV or Chromecast is powered on and connected to the same Wi-Fi network.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB4B8C8)
+                        color = bodyMuted
                     )
                 }
             } else {
@@ -394,13 +399,13 @@ fun CastDevicePickerDialog(
                                 }
                                 .padding(vertical = 10.dp)
                         ) {
-                            Text(route.name ?: "Unknown device", style = MaterialTheme.typography.bodyMedium, color = Color.White, fontWeight = FontWeight.Medium)
+                            Text(route.name ?: "Unknown device", style = MaterialTheme.typography.bodyMedium, color = titleColor, fontWeight = FontWeight.Medium)
                             val description = route.description
                             if (!description.isNullOrBlank()) {
                                 Text(
                                     description,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFB4B8C8)
+                                    color = bodyMuted
                                 )
                             }
                         }

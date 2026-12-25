@@ -839,11 +839,22 @@ private val LocalDarkroomColorScheme = staticCompositionLocalOf<ColorScheme> {
     DarkColorScheme.withDarkroomSurfaces()
 }
 
+/**
+ * When false (e.g., user enabled "Follow Global Theme in Media Players" for Audio/Video),
+ * [OpenFileDarkroomTheme] becomes a transparent pass-through so all nested player sheets,
+ * dialogs, and menus follow the app's global theme instead of forcing darkroom colors (#36).
+ */
+val LocalForceDarkroomTheme = staticCompositionLocalOf { true }
+
 @Composable
 fun OpenFileDarkroomTheme(
     forceSystemBarsDark: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    if (!LocalForceDarkroomTheme.current) {
+        content()
+        return
+    }
     val darkroomScheme = LocalDarkroomColorScheme.current
     val view = LocalView.current
     if (forceSystemBarsDark && !view.isInEditMode) {

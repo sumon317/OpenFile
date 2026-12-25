@@ -108,12 +108,15 @@ fun EqualizerStudioSheet(
     val scrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val eqBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF14161B)).copy(alpha = surfaceAlpha)
+    val eqFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF14161B).copy(alpha = surfaceAlpha),
+        containerColor = eqBg,
         scrimColor = Color.Black.copy(alpha = scrimAlpha),
-        contentColor = Color.White
+        contentColor = eqFg
     ) {
         Column(
             modifier = Modifier
@@ -142,7 +145,7 @@ fun EqualizerStudioSheet(
                             text = "Studio Equalizer & DSP",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = eqFg
                         )
                         Text(
                             text = if (eqState.enabled) "Active • ${eqState.selectedPreset}" else "Bypassed",
@@ -193,15 +196,19 @@ fun EqualizerStudioSheet(
                         onClick = { EqualizerEngine.applyPreset(preset) },
                         label = { Text(preset.name, fontSize = 12.sp) },
                         colors = FilterChipDefaults.filterChipColors(
-                            containerColor = Color(0xFF20232B),
-                            labelColor = Color(0xFFC0C0C0),
-                            selectedContainerColor = Color(0xFF1976D2),
-                            selectedLabelColor = Color.White
+                            containerColor = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF20232B),
+                            labelColor = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color(0xFFC0C0C0),
+                            selectedContainerColor = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2),
+                            selectedLabelColor = if (followGlobal) MaterialTheme.colorScheme.onPrimary else Color.White
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = isSelected,
-                            borderColor = if (isSelected) Color(0xFF64B5F6) else Color(0xFF333842)
+                            borderColor = if (followGlobal) {
+                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            } else {
+                                if (isSelected) Color(0xFF64B5F6) else Color(0xFF333842)
+                            }
                         )
                     )
                 }
@@ -209,9 +216,10 @@ fun EqualizerStudioSheet(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            val eqCardBg = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF1C1F26)
             // 5-Band Equalizer Sliders
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1F26)),
+                colors = CardDefaults.cardColors(containerColor = eqCardBg),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -249,7 +257,7 @@ fun EqualizerStudioSheet(
 
             // Hardware DSP Knobs: Bass Boost, Virtualizer, Preamp (Loudness Enhancer)
             Card(
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1F26)),
+                colors = CardDefaults.cardColors(containerColor = eqCardBg),
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -449,12 +457,13 @@ private fun VerticalEqBandColumn(
         }
 
         // Center frequency & Role
+        val bandLabelFg = if (!com.example.ui.theme.LocalForceDarkroomTheme.current) MaterialTheme.colorScheme.onSurface else Color.White
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = band.label,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (enabled) Color.White else Color.Gray,
+                color = if (enabled) bandLabelFg else Color.Gray,
                 fontSize = 11.sp
             )
             Text(
@@ -489,7 +498,8 @@ private fun DspEffectSliderRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(icon, contentDescription = null, tint = if (enabled && value > 0) Color(0xFF64B5F6) else Color.Gray, modifier = Modifier.size(18.dp))
-                Text(name, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+                val lblFg = if (!com.example.ui.theme.LocalForceDarkroomTheme.current) MaterialTheme.colorScheme.onSurface else Color.White
+            Text(name, style = MaterialTheme.typography.bodyMedium, color = lblFg)
             }
             Text(
                 text = valueDisplay,
@@ -545,12 +555,15 @@ fun SynchronizedLyricsSheet(
     }
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val lyrBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF121418)).copy(alpha = surfaceAlpha)
+    val lyrFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF121418).copy(alpha = surfaceAlpha),
+        containerColor = lyrBg,
         scrimColor = Color.Black.copy(alpha = scrimAlpha),
-        contentColor = Color.White
+        contentColor = lyrFg
     ) {
         Column(
             modifier = Modifier
@@ -578,7 +591,7 @@ fun SynchronizedLyricsSheet(
                         text = "Synchronized Lyrics",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        color = lyrFg
                     )
                 }
 
@@ -630,7 +643,7 @@ fun SynchronizedLyricsSheet(
                     itemsIndexed(lyrics) { index, line ->
                         val isCurrent = index == currentLineIndex
                         val textColor by animateColorAsState(
-                            targetValue = if (isCurrent) Color.White else Color(0xFF6C7383),
+                            targetValue = if (isCurrent) lyrFg else if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6C7383),
                             label = "lyric_color"
                         )
                         val scale by animateFloatAsState(

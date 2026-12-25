@@ -589,6 +589,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 state = activeState,
                 musicSettings = settings.musicPlayerSettings,
                 translucentQueueSheets = settings.translucentQueueSheets,
+                followGlobalThemeInPlayers = settings.followGlobalThemeInPlayers,
                 playerSheetTransparency = settings.playerSheetTransparency,
                 onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
                 animationSpeed = settings.animationSpeed,
@@ -664,6 +665,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             onOpenSummary = { viewModel.openSelectionSummary(it) },
             onOpenExternal = { items -> items.firstOrNull()?.let { viewModel.openWithExternalApp(it, forceChooser = true) } },
             onPlaylistSaved = { file -> viewModel.onPlaylistSaved(file) },
+            onTagsUpdated = { summary -> viewModel.onAudioTagsUpdated(summary) },
             onDismiss = { viewModel.dismissMultiAudioTools() }
         )
     }
@@ -674,6 +676,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             selectedVideos = videoTargets,
             outputDirectory = viewModel.resolveActiveLocalOutputDir(),
             onPlayInSequence = { viewModel.playSelectedVideosInOrder(it) },
+            onAddToQueue = { viewModel.enqueueSelectedVideos(it) },
+            onAudioExtracted = { files, summary -> viewModel.onAudioExtracted(files, summary) },
             onOpenSummary = { viewModel.openSelectionSummary(it) },
             onHideWithNoMedia = { viewModel.hideContainingFoldersWithNoMedia(it) },
             onOpenExternal = { items -> items.firstOrNull()?.let { viewModel.openWithExternalApp(it, forceChooser = true) } },
@@ -808,8 +812,9 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             ext in FileCategory.IMAGES.extensions ||
                 mime.startsWith("image/") ||
                 ps.archiveContext != null ||
-                ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/") ||
-                ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/") ||
+                ((ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/") ||
+                    ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/")) &&
+                    !settings.followGlobalThemeInPlayers) ||
                 ext in setOf("cbz", "cbr")
         } == true
         val propertiesSheetContent: @Composable () -> Unit = {
@@ -1652,6 +1657,7 @@ private fun DestinationRouter(
                 onFolderCollageStyleChange = { viewModel.setFolderCollageStyle(it) },
                 onAnimatedVideoThumbnailsChange = { viewModel.setAnimatedVideoThumbnails(it) },
                 onTranslucentQueueSheetsChange = { viewModel.setTranslucentQueueSheets(it) },
+                onFollowGlobalThemeInPlayersChange = { viewModel.setFollowGlobalThemeInPlayers(it) },
                 onPlayerSheetTransparencyChange = { viewModel.setPlayerSheetTransparency(it) },
                 onAnimationSpeedChange = { viewModel.setAnimationSpeed(it) },
                 onKeepSystemStatusBarUntouchedChange = { viewModel.setKeepSystemStatusBarUntouched(it) },

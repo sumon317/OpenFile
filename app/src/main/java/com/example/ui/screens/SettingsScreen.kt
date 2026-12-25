@@ -231,6 +231,7 @@ fun SettingsScreen(
     onFolderCollageStyleChange: (FolderCollageStyle) -> Unit = {},
     onAnimatedVideoThumbnailsChange: (Boolean) -> Unit = {},
     onTranslucentQueueSheetsChange: (Boolean) -> Unit = {},
+    onFollowGlobalThemeInPlayersChange: (Boolean) -> Unit = {},
     onPlayerSheetTransparencyChange: (Float) -> Unit = {},
     onAnimationSpeedChange: (Float) -> Unit = {},
     onKeepSystemStatusBarUntouchedChange: (Boolean) -> Unit = {},
@@ -1110,6 +1111,17 @@ fun SettingsScreen(
                     title = "Player Glass & Transparency",
                     subtitle = "Apply glass transparency to Now Playing, Queue, Subtitles & player menus"
                 ) {
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Palette,
+                        iconTint = MaterialTheme.colorScheme.secondary,
+                        title = "Follow Global Theme in Media Players",
+                        subtitle = "Match Audio & Video players and their sheets/menus to your Light/Dark app theme (Image Viewer stays dark)",
+                        checked = settings.followGlobalThemeInPlayers,
+                        onCheckedChange = onFollowGlobalThemeInPlayersChange
+                    )
+
+                    SettingsCardDivider()
+
                     SettingsSwitchTile(
                         icon = Icons.Filled.Tune,
                         iconTint = MaterialTheme.colorScheme.primary,

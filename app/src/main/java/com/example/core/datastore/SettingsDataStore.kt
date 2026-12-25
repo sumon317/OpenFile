@@ -103,6 +103,7 @@ data class AppSettingsState(
     val folderCustomizations: Map<String, FolderCustomization> = emptyMap(),
     val animatedVideoThumbnails: Boolean = false,
     val translucentQueueSheets: Boolean = true,
+    val followGlobalThemeInPlayers: Boolean = false,
     val playerSheetTransparency: Float = 0.22f,
     val animationSpeed: Float = 1.0f,
     val keepSystemStatusBarUntouched: Boolean = true,
@@ -492,6 +493,7 @@ class SettingsDataStore(private val context: Context) {
         val FOLDER_CUSTOMIZATIONS_JSON = stringPreferencesKey("folder_customizations_json")
         val ANIMATED_VIDEO_THUMBNAILS = booleanPreferencesKey("animated_video_thumbnails")
         val TRANSLUCENT_QUEUE_SHEETS = booleanPreferencesKey("translucent_queue_sheets")
+        val FOLLOW_GLOBAL_THEME_IN_PLAYERS = booleanPreferencesKey("follow_global_theme_in_players")
         val PLAYER_SHEET_TRANSPARENCY = floatPreferencesKey("player_sheet_transparency")
         val ANIMATION_SPEED = floatPreferencesKey("animation_speed")
         val KEEP_SYSTEM_STATUS_BAR_UNTOUCHED = booleanPreferencesKey("keep_system_status_bar_untouched")
@@ -630,6 +632,7 @@ class SettingsDataStore(private val context: Context) {
             folderCustomizations = FolderCustomizationCodec.decode(prefs[Keys.FOLDER_CUSTOMIZATIONS_JSON]),
             animatedVideoThumbnails = prefs[Keys.ANIMATED_VIDEO_THUMBNAILS] ?: false,
             translucentQueueSheets = prefs[Keys.TRANSLUCENT_QUEUE_SHEETS] ?: true,
+            followGlobalThemeInPlayers = prefs[Keys.FOLLOW_GLOBAL_THEME_IN_PLAYERS] ?: false,
             playerSheetTransparency = PlayerUiTuning.clampTransparency(
                 prefs[Keys.PLAYER_SHEET_TRANSPARENCY] ?: PlayerUiTuning.DEFAULT_TRANSPARENCY
             ),
@@ -852,6 +855,10 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun setTranslucentQueueSheets(enabled: Boolean) {
         context.openFileDataStore.edit { it[Keys.TRANSLUCENT_QUEUE_SHEETS] = enabled }
+    }
+
+    suspend fun setFollowGlobalThemeInPlayers(enabled: Boolean) {
+        context.openFileDataStore.edit { it[Keys.FOLLOW_GLOBAL_THEME_IN_PLAYERS] = enabled }
     }
 
     suspend fun setPlayerSheetTransparency(transparency: Float) {

@@ -6300,10 +6300,13 @@ private fun VideoSubtitleSheet(
     val subSurfaceAlpha = PlayerUiTuning.surfaceAlpha(translucent, transparency)
     val subScrimAlpha = PlayerUiTuning.scrimAlpha(translucent, transparency)
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val subFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else PlayerOnDarkPrimary
+    val subContainer = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF1E1E24)).copy(alpha = subSurfaceAlpha)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF1E1E24).copy(alpha = subSurfaceAlpha),
+        containerColor = subContainer,
         scrimColor = Color.Black.copy(alpha = subScrimAlpha)
     ) {
         Column(
@@ -6323,12 +6326,12 @@ private fun VideoSubtitleSheet(
                         text = "Subtitles",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = PlayerOnDarkPrimary
+                        color = subFg
                     )
                     if (onTransparencyChange != null) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = Color.White.copy(alpha = 0.10f),
+                            color = if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHighest else Color.White.copy(alpha = 0.10f),
                             modifier = Modifier.clickable {
                                 onTransparencyChange(PlayerUiTuning.nextTransparencyPreset(translucent, transparency))
                             }
@@ -6336,7 +6339,7 @@ private fun VideoSubtitleSheet(
                             Text(
                                 text = PlayerUiTuning.transparencyLabel(translucent, transparency),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = PlayerOnDarkPrimary,
+                                color = subFg,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -6416,7 +6419,7 @@ private fun VideoSubtitleSheet(
                     ) {
                         Icon(Icons.Filled.FolderOpen, contentDescription = null, tint = VideoCoral, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(12.dp))
-                        Text("Pick Subtitle from Storage (.srt, .vtt, .ass)", color = PlayerOnDarkPrimary, style = MaterialTheme.typography.bodyMedium)
+                        Text("Pick Subtitle from Storage (.srt, .vtt, .ass)", color = subFg, style = MaterialTheme.typography.bodyMedium)
                     }
 
                     if (embeddedTracks.isNotEmpty()) {
@@ -6486,7 +6489,7 @@ private fun VideoSubtitleSheet(
                             ) {
                                 Icon(Icons.Filled.FileDownload, contentDescription = null, tint = Color.LightGray, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Text(subFile.name, color = PlayerOnDarkPrimary, style = MaterialTheme.typography.bodyMedium)
+                                Text(subFile.name, color = subFg, style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
@@ -6556,7 +6559,7 @@ private fun VideoSubtitleSheet(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                    Text(sub.title, color = PlayerOnDarkPrimary, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(sub.title, color = subFg, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text("${sub.language} • ${sub.format.uppercase()}", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
                                 }
 
@@ -6631,10 +6634,15 @@ private fun VideoPlaylistSheet(
         }
     }
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val plContainer = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF1A1A22))
+        .copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
+    val plFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else PlayerOnDarkPrimary
+    val plMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color.LightGray
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = sheetContainerColor,
+        containerColor = plContainer,
         scrimColor = sheetScrimColor
     ) {
         Column(
@@ -6652,17 +6660,17 @@ private fun VideoPlaylistSheet(
                         text = "Playlist Queue",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = PlayerOnDarkPrimary
+                        color = plFg
                     )
                     Text(
                         text = "${playlist.size} videos in folder",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.LightGray
+                        color = plMuted
                     )
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Play All", color = PlayerOnDarkPrimary, style = MaterialTheme.typography.labelMedium)
+                    Text("Play All", color = plFg, style = MaterialTheme.typography.labelMedium)
                     Spacer(modifier = Modifier.width(8.dp))
                     Switch(
                         checked = playMode == VideoPlayMode.PLAY_ALL,
@@ -6733,7 +6741,7 @@ private fun VideoPlaylistSheet(
                                     } else {
                                         Text(
                                             text = "${idx + 1}",
-                                            color = PlayerOnDarkPrimary,
+                                            color = plFg,
                                             fontWeight = FontWeight.Bold,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
                                             modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -6811,10 +6819,15 @@ private fun AudioTrackSelectorDialog(
     }
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val dlgFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else PlayerOnDarkPrimary
+    val dlgMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color.LightGray
+    val dlgContainer = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF22222A))
+        .copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("Audio Tracks", fontWeight = FontWeight.Bold, color = PlayerOnDarkPrimary)
+            Text("Audio Tracks", fontWeight = FontWeight.Bold, color = dlgFg)
         },
         text = {
             Column {
@@ -6836,13 +6849,13 @@ private fun AudioTrackSelectorDialog(
                         Icon(
                             Icons.AutoMirrored.Filled.VolumeMute,
                             contentDescription = null,
-                            tint = if (isAudioDisabled) VideoCoral else Color.LightGray,
+                            tint = if (isAudioDisabled) VideoCoral else dlgMuted,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             "Disable Audio (Mute)",
-                            color = if (isAudioDisabled) VideoCoral else Color.White,
+                            color = if (isAudioDisabled) VideoCoral else dlgFg,
                             fontWeight = if (isAudioDisabled) FontWeight.SemiBold else FontWeight.Normal,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f)
@@ -6855,7 +6868,7 @@ private fun AudioTrackSelectorDialog(
                 if (audioTracks.isEmpty()) {
                     Text(
                         "Default audio stream active.",
-                        color = Color.LightGray,
+                        color = dlgMuted,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                     )
@@ -6875,13 +6888,13 @@ private fun AudioTrackSelectorDialog(
                                 Icon(
                                     Icons.Filled.Audiotrack,
                                     contentDescription = null,
-                                    tint = if (isSelected) VideoCoral else Color.LightGray,
+                                    tint = if (isSelected) VideoCoral else dlgMuted,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
                                     label,
-                                    color = if (isSelected) VideoCoral else Color.White,
+                                    color = if (isSelected) VideoCoral else dlgFg,
                                     fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f)
@@ -6900,7 +6913,7 @@ private fun AudioTrackSelectorDialog(
                 Text("Close", color = VideoCoral)
             }
         },
-        containerColor = Color(0xFF22222A).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
+        containerColor = dlgContainer
     )
     }
 }
@@ -6929,6 +6942,13 @@ private fun VideoDecoderSelectorDialog(
     val codecText = videoFormat?.sampleMimeType ?: "MediaCodec / Hardware Accelerated"
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
+    val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
+    val decFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else PlayerOnDarkPrimary
+    val decMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color.LightGray
+    val decCard = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color.White.copy(alpha = 0.05f)
+    val decDivider = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color.White.copy(alpha = 0.15f)
+    val decContainer = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF22222A))
+        .copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
@@ -6945,12 +6965,12 @@ private fun VideoDecoderSelectorDialog(
                     Text(
                         currentMode.code,
                         fontWeight = FontWeight.Bold,
-                        color = PlayerOnDarkPrimary,
+                        color = Color.White,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
-                Text("Select Decoder", color = PlayerOnDarkPrimary, fontWeight = FontWeight.Bold)
+                Text("Select Decoder", color = decFg, fontWeight = FontWeight.Bold)
             }
         },
         text = {
@@ -6959,7 +6979,7 @@ private fun VideoDecoderSelectorDialog(
                     val isSelected = mode == currentMode
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) VideoCoral.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f),
+                        color = if (isSelected) VideoCoral.copy(alpha = 0.18f) else decCard,
                         border = if (isSelected) androidx.compose.foundation.BorderStroke(1.dp, VideoCoral) else null,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -6986,7 +7006,7 @@ private fun VideoDecoderSelectorDialog(
                                 Box(contentAlignment = Alignment.Center) {
                                     Text(
                                         mode.code,
-                                        color = PlayerOnDarkPrimary,
+                                        color = Color.White,
                                         fontWeight = FontWeight.Bold,
                                         style = MaterialTheme.typography.labelSmall
                                     )
@@ -6996,13 +7016,13 @@ private fun VideoDecoderSelectorDialog(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     mode.title,
-                                    color = if (isSelected) VideoCoral else Color.White,
+                                    color = if (isSelected) VideoCoral else decFg,
                                     fontWeight = FontWeight.SemiBold,
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 Text(
                                     mode.description,
-                                    color = Color.LightGray,
+                                    color = decMuted,
                                     style = MaterialTheme.typography.labelSmall
                                 )
                             }
@@ -7019,7 +7039,7 @@ private fun VideoDecoderSelectorDialog(
                 }
 
                 Spacer(modifier = Modifier.height(4.dp))
-                HorizontalDivider(color = Color.White.copy(alpha = 0.15f))
+                HorizontalDivider(color = decDivider)
 
                 // Technical stream info
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -7029,10 +7049,10 @@ private fun VideoDecoderSelectorDialog(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
-                    Text("Video Codec: $codecText", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                    Text("Resolution: $resText", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                    Text("Frame Rate: $fpsText", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
-                    Text("Container: ${file.extension.uppercase()} (${file.formattedSize})", color = Color.LightGray, style = MaterialTheme.typography.labelSmall)
+                    Text("Video Codec: $codecText", color = decMuted, style = MaterialTheme.typography.labelSmall)
+                    Text("Resolution: $resText", color = decMuted, style = MaterialTheme.typography.labelSmall)
+                    Text("Frame Rate: $fpsText", color = decMuted, style = MaterialTheme.typography.labelSmall)
+                    Text("Container: ${file.extension.uppercase()} (${file.formattedSize})", color = decMuted, style = MaterialTheme.typography.labelSmall)
                 }
             }
         },
@@ -7041,7 +7061,7 @@ private fun VideoDecoderSelectorDialog(
                 Text("Close", color = VideoCoral)
             }
         },
-        containerColor = Color(0xFF22222A).copy(alpha = PlayerUiTuning.surfaceAlpha(translucent, transparency))
+        containerColor = decContainer
     )
     }
 }
