@@ -35,3 +35,16 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Notify IndexNow
+        continue-on-error: true
+        run: |
+          curl -fsS -X POST "https://api.indexnow.org/indexnow" \
+            -H "Content-Type: application/json; charset=utf-8" \
+            -d '{
+              "host": "sumon317.github.io",
+              "key": "c9735304df813f112527ad32bf2340de",
+              "keyLocation": "https://sumon317.github.io/OpenFile/c9735304df813f112527ad32bf2340de.txt",
+              "urlList": [
+                "https://sumon317.github.io/OpenFile/"
+              ]
+            }'

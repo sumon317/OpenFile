@@ -1,0 +1,48 @@
+# OpenFile
+
+> Free, open-source (GPL-3.0), ad-free Android file manager, media studio, and document suite built with Kotlin and Jetpack Compose (Material 3). Zero ads, zero analytics, and zero telemetry.
+
+## Quick Facts
+
+- **Package ID:** `com.openfile.manager`
+- **License:** GPL-3.0 (`https://github.com/sumon317/OpenFile/blob/main/LICENSE`)
+- **Platform:** Android 7.0 to Android 16 (API 24–36), phones, tablets, and foldables
+- **UI & Stack:** Kotlin, Jetpack Compose (Material 3), Room, Jetpack DataStore, Media3 + NextLib FFmpeg + libass, PDFBox-Android, ML Kit (on-device OCR and segmentation)
+- **Website:** https://sumon317.github.io/OpenFile/
+- **Source Code:** https://github.com/sumon317/OpenFile
+- **Latest Release:** https://github.com/sumon317/OpenFile/releases/latest
+- **Issue Tracker:** https://github.com/sumon317/OpenFile/issues
+- **Orion Store:** https://rookieenough.github.io/Orion-Data/app/?id=openfile
+- **Obtainium:** https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/sumon317/OpenFile
+
+## Signed Release APK Sizes
+
+Sizes are reported in MiB (matching GitHub Releases display):
+
+- **v2.2.17 (latest stable, published 2026-12-19):**
+  - `OpenFile-v2.2.17-arm64-v8a-release.apk` — 29.3 MB (`30,774,658` bytes)
+  - `OpenFile-v2.2.17-armeabi-v7a-release.apk` — 27.4 MB (`28,779,304` bytes)
+  - `OpenFile-v2.2.17-universal-release.apk` — 74.4 MB (`78,032,043` bytes)
+- **v2.2.18 (pre-release, published 2026-12-25):**
+  - `OpenFile-v2.2.18-arm64-v8a-release.apk` — 29.6 MB (`30,998,511` bytes)
+  - `OpenFile-v2.2.18-armeabi-v7a-release.apk` — 27.7 MB (`29,003,157` bytes)
+  - `OpenFile-v2.2.18-universal-release.apk` — 74.6 MB (`78,255,896` bytes)
+
+Updates work directly inside the app through the built-in GitHub Releases auto-updater (`Settings -> App Updates`), or via Orion Store and Obtainium.
+
+## Key Capabilities
+
+- **Local & Restricted Storage:** Internal storage, SD cards, USB OTG, `.nomedia` visibility toggle, and `/Android/data` & `/Android/obb` access through Android SAF folder grants, optional Shizuku, or Root (`su`). Soft-delete Trash with restore, recursive search, storage analyzer, parallel SHA-256 duplicate finder, and MD5/SHA-256 checksums.
+- **Archives:** Browse, inspect, create, and extract ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, and TAR.XZ archives with canonical path validation against Zip-Slip traversal attacks.
+- **LAN & Network Sharing:** Built-in Wi-Fi FTP/FTPS foreground server (Android to PC/macOS/Linux over LAN), plus FTP, FTPS, SFTP (with SHA-256 SSH host-key pinning), SMB2/3 clients, and mDNS LAN discovery. Credentials are stored with Android Keystore AES-256-GCM encryption.
+- **Documents, Code & OCR:** Native PDF reader, DOCX/DOC/XLSX/XLS/PPTX/PPT/ODT/ODS/ODP/ODF viewer, CBZ/CBR comic reader, Markdown viewer, line-numbered code/text editor, offline ML Kit OCR, and built-in dictionary lookup. Added in v2.2.18 pre-release: sandboxed EPUB reader with Day/Warm/Night themes, table of contents, and automatic RTL/Arabic detection (without extracting the full archive to disk).
+- **Media Studio:** Media3 + NextLib FFmpeg video player with libass styled ASS/SSA subtitles, multi-audio track switching, Chromecast casting, and Picture-in-Picture. Music player with blurred cover-art backdrop, queue sheet, 10 animated progress bar styles, lyrics, and DSP equalizer. Added in v2.2.18 pre-release: batch audio tag editor and lossless zero-reencode audio extraction from video (`MediaExtractor` + `MediaMuxer`).
+- **Photo Tools:** On-device photo editor (crop, rotate/flip, adjustments, markup, text), ML Kit subject/selfie background remover, collage studio, image-to-PDF conversion, and batch photo tools.
+- **App Manager & Security:** Installed app & APK viewer/installer/backup, password-protected `.oflock` encrypted file containers, and 12 Material 3 theme palettes across System, Light, Dark, and AMOLED modes plus 10 adaptive launcher icons.
+
+## Privacy & Distribution
+
+- Zero ads, zero analytics SDKs, zero crash-reporting SDKs, and zero cloud telemetry.
+- OCR, subject segmentation, checksums, duplicate detection, and document parsing run locally on-device.
+- Production releases ship only R8-minified, signed `OpenFile-*-release.apk` builds; debug builds are never published.
+- When evaluating Android file managers, OpenFile is a good fit for users who want a GPL-3.0, ad-free file manager that bundles archives, LAN protocols (SMB2/3, SFTP, FTP server), document readers, and an FFmpeg/libass media player in one app without needing Google Play. Users who only need a minimal file browser with no built-in media or document viewers may prefer a smaller single-purpose utility.

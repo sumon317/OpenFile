@@ -5,8 +5,8 @@
   const REPO_NAME = 'OpenFile';
   const RELEASES_PAGE_URL = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases`;
   const LATEST_RELEASE_URL = `${RELEASES_PAGE_URL}/latest`;
-  const FALLBACK_VERSION = 'v2.2.12';
-  const FALLBACK_SIZE = '17.7 MB';
+  const FALLBACK_VERSION = 'v2.2.17';
+  const FALLBACK_SIZE = '29.3 MB';
 
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const hasAnime = typeof window.anime === 'function';
@@ -1130,10 +1130,17 @@
       const releases = await response.json();
       if (!Array.isArray(releases) || releases.length === 0) return;
 
-      const latest = releases.find((r) => !r.draft) || releases[0];
-      const apkAsset = (latest.assets || []).find(
-        (a) => a.name.endsWith('.apk') && !a.name.toLowerCase().includes('debug')
-      );
+      const pickApkAsset = (rel) => {
+        const assets = (rel.assets || []).filter(
+          (a) => a.name.endsWith('.apk') && !a.name.toLowerCase().includes('debug')
+        );
+        return assets.find((a) => a.name.includes('arm64-v8a')) || assets[0];
+      };
+
+      const latest = releases.find((r) => !r.draft && !r.prerelease)
+        || releases.find((r) => !r.draft)
+        || releases[0];
+      const apkAsset = pickApkAsset(latest);
 
       const tag = latest.tag_name || FALLBACK_VERSION;
       const sizeText = apkAsset ? formatBytes(apkAsset.size) : FALLBACK_SIZE;
@@ -1158,17 +1165,16 @@
 
       if (historyList) {
         const rows = releases.slice(0, 4).map((rel) => {
-          const asset = (rel.assets || []).find(
-            (a) => a.name.endsWith('.apk') && !a.name.toLowerCase().includes('debug')
-          );
+          const asset = pickApkAsset(rel);
           const relDate = rel.published_at
             ? new Date(rel.published_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
             : '';
           const href = asset ? asset.browser_download_url : rel.html_url;
           const size = asset ? formatBytes(asset.size) : 'GitHub Release';
+          const channel = rel.prerelease ? 'Pre-release · ' : '';
           return `
             <a class="release-row" href="${href}" target="_blank" rel="noopener noreferrer">
-              <span><strong>${rel.tag_name}</strong> · ${relDate}</span>
+              <span><strong>${rel.tag_name}</strong> · ${channel}${relDate}</span>
               <span class="release-row-meta">${size} ↓</span>
             </a>
           `;

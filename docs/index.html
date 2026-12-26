@@ -4,14 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OpenFile — Privacy-First Android File Manager &amp; Media Studio</title>
-  <meta name="description" content="OpenFile is a free, open-source, privacy-first Android file manager &amp; media studio. Local, SD, /Android/data &amp; OBB access, ZIP/7Z archives, Wi-Fi FTP, SFTP &amp; SMB3, FFmpeg + ASS video, Music Studio, and background remover in under 18 MB.">
-  <meta name="keywords" content="OpenFile, Android file manager, open source Android file manager, ad-free file manager APK, Android data OBB file manager, Wi-Fi FTP server Android, SMB3 SFTP Android client, FFmpeg ASS subtitle player Android, Jetpack Compose file manager">
+  <meta name="description" content="OpenFile is a free, open-source, privacy-first Android file manager &amp; media studio. Local, SD, /Android/data &amp; OBB access, ZIP/7Z archives, Wi-Fi FTP, SFTP &amp; SMB3, PDF/Office/EPUB/Code viewers, FFmpeg + ASS video, Music Studio, and background remover (~29 MB arm64-v8a APK).">
+  <meta name="keywords" content="OpenFile, Android file manager, open source Android file manager, ad-free file manager APK, Android data OBB file manager, Wi-Fi FTP server Android, SMB3 SFTP Android client, FFmpeg ASS subtitle player Android, EPUB reader Android, Jetpack Compose file manager">
   <meta name="author" content="sumon317">
   <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
   <link rel="canonical" href="https://sumon317.github.io/OpenFile/">
   <link rel="manifest" href="manifest.webmanifest">
   <meta property="og:title" content="OpenFile — Privacy-First Android File Manager &amp; Media Studio">
-  <meta property="og:description" content="Free, ad-free Android file manager with local/SD/OBB storage, Zip-Slip hardened archives, Wi-Fi FTP server, SFTP/SMB3 shares, native PDF/DOCX/Code viewers, FFmpeg video + ASS subtitles, and 12 curated themes under 18 MB.">
+  <meta property="og:description" content="Free, ad-free Android file manager with local/SD/OBB storage, Zip-Slip hardened archives, Wi-Fi FTP server, SFTP/SMB3 shares, native PDF/Office/EPUB/Code viewers, FFmpeg video + ASS subtitles, and 12 curated themes (~29 MB arm64-v8a APK).">
   <meta property="og:image" content="https://sumon317.github.io/OpenFile/assets/og-card.jpg">
   <meta property="og:image:type" content="image/jpeg">
   <meta property="og:image:width" content="1200">
@@ -23,7 +23,7 @@
   <meta property="og:site_name" content="OpenFile">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="OpenFile — Privacy-First Android File Manager &amp; Media Studio">
-  <meta name="twitter:description" content="Open-source Android file manager with local/SD/OBB access, ZIP/7Z archives, Wi-Fi FTP &amp; SMB3, FFmpeg + ASS subtitles, and Music Studio in under 18 MB.">
+  <meta name="twitter:description" content="Open-source Android file manager with local/SD/OBB access, ZIP/7Z archives, Wi-Fi FTP &amp; SMB3, PDF/Office/EPUB/Code viewers, FFmpeg + ASS subtitles, and Music Studio (~29 MB arm64-v8a APK).">
   <meta name="twitter:image" content="https://sumon317.github.io/OpenFile/assets/og-card.jpg">
   <meta name="twitter:image:alt" content="OpenFile privacy-first Android file manager and media studio preview card">
   <meta name="theme-color" content="#080a0d">
@@ -53,12 +53,17 @@
         "applicationSubCategory": "File Manager",
         "operatingSystem": "Android 7.0+",
         "softwareRequirements": "Android 7.0 (API 24) to Android 16 (API 36)",
-        "description": "Fast, privacy-first, open-source Android file manager with local, SD, USB OTG, and /Android/data & OBB access, Zip-Slip hardened archives, a Wi-Fi FTP server, FTP/SFTP/SMB3 clients, native PDF/DOCX/code viewers, an FFmpeg video player with ASS subtitles and Chromecast, an animated Music Studio, and a background remover.",
+        "description": "Fast, privacy-first, open-source Android file manager with local, SD, USB OTG, and /Android/data & OBB access, Zip-Slip hardened archives, a Wi-Fi FTP server, FTP/SFTP/SMB3 clients, native PDF/DOCX/XLSX/PPTX/ODF/EPUB/code viewers, offline ML Kit OCR, an FFmpeg video player with ASS subtitles and Chromecast, an animated Music Studio, and a background remover.",
         "url": "https://sumon317.github.io/OpenFile/",
         "downloadUrl": "https://github.com/sumon317/OpenFile/releases/latest",
         "releaseNotes": "https://github.com/sumon317/OpenFile/releases/latest",
-        "softwareVersion": "2.2.14",
-        "dateModified": "2026-12-15",
+        "softwareVersion": "2.2.17",
+        "fileSize": "29.3 MB (arm64-v8a), 27.4 MB (armeabi-v7a), 74.4 MB (universal)",
+        "dateModified": "2026-12-26",
+        "sameAs": [
+          "https://github.com/sumon317/OpenFile",
+          "https://rookieenough.github.io/Orion-Data/app/?id=openfile"
+        ],
         "isAccessibleForFree": true,
         "offers": {
           "@type": "Offer",
@@ -82,9 +87,11 @@
           "Internal storage, SD card, USB OTG, and /Android/data & /Android/obb access via SAF, Shizuku, or Root",
           "Zip-Slip hardened ZIP, 7Z, TAR, GZ, BZ2, and XZ archive inspection and selective extraction",
           "Embedded Wi-Fi FTP server plus FTP, FTPS, SFTP, and SMB2/3 LAN clients",
-          "Native PDF, DOCX, comic (CBZ), and line-numbered source code viewers",
+          "Native PDF, DOCX/XLSX/PPTX/ODF, comic (CBZ/CBR), and line-numbered source code viewers with offline ML Kit OCR",
+          "EPUB reader with Day, Warm, and Night themes, table of contents, and RTL/Arabic support (v2.2.18 pre-release)",
           "Media3 & NextLib FFmpeg video player with libass ASS/SSA subtitles and Chromecast casting",
           "Animated Music Studio with 10 progress bar styles and DSP equalizer",
+          "Batch audio tag editor and lossless zero-reencode audio extraction from video (v2.2.18 pre-release)",
           "Photo editor with AI and manual Erase/Restore background remover",
           "APK & split-APKS backup, .nomedia folder manager, and 12 Material 3 themes",
           "Zero ads, zero trackers, and hardware Keystore AES-256-GCM credential vault"
@@ -115,7 +122,7 @@
             "name": "Which archive, document, and video formats does OpenFile support?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "OpenFile inspects and extracts ZIP, 7Z, TAR, GZ, BZ2, and XZ archives with Zip-Slip path validation; opens PDF, DOCX, CBZ comics, and source code natively; and plays MKV, MP4, M2TS, and HLS streams with bundled FFmpeg, libass ASS/SSA styled subtitles, and Chromecast support."
+              "text": "OpenFile inspects and extracts ZIP, 7Z, TAR, GZ, BZ2, and XZ archives with Zip-Slip path validation; opens PDF, DOCX, XLSX, PPTX, ODF, CBZ/CBR comics, EPUB books (v2.2.18 pre-release), and source code natively with offline ML Kit OCR; and plays MKV, MP4, M2TS, and HLS streams with bundled FFmpeg, libass ASS/SSA styled subtitles, and Chromecast support."
             }
           },
           {
@@ -139,7 +146,7 @@
             "name": "How small is the OpenFile APK and which Android devices are supported?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "The signed release APK is under 18 MB even with bundled ARM64-v8a and ARMv7a FFmpeg and libass libraries, and runs on Android 7.0 through Android 16 (API 24–36) across phones, tablets, and foldables."
+              "text": "For v2.2.17, signed release APKs are 29.3 MB (arm64-v8a), 27.4 MB (armeabi-v7a), or 74.4 MB (universal), including bundled FFmpeg and libass libraries. OpenFile runs on Android 7.0 through Android 16 (API 24–36) across phones, tablets, and foldables."
             }
           }
         ]
@@ -204,7 +211,7 @@
             <span class="sep" aria-hidden="true">·</span>
             <span>Zero Trackers</span>
             <span class="sep" aria-hidden="true">·</span>
-            <span data-latest-version>v2.2.14</span>
+            <span data-latest-version>v2.2.17</span>
           </div>
 
           <h1 class="hero-title">
@@ -221,13 +228,13 @@
           </h1>
 
           <p class="hero-subtitle">
-            OpenFile unifies local storage, SD cards, Zip-Slip hardened archives, Wi-Fi FTP &amp; SMB3 transfers, native PDF/DOCX/Code viewers, an animated Music Studio, and FFmpeg video playback with ASS subtitles inside a signed APK under 18 MB.
+            OpenFile unifies local storage, SD cards, Zip-Slip hardened archives, Wi-Fi FTP &amp; SMB3 transfers, native PDF/Office/EPUB/Code viewers, an animated Music Studio, and FFmpeg video playback with ASS subtitles in a signed per-ABI APK (~29 MB for arm64-v8a).
           </p>
 
           <div class="hero-actions">
             <a href="https://github.com/sumon317/OpenFile/releases/latest" class="btn btn-primary" data-apk-download target="_blank" rel="noopener noreferrer">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Download Signed APK (<span data-latest-size>17.7 MB</span>)
+              Download Signed APK (<span data-latest-size>29.3 MB</span>)
             </a>
             <a href="#gallery" class="btn btn-secondary">Browse 29 Screenshots</a>
             <a href="https://github.com/sumon317/OpenFile" class="btn btn-ghost" target="_blank" rel="noopener noreferrer">Source on GitHub</a>
@@ -271,8 +278,8 @@
     <section class="metrics-strip" aria-label="Technical highlights">
       <div class="container metrics-grid">
         <div class="metric-cell">
-          <div class="metric-value" data-count="17.7" data-decimals="1" data-suffix=" MB" data-final="17.7 MB">17.7 MB</div>
-          <div class="metric-label">Signed release APK with bundled FFmpeg &amp; libass</div>
+          <div class="metric-value" data-count="29.3" data-decimals="1" data-suffix=" MB" data-final="29.3 MB">29.3 MB</div>
+          <div class="metric-label">arm64-v8a APK with bundled FFmpeg &amp; libass</div>
         </div>
         <div class="metric-cell">
           <div class="metric-value" data-count="12" data-suffix=" Themes" data-final="12 Themes">12 Themes</div>
@@ -489,17 +496,17 @@
           <div class="download-card" data-reveal>
             <div>
               <div class="release-headline">
-                <h3 class="release-version">OpenFile <span data-latest-version>v2.2.14</span></h3>
-                <span class="release-specs" id="latest-release-date">Latest GitHub Release</span>
+                <h3 class="release-version">OpenFile <span data-latest-version>v2.2.17</span></h3>
+                <span class="release-specs" id="latest-release-date">Latest Stable Release</span>
               </div>
               <p class="card-copy" style="margin-bottom: 24px;">
-                Minified with R8, signed for production distribution, and bundled with both ARM64-v8a and ARMv7a native FFmpeg &amp; libass decoders in a single download under 18 MB.
+                Minified with R8, signed for production distribution, and split by ABI with bundled FFmpeg &amp; libass decoders (v2.2.17: 29.3 MB arm64-v8a, 27.4 MB armeabi-v7a, or 74.4 MB universal).
               </p>
 
               <div class="release-actions">
                 <a href="https://github.com/sumon317/OpenFile/releases/latest" class="btn btn-primary" data-apk-download target="_blank" rel="noopener noreferrer">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                  Download Release APK (<span data-latest-size>17.7 MB</span>)
+                  Download Release APK (<span data-latest-size>29.3 MB</span>)
                 </a>
                 <a href="https://github.com/sumon317/OpenFile/releases" class="btn btn-secondary" target="_blank" rel="noopener noreferrer">
                   All Releases &amp; Changelogs
@@ -536,8 +543,8 @@
               </div>
               <div class="release-list" id="release-history-list">
                 <a class="release-row" href="https://github.com/sumon317/OpenFile/releases/latest" target="_blank" rel="noopener noreferrer">
-                  <span><strong>v2.2.14</strong> · Latest Signed Release</span>
-                  <span class="release-row-meta">17.7 MB ↓</span>
+                  <span><strong>v2.2.17</strong> · Latest Stable Release</span>
+                  <span class="release-row-meta">29.3 MB ↓</span>
                 </a>
               </div>
             </div>
@@ -650,7 +657,7 @@
           <details class="faq-item">
             <summary>Which archive, document, and video formats does OpenFile support?</summary>
             <div class="faq-answer">
-              <p>OpenFile inspects and extracts ZIP, 7Z, TAR, GZ, BZ2, and XZ archives with Zip-Slip path validation; opens PDF, DOCX, CBZ comics, and source code natively; and plays MKV, MP4, M2TS, and HLS streams with bundled FFmpeg, libass ASS/SSA styled subtitles, and Chromecast support.</p>
+              <p>OpenFile inspects and extracts ZIP, 7Z, TAR, GZ, BZ2, and XZ archives with Zip-Slip path validation; opens PDF, DOCX, XLSX, PPTX, ODF, CBZ/CBR comics, EPUB books (v2.2.18 pre-release), and source code natively with offline ML Kit OCR; and plays MKV, MP4, M2TS, and HLS streams with bundled FFmpeg, libass ASS/SSA styled subtitles, and Chromecast support.</p>
             </div>
           </details>
 
@@ -671,7 +678,7 @@
           <details class="faq-item">
             <summary>How small is the OpenFile APK and which Android devices are supported?</summary>
             <div class="faq-answer">
-              <p>The signed release APK is under 18 MB even with bundled ARM64-v8a and ARMv7a FFmpeg and libass libraries, and runs on Android 7.0 through Android 16 (API 24–36) across phones, tablets, and foldables.</p>
+              <p>For v2.2.17, signed release APKs are 29.3 MB (arm64-v8a), 27.4 MB (armeabi-v7a), or 74.4 MB (universal), including bundled FFmpeg and libass libraries. OpenFile runs on Android 7.0 through Android 16 (API 24–36) across phones, tablets, and foldables.</p>
             </div>
           </details>
         </div>

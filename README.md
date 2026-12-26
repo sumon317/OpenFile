@@ -40,7 +40,7 @@
 
 <p align="center"><sub>Android APK for arm64-v8a, armeabi-v7a &amp; universal &middot; all on <a href="https://github.com/sumon317/OpenFile/releases">GitHub Releases</a></sub></p>
 
-**OpenFile** (`com.openfile.manager`) is a fast, lightweight (~30 MB per-ABI APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF & Office document reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**. Learn more at **[sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/)**.
+**OpenFile** (`com.openfile.manager`) is a fast, lightweight (~29 MB `arm64-v8a` APK), **privacy-first, open-source Android file manager, file explorer, and media studio** built with **Kotlin** and **Jetpack Compose (Material 3)**. Designed as a completely **ad-free, zero-telemetry** replacement for bloated file managers, OpenFile unifies internal storage, SD cards, USB OTG drives, `/Android/data` & `/Android/obb` directories (SAF, Shizuku, and Root `su`), multi-format archives (`ZIP`, `7Z`, `TAR`, `GZ`, `BZ2`, `XZ`), LAN network shares (**SMB2/3**, **SFTP**, **FTP/FTPS**), and a built-in **Wi-Fi FTP Server** into a smooth 60/120fps interface—paired with an integrated **PDF, Office, EPUB & code reader**, **FFmpeg video & music player**, **photo editor**, **storage analyzer**, and **APK manager**. Learn more at **[sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/)**.
 
 > **Official Website:** [sumon317.github.io/OpenFile](https://sumon317.github.io/OpenFile/) · **Latest APK:** [GitHub Releases](https://github.com/sumon317/OpenFile/releases) · **Orion Store:** [Orion Store](https://rookieenough.github.io/Orion-Data/app/?id=openfile) · **Issues:** [GitHub Issues](https://github.com/sumon317/OpenFile/issues)
 
@@ -62,12 +62,12 @@
 | Capability | OpenFile |
 | :--- | :--- |
 | **Price, Ads & Tracking** | **100% Free, GPLv3 Open Source, Zero Ads, Zero Telemetry** |
-| **App Size** | **~30 MB** (per-ABI release APKs for `arm64-v8a` & `armeabi-v7a`; ~78 MB universal) |
+| **App Size** | **29.3 MB** (`arm64-v8a`), **27.4 MB** (`armeabi-v7a`), **74.4 MB** (`universal`) for `v2.2.17` |
 | **Storage Access** | Internal Storage, SD Card, USB OTG, `/Android/data` & `/Android/obb` (SAF / Shizuku / Root `su`) |
 | **Network & PC Sharing** | **SMB2/3** (Windows/NAS), **SFTP** (SSH key pinning), **FTP/FTPS**, mDNS LAN discovery, **Wi-Fi FTP Server** |
 | **Archives** | Browse, extract & compress **ZIP, 7Z, TAR, TAR.GZ, TAR.BZ2, TAR.XZ** (Zip-Slip protected) |
-| **Built-In Media Player** | **Media3 + FFmpeg** video player (`ASS`/`SSA` subtitles, Chromecast, PiP) + **Music Player** with DSP equalizer |
-| **Documents & OCR** | **PDF**, **DOCX/XLSX/PPTX/ODF**, **CBZ/CBR**, syntax-highlighted code editor, offline **ML Kit OCR** & dictionary |
+| **Built-In Media Player** | **Media3 + FFmpeg** video player (`ASS`/`SSA` subtitles, Chromecast, PiP) + **Music Player** with DSP equalizer, batch tag editor & lossless audio extraction (`v2.2.18` pre-release) |
+| **Documents & OCR** | **PDF**, **DOCX/XLSX/PPTX/ODF**, **EPUB** (`v2.2.18` pre-release), **CBZ/CBR**, syntax-highlighted code editor, offline **ML Kit OCR** & dictionary |
 | **Download & Updates** | **GitHub Releases** (built-in auto-updater), **Orion Store**, and **Obtainium** |
 
 ---
@@ -170,14 +170,14 @@ OpenFile also ships with a built-in **GitHub Releases Auto-Updater** (`AppUpdate
 ### 4. Built-In Document Suite (PDF, Office, Comics, Code & OCR)
 - **PDF Reader:** Fast page rendering, page-wise zoom, fullscreen scrubber, outline/search sheets, and PDF password protection via PDFBox.
 - **Microsoft Office & OpenDocument Viewer:** Native parsing for **DOCX/DOC**, **XLSX/XLS**, **PPTX/PPT**, and **ODT/ODS/ODP/ODF**.
-- **Comic & Markdown Reader:** Built-in **CBZ/CBR** comic viewer and Markdown renderer.
+- **EPUB, Comic & Markdown Reader:** Built-in **CBZ/CBR** comic viewer, Markdown renderer, and sandboxed **EPUB** reader with Day, Warm, and Night themes, table of contents, and automatic RTL/Arabic detection (`v2.2.18` pre-release).
 - **Code & Text Editor:** Line-numbered viewer and editor for `TXT`, `MD`, `JSON`, `XML`, `YAML`, `CSV`, `HTML`, and source code (`KT`, `JAVA`, `PY`, `JS`, `TS`, `C`, `CPP`, `RS`, `GO`, `RB`, `PHP`, `SQL`, `GRADLE`, and more).
 - **On-Device OCR & Dictionary:** Offline ML Kit text recognition on PDFs/images and instant word lookup in the built-in dictionary.
 
 ### 5. Media Studio (Music Player, FFmpeg Video Player & Chromecast)
-- **Music Player & Now Playing:** Optional blurred cover-art backdrop with dynamic button/accent colors, album-art carousel, translucent queue sheets with track artwork, vinyl mode, animated progress bars, lyrics, shuffle/repeat, and favorites.
+- **Music Player & Now Playing:** Optional blurred cover-art backdrop with dynamic button/accent colors, album-art carousel, translucent queue sheets with track artwork, vinyl mode, animated progress bars, lyrics, shuffle/repeat, favorites, and batch audio tag editing (`v2.2.18` pre-release).
 - **Equalizer & DSP:** Built-in studio equalizer powered by modern Android `Spatializer` and `AudioAttributes` effects.
-- **Video Player (Media3 + NextLib FFmpeg):** Hardware/HW+/SW FFmpeg decoding, libass-styled `ASS`/`SSA` subtitles, multi-audio track switching, playback speed, brightness/volume/seek gestures, watch-progress resume, Chromecast support, and Picture-in-Picture (PiP).
+- **Video Player (Media3 + NextLib FFmpeg):** Hardware/HW+/SW FFmpeg decoding, libass-styled `ASS`/`SSA` subtitles, multi-audio track switching, lossless zero-reencode audio extraction (`v2.2.18` pre-release), playback speed, brightness/volume/seek gestures, watch-progress resume, Chromecast support, and Picture-in-Picture (PiP).
 - **Mini Player & Home-Screen Widgets:** Persistent mini player with foreground playback service, plus home-screen widgets for music, favorites, pinned files, storage, FTP, and quick actions.
 
 ### 6. Photo Editor, Background Remover & Collage Studio
