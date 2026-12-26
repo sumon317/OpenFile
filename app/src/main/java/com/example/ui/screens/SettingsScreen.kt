@@ -87,6 +87,8 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.KeyOff
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -228,6 +230,8 @@ fun SettingsScreen(
     onAutoEnableEmbeddedSubtitlesChange: (Boolean) -> Unit = {},
     onPersistSubtitleStateChange: (Boolean) -> Unit = {},
     onRichVideoCardsChange: (Boolean) -> Unit = {},
+    onBiometricUnlockEnabledChange: (Boolean) -> Unit = {},
+    onRevokeBiometricUnlocks: () -> Unit = {},
     onFolderCollagePreviewsChange: (Boolean) -> Unit = {},
     onFolderCollageStyleChange: (FolderCollageStyle) -> Unit = {},
     onAnimatedVideoThumbnailsChange: (Boolean) -> Unit = {},
@@ -1578,6 +1582,27 @@ fun SettingsScreen(
                         subtitle = "Require confirmation prompt before erasing files or folders",
                         checked = settings.confirmBeforeDelete,
                         onCheckedChange = onConfirmDeleteChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Fingerprint,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Biometric Unlock for .oflock",
+                        subtitle = "Allow fingerprint or face unlock using Android Keystore (manual password always works)",
+                        checked = settings.biometricUnlockEnabled,
+                        onCheckedChange = onBiometricUnlockEnabledChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsActionTile(
+                        icon = Icons.Filled.KeyOff,
+                        iconTint = MaterialTheme.colorScheme.error,
+                        title = "Revoke Saved Biometric Unlocks",
+                        subtitle = "Clear all Keystore-wrapped .oflock unlock bindings on this device",
+                        onClick = onRevokeBiometricUnlocks
                     )
 
                     SettingsCardDivider()

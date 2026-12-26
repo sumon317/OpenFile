@@ -98,6 +98,7 @@ data class AppSettingsState(
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
     val pdfPageWiseZoom: Boolean = true,
     val richVideoCards: Boolean = true,
+    val biometricUnlockEnabled: Boolean = false,
     val folderCollagePreviews: Boolean = true,
     val folderCollageStyle: FolderCollageStyle = FolderCollageStyle.POLAROID_FOLDER,
     val folderCustomizations: Map<String, FolderCustomization> = emptyMap(),
@@ -494,6 +495,7 @@ class SettingsDataStore(
         val CATEGORY_FOLDER_VIEW_MODE = stringPreferencesKey("category_folder_view_mode")
         val PDF_PAGE_WISE_ZOOM = booleanPreferencesKey("pdf_page_wise_zoom")
         val RICH_VIDEO_CARDS = booleanPreferencesKey("rich_video_cards")
+        val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
         val FOLDER_COLLAGE_PREVIEWS = booleanPreferencesKey("folder_collage_previews")
         val FOLDER_COLLAGE_STYLE = stringPreferencesKey("folder_collage_style")
         val FOLDER_CUSTOMIZATIONS_JSON = stringPreferencesKey("folder_customizations_json")
@@ -631,6 +633,7 @@ class SettingsDataStore(
             }.getOrDefault(CategoryFolderViewMode.ALL_FILES),
             pdfPageWiseZoom = prefs[Keys.PDF_PAGE_WISE_ZOOM] ?: true,
             richVideoCards = prefs[Keys.RICH_VIDEO_CARDS] ?: true,
+            biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
             folderCollagePreviews = prefs[Keys.FOLDER_COLLAGE_PREVIEWS] ?: true,
             folderCollageStyle = runCatching {
                 FolderCollageStyle.valueOf(prefs[Keys.FOLDER_COLLAGE_STYLE] ?: FolderCollageStyle.POLAROID_FOLDER.name)
@@ -826,6 +829,10 @@ class SettingsDataStore(
 
     suspend fun setRichVideoCards(enabled: Boolean) {
         dataStore.edit { it[Keys.RICH_VIDEO_CARDS] = enabled }
+    }
+
+    suspend fun setBiometricUnlockEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.BIOMETRIC_UNLOCK_ENABLED] = enabled }
     }
 
     suspend fun setFolderCollagePreviews(enabled: Boolean) {

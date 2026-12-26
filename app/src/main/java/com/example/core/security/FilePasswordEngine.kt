@@ -21,6 +21,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
 import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.UUID
@@ -74,6 +76,50 @@ data class UnlockedTempResult(
     val originalName: String,
     val isDirectory: Boolean
 )
+
+/**
+ * Active in-memory streaming decryption session for a single-file `.oflock` container (#22).
+ * Keys live strictly in RAM and are never persisted to disk.
+ */
+data class LockedContainerStreamSession(
+    val sessionId: String,
+    val lockedFile: File,
+    val originalName: String,
+    val isDirectory: Boolean,
+    internal val key: SecretKeySpec,
+    internal val baseNonce: ByteArray,
+    val dataStartOffset: Long,
+    val plaintextSize: Long,
+    val chunkCount: Int,
+    val chunkSize: Int
+)
+
+/**
+ * Thread-safe in-memory registry of active `.oflock` streaming sessions.
+ * Sessions can be revoked individually on viewer close or cleared all at once.
+ */
+object LockedStreamSessionRegistry {
+    private val sessions = ConcurrentHashMap<String, LockedContainerStreamSession>()
+
+    fun register(session: LockedContainerStreamSession): String {
+        sessions[session.sessionId] = session
+        return session.sessionId
+    }
+
+    fun get(sessionId: String): LockedContainerStreamSession? = sessions[sessionId]
+
+    fun revoke(sessionId: String?) {
+        if (sessionId.isNullOrBlank()) return
+        sessions.remove(sessionId)?.baseNonce?.fill(0)
+    }
+
+    fun clearAll() {
+        sessions.values.forEach { it.baseNonce.fill(0) }
+        sessions.clear()
+    }
+
+    fun activeCount(): Int = sessions.size
+}
 
 /**
  * Thrown when a user supplies an incorrect password for a PDF or `.oflock` container.
@@ -639,6 +685,169 @@ object FilePasswordEngine {
                 runCatching { workDir.deleteRecursively() }
             }
         }
+    }
+
+    /**
+     * Opens a seekable, on-demand streaming decryption session for a single-file `.oflock`
+     * container without extracting the file to disk (#22).
+     *
+     * Verifies the password immediately against metadata chunk 0 and computes the exact
+     * plaintext byte length in O(1) time for standard 256 KB chunked containers.
+     */
+    suspend fun openStreamingSession(
+        lockedFile: File,
+        password: String
+    ): Result<LockedContainerStreamSession> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(lockedFile.exists() && lockedFile.isFile) { "Locked file not found" }
+            val fileLen = lockedFile.length()
+            RandomAccessFile(lockedFile, "r").use { raf ->
+                val headerBytes = ByteArray(4 + 1 + 1 + 4 + SALT_BYTES + NONCE_BYTES)
+                raf.readFully(headerBytes)
+                val header = DataInputStream(ByteArrayInputStream(headerBytes)).use { readHeader(it) }
+                val key = deriveAesKey(password, header.salt, header.iterations)
+
+                val metaLen = raf.readInt()
+                if (metaLen <= 0 || metaLen > 1024 * 1024) {
+                    throw IllegalStateException("Corrupted encrypted container metadata")
+                }
+                val metaCipher = ByteArray(metaLen)
+                raf.readFully(metaCipher)
+                val metaPlain = try {
+                    gcmDecryptChunk(
+                        key = key,
+                        nonce = deriveChunkNonce(header.baseNonce, 0),
+                        aad = "OFLK:META:0".toByteArray(Charsets.UTF_8),
+                        cipherBytes = metaCipher
+                    )
+                } catch (_: AEADBadTagException) {
+                    throw WrongPasswordException("Incorrect password")
+                }
+
+                val (originalName, isDirectory) = DataInputStream(ByteArrayInputStream(metaPlain)).use { metaIn ->
+                    val nameLen = metaIn.readInt()
+                    require(nameLen in 1..4096) { "Invalid metadata name length" }
+                    val nameBytes = ByteArray(nameLen)
+                    metaIn.readFully(nameBytes)
+                    val isDir = metaIn.readBoolean()
+                    sanitizeSingleSegmentName(String(nameBytes, Charsets.UTF_8)) to isDir
+                }
+
+                if (isDirectory) {
+                    throw IllegalStateException("Streaming decryption is only supported for single files")
+                }
+
+                val dataStartOffset = raf.filePointer
+                val gcmTagBytes = GCM_TAG_BITS / 8
+                val fullChunkDiskBytes = 5L + CHUNK_SIZE.toLong() + gcmTagBytes.toLong()
+                val remainingDiskBytes = (fileLen - dataStartOffset).coerceAtLeast(0L)
+
+                // Fast O(1) size calculation for standard fixed-256KB-chunk containers
+                val fullChunks = if (remainingDiskBytes > 5L + gcmTagBytes) {
+                    (remainingDiskBytes - 1L) / fullChunkDiskBytes
+                } else {
+                    0L
+                }
+                val lastChunkOffset = dataStartOffset + fullChunks * fullChunkDiskBytes
+                raf.seek(lastChunkOffset)
+                val isFinalByte = raf.readByte().toInt()
+                val lastCipherLen = raf.readInt()
+                if (isFinalByte != 1 || lastCipherLen < gcmTagBytes ||
+                    lastChunkOffset + 5L + lastCipherLen.toLong() != fileLen
+                ) {
+                    throw IllegalStateException("Container layout is not seekable; falling back to extraction")
+                }
+
+                val lastPlainLen = (lastCipherLen - gcmTagBytes).toLong().coerceAtLeast(0L)
+                val plaintextSize = fullChunks * CHUNK_SIZE.toLong() + lastPlainLen
+                val chunkCount = (fullChunks + 1L).toInt()
+
+                LockedContainerStreamSession(
+                    sessionId = UUID.randomUUID().toString(),
+                    lockedFile = lockedFile,
+                    originalName = originalName,
+                    isDirectory = false,
+                    key = key,
+                    baseNonce = header.baseNonce,
+                    dataStartOffset = dataStartOffset,
+                    plaintextSize = plaintextSize,
+                    chunkCount = chunkCount,
+                    chunkSize = CHUNK_SIZE
+                )
+            }
+        }
+    }
+
+    /**
+     * Reads up to [length] decrypted bytes starting at [plaintextOffset] from [session] into [dest].
+     * Uses an optional caller-owned LRU [chunkCache] (max 2 chunks) to avoid re-decrypting the
+     * same 256 KB block across consecutive small reads.
+     */
+    fun readDecryptedRange(
+        session: LockedContainerStreamSession,
+        raf: RandomAccessFile,
+        plaintextOffset: Long,
+        dest: ByteArray,
+        destOffset: Int,
+        length: Int,
+        chunkCache: LinkedHashMap<Int, ByteArray>? = null
+    ): Int {
+        if (length <= 0 || plaintextOffset >= session.plaintextSize) return 0
+        val gcmTagBytes = GCM_TAG_BITS / 8
+        val fullChunkDiskBytes = 5L + session.chunkSize.toLong() + gcmTagBytes.toLong()
+
+        var totalCopied = 0
+        var cursor = plaintextOffset
+        val maxReadable = kotlin.math.min(length.toLong(), session.plaintextSize - plaintextOffset).toInt()
+
+        while (totalCopied < maxReadable) {
+            val zeroBasedChunk = (cursor / session.chunkSize.toLong()).toInt()
+            val chunkIndex = zeroBasedChunk + 1
+            val offsetInChunk = (cursor % session.chunkSize.toLong()).toInt()
+
+            val plainChunk = chunkCache?.get(chunkIndex) ?: run {
+                val diskOffset = session.dataStartOffset + zeroBasedChunk.toLong() * fullChunkDiskBytes
+                raf.seek(diskOffset)
+                val isFinalByte = raf.readByte().toInt()
+                if (isFinalByte != 0 && isFinalByte != 1) {
+                    throw IllegalStateException("Corrupted encrypted chunk marker at chunk $chunkIndex")
+                }
+                val isFinal = isFinalByte == 1
+                val cipherLen = raf.readInt()
+                if (cipherLen < gcmTagBytes || cipherLen > session.chunkSize + 1024) {
+                    throw IllegalStateException("Corrupted encrypted chunk length at chunk $chunkIndex")
+                }
+                val cipherBytes = ByteArray(cipherLen)
+                raf.readFully(cipherBytes)
+                val decrypted = try {
+                    gcmDecryptChunk(
+                        key = session.key,
+                        nonce = deriveChunkNonce(session.baseNonce, chunkIndex),
+                        aad = "OFLK:DATA:$chunkIndex:${if (isFinal) 1 else 0}".toByteArray(Charsets.UTF_8),
+                        cipherBytes = cipherBytes
+                    )
+                } catch (_: AEADBadTagException) {
+                    throw WrongPasswordException("Chunk $chunkIndex integrity verification failed")
+                }
+                if (chunkCache != null) {
+                    if (chunkCache.size >= 2) {
+                        val eldestKey = chunkCache.entries.firstOrNull()?.key
+                        if (eldestKey != null) {
+                            chunkCache.remove(eldestKey)?.fill(0)
+                        }
+                    }
+                    chunkCache[chunkIndex] = decrypted
+                }
+                decrypted
+            }
+
+            if (offsetInChunk >= plainChunk.size) break
+            val toCopy = kotlin.math.min(maxReadable - totalCopied, plainChunk.size - offsetInChunk)
+            System.arraycopy(plainChunk, offsetInChunk, dest, destOffset + totalCopied, toCopy)
+            totalCopied += toCopy
+            cursor += toCopy.toLong()
+        }
+        return totalCopied
     }
 
     /**

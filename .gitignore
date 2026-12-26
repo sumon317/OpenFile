@@ -10,9 +10,12 @@
 .cxx
 local.properties
 .env
+.env.example
 debug.keystore
 *.jks
 *.keystore
 /dist
 /.aistudio
+/.agents
+/GEMINI.md
 
