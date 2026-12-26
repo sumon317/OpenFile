@@ -364,7 +364,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         if (isFinishing && !isChangingConfigurations) {
-            com.example.core.storage.EphemeralCachePolicy.applyOnExit(cacheDir)
+            com.example.core.storage.EphemeralCachePolicy.applyOnExit(
+                cacheDir = cacheDir,
+                context = applicationContext,
+                respectActiveSessions = false
+            )
         }
         super.onDestroy()
     }
@@ -379,9 +383,13 @@ class MainActivity : ComponentActivity() {
             runCatching { Coil.imageLoader(applicationContext).memoryCache?.clear() }
         }
         // TRIM_MEMORY_COMPLETE (or above) is delivered when the app is in the background
-        // and about to be reclaimed - the closest signal to "removed from recents / RAM".
+        // and about to be reclaimed - prune stale caches without wiping Coil or active sessions.
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE) {
-            com.example.core.storage.EphemeralCachePolicy.applyOnExit(cacheDir)
+            com.example.core.storage.EphemeralCachePolicy.applyOnExit(
+                cacheDir = cacheDir,
+                context = null,
+                respectActiveSessions = true
+            )
         }
     }
 

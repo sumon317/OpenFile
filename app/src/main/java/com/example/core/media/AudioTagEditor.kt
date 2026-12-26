@@ -68,13 +68,21 @@ object AudioTagEditor {
         )
     }
 
-    fun applyBatchPatch(files: List<File>, patch: AudioTagPatch): BatchTagEditResult {
+    fun applyBatchPatch(
+        files: List<File>,
+        patch: AudioTagPatch,
+        onProgress: ((done: Int, total: Int, name: String) -> Unit)? = null,
+        isCancelled: (() -> Boolean)? = null
+    ): BatchTagEditResult {
         if (!patch.hasAnyUpdate) return BatchTagEditResult(0, 0, emptyList())
         var updated = 0
         var skipped = 0
         val failed = mutableListOf<String>()
+        val total = files.size
 
-        for (file in files) {
+        for ((index, file) in files.withIndex()) {
+            if (isCancelled?.invoke() == true) break
+            onProgress?.invoke(index + 1, total, file.name)
             if (!file.extension.equals("mp3", ignoreCase = true)) {
                 skipped++
                 continue

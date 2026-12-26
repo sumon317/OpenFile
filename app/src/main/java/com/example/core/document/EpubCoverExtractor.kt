@@ -201,10 +201,21 @@ object EpubCoverExtractor {
 
         val decoded = decodeSampledBitmap(rawBytes, safeTarget) ?: return null
         runCatching {
-            cacheFile.parentFile?.mkdirs()
-            cacheFile.outputStream().use { out ->
+            val parent = cacheFile.parentFile ?: return@runCatching
+            parent.mkdirs()
+            val tmpFile = File(parent, ".${cacheFile.name}.tmp")
+            tmpFile.outputStream().use { out ->
                 decoded.compress(Bitmap.CompressFormat.JPEG, 82, out)
             }
+            if (!tmpFile.renameTo(cacheFile)) {
+                tmpFile.copyTo(cacheFile, overwrite = true)
+                tmpFile.delete()
+            }
+            com.example.core.storage.AppCacheManager.pruneSubdir(
+                subdir = parent,
+                maxBytes = 24L * 1024L * 1024L,
+                maxFiles = 400
+            )
         }
         return decoded
     }

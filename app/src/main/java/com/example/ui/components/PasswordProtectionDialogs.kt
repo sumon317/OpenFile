@@ -43,6 +43,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -475,6 +487,7 @@ fun BatchPasswordProtectionDialog(
     classification: BatchSelectionClassification,
     unsupportedCount: Int = 0,
     onConfirm: (mode: BatchCryptoMode, password: String, deleteSourceAfterSuccess: Boolean) -> Unit,
+    onConfirmSingleContainer: ((password: String, containerName: String, deleteSourceAfterSuccess: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val defaultMode = remember(classification) {
@@ -489,6 +502,8 @@ fun BatchPasswordProtectionDialog(
     var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var deleteSourceAfterSuccess by remember { mutableStateOf(true) }
+    var packIntoSingleContainer by remember { mutableStateOf(false) }
+    var containerBaseName by remember { mutableStateOf("Protected_Files") }
 
     val targetCount = if (mode == BatchCryptoMode.LOCK) {
         classification.lockableCount
@@ -632,6 +647,36 @@ fun BatchPasswordProtectionDialog(
                     )
                 }
 
+                if (mode == BatchCryptoMode.LOCK && onConfirmSingleContainer != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { packIntoSingleContainer = !packIntoSingleContainer }
+                            .testTag("batch_password_single_container_row")
+                    ) {
+                        Checkbox(
+                            checked = packIntoSingleContainer,
+                            onCheckedChange = { packIntoSingleContainer = it }
+                        )
+                        Text(
+                            text = "Pack into one in-place .oflock v2 container (selective browse & decrypt)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    if (packIntoSingleContainer) {
+                        OutlinedTextField(
+                            value = containerBaseName,
+                            onValueChange = { containerBaseName = it },
+                            label = { Text("Container name") },
+                            suffix = { Text(".oflock") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("batch_password_container_name")
+                        )
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -656,7 +701,13 @@ fun BatchPasswordProtectionDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onConfirm(mode, password, deleteSourceAfterSuccess) },
+                onClick = {
+                    if (mode == BatchCryptoMode.LOCK && packIntoSingleContainer && onConfirmSingleContainer != null) {
+                        onConfirmSingleContainer(password, containerBaseName.trim().ifBlank { "Protected_Files" }, deleteSourceAfterSuccess)
+                    } else {
+                        onConfirm(mode, password, deleteSourceAfterSuccess)
+                    }
+                },
                 enabled = canSubmit,
                 modifier = Modifier.testTag("batch_password_confirm_button")
             ) {
@@ -681,6 +732,254 @@ fun BatchPasswordProtectionDialog(
  * Non-blocking bottom progress banner showing live byte progress, item counter, and ETA
  * for active or recently completed batch lock/unlock jobs.
  */
+/**
+ * In-place browser sheet for an unlocked multi-entry `.oflock` v2 container (#46).
+ * Reads metadata only from RAM; writes decrypted files to disk only when explicitly requested.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LockedContainerBrowserSheet(
+    session: com.example.core.security.LockedContainerManifestSession,
+    isBusy: Boolean = false,
+    progressText: String? = null,
+    onPreviewEntry: (com.example.core.security.LockedContainerEntry) -> Unit,
+    onExtractSelected: (List<com.example.core.security.LockedContainerEntry>, com.example.core.model.ConflictResolution, java.io.File?) -> Unit,
+    onExtractAll: (com.example.core.model.ConflictResolution, java.io.File?) -> Unit,
+    onManagePassword: (() -> Unit)? = null,
+    onCloseAndLock: () -> Unit
+) {
+    var searchQuery by remember(session.sessionId) { mutableStateOf("") }
+    var selectedPaths by remember(session.sessionId) { mutableStateOf(setOf<String>()) }
+    var conflictPolicy by remember(session.sessionId) { mutableStateOf(com.example.core.model.ConflictResolution.KEEP_BOTH) }
+    var showFolderPicker by remember(session.sessionId) { mutableStateOf(false) }
+    var customDestDir by remember(session.sessionId) { mutableStateOf<java.io.File?>(null) }
+
+    val defaultDestDir = remember(session.lockedFile) {
+        val parent = session.lockedFile.parentFile
+        val base = session.containerName.removeSuffix(".${com.example.core.security.FilePasswordEngine.LOCKED_EXTENSION}").ifBlank { "Decrypted" }
+        parent?.let { java.io.File(it, base) }
+    }
+    val effectiveDestDir = customDestDir ?: defaultDestDir
+
+    val filteredEntries = remember(session.entries, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isEmpty()) session.entries
+        else session.entries.filter { it.relativePath.lowercase().contains(q) }
+    }
+    val fileCount = remember(session.entries) { session.entries.count { !it.isDirectory } }
+    val selectedEntries = remember(session.entries, selectedPaths) {
+        session.entries.filter { it.relativePath in selectedPaths }
+    }
+    val allFilteredSelected = filteredEntries.isNotEmpty() && filteredEntries.all { it.relativePath in selectedPaths }
+
+    if (showFolderPicker) {
+        LocalFolderPickerDialog(
+            title = "Decrypt Destination",
+            initialDirectory = effectiveDestDir ?: session.lockedFile.parentFile,
+            onSelect = { dir ->
+                customDestDir = dir
+                showFolderPicker = false
+            },
+            onDismiss = { showFolderPicker = false }
+        )
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onCloseAndLock,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        modifier = Modifier.testTag("oflock_v2_browser_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = session.containerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${com.example.core.model.formatPlural(fileCount, "file")} • Unlocked in memory",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (onManagePassword != null) {
+                    TextButton(
+                        onClick = onManagePassword,
+                        enabled = !isBusy
+                    ) {
+                        Text("Password")
+                    }
+                }
+                TextButton(onClick = onCloseAndLock, modifier = Modifier.testTag("oflock_v2_lock_close")) {
+                    Text("Lock & Close")
+                }
+            }
+
+            if (isBusy && !progressText.isNullOrBlank()) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(
+                    text = progressText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Filter entries…") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                androidx.compose.material3.FilterChip(
+                    selected = allFilteredSelected,
+                    onClick = {
+                        selectedPaths = if (allFilteredSelected) {
+                            selectedPaths - filteredEntries.map { it.relativePath }.toSet()
+                        } else {
+                            selectedPaths + filteredEntries.map { it.relativePath }
+                        }
+                    },
+                    enabled = !isBusy && filteredEntries.isNotEmpty(),
+                    label = { Text(if (allFilteredSelected) "Clear" else "Select All") }
+                )
+                androidx.compose.material3.FilterChip(
+                    selected = conflictPolicy == com.example.core.model.ConflictResolution.KEEP_BOTH,
+                    onClick = { conflictPolicy = com.example.core.model.ConflictResolution.KEEP_BOTH },
+                    enabled = !isBusy,
+                    label = { Text("Rename") }
+                )
+                androidx.compose.material3.FilterChip(
+                    selected = conflictPolicy == com.example.core.model.ConflictResolution.SKIP,
+                    onClick = { conflictPolicy = com.example.core.model.ConflictResolution.SKIP },
+                    enabled = !isBusy,
+                    label = { Text("Skip") }
+                )
+                androidx.compose.material3.FilterChip(
+                    selected = conflictPolicy == com.example.core.model.ConflictResolution.OVERWRITE,
+                    onClick = { conflictPolicy = com.example.core.model.ConflictResolution.OVERWRITE },
+                    enabled = !isBusy,
+                    label = { Text("Overwrite") }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "To: ${effectiveDestDir?.absolutePath ?: "Same folder"}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { showFolderPicker = true },
+                    enabled = !isBusy
+                ) {
+                    Text("Choose")
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 300.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                items(filteredEntries, key = { it.relativePath }) { entry ->
+                    val checked = entry.relativePath in selectedPaths
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable(enabled = !entry.isDirectory && !isBusy) { onPreviewEntry(entry) }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                selectedPaths = if (isChecked) {
+                                    selectedPaths + entry.relativePath
+                                } else {
+                                    selectedPaths - entry.relativePath
+                                }
+                            },
+                            enabled = !isBusy
+                        )
+                        Icon(
+                            imageVector = if (entry.isDirectory) Icons.Filled.Folder else Icons.Filled.Description,
+                            contentDescription = null,
+                            tint = if (entry.isDirectory) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = entry.relativePath,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (!entry.isDirectory) {
+                                Text(
+                                    text = com.example.core.model.formatByteSize(entry.plaintextSize),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onExtractAll(conflictPolicy, customDestDir) },
+                    enabled = !isBusy && session.entries.isNotEmpty(),
+                    modifier = Modifier.weight(1f).testTag("oflock_v2_extract_all")
+                ) {
+                    Text("Decrypt All")
+                }
+                Button(
+                    onClick = { onExtractSelected(selectedEntries, conflictPolicy, customDestDir) },
+                    enabled = !isBusy && selectedEntries.isNotEmpty(),
+                    modifier = Modifier.weight(1f).testTag("oflock_v2_extract_selected")
+                ) {
+                    Text("Decrypt (${selectedEntries.size})")
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun BatchPasswordProgressBanner(
     snapshot: BatchCryptoProgressSnapshot,

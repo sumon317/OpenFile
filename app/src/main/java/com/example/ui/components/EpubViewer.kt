@@ -37,6 +37,7 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Button
@@ -139,6 +140,7 @@ fun EpubDocumentViewer(
     isBarsVisible: Boolean = true,
     onToggleImmersive: (() -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
+    onOpenMore: (() -> Unit)? = null,
     onReaderThemeChanged: ((EpubReaderTheme) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -457,6 +459,19 @@ fun EpubDocumentViewer(
                                 contentDescription = "Next chapter",
                                 tint = if (currentSpineIndex < loadedBook.chapters.lastIndex) barFg else barFg.copy(alpha = 0.3f)
                             )
+                        }
+                        if (onOpenMore != null) {
+                            IconButton(
+                                onClick = onOpenMore,
+                                modifier = Modifier.size(40.dp).testTag("epub_more_button")
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "More actions",
+                                    tint = barFg,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -127,7 +127,8 @@ import java.io.File
 fun PresentationViewer(
     file: FileReference,
     modifier: Modifier = Modifier,
-    dictionaryEngine: DictionaryEngine? = null
+    dictionaryEngine: DictionaryEngine? = null,
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -426,12 +427,21 @@ fun PresentationViewer(
                                     }
                                 }
                                 if (bodyText.isNotBlank()) {
-                                    SelectionContainer {
-                                        Text(
-                                            text = bodyText,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            lineHeight = 22.sp
-                                        )
+                                    WordLookupTextToolbarProvider(
+                                        onLookupSelectedText = { text -> lookupWordText = text },
+                                        onSearchInDocument = { q ->
+                                            searchQuery = q
+                                            isSearching = true
+                                        },
+                                        onSelectionActiveChange = onSelectionActiveChange
+                                    ) {
+                                        SelectionContainer {
+                                            Text(
+                                                text = bodyText,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                lineHeight = 22.sp
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -555,12 +565,21 @@ fun PresentationViewer(
                         )
                     }
                     if (isNotesExpanded) {
-                        SelectionContainer {
-                            Text(
-                                text = speakerNotes,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(vertical = 4.dp).verticalScroll(rememberScrollState())
-                            )
+                        WordLookupTextToolbarProvider(
+                            onLookupSelectedText = { text -> lookupWordText = text },
+                            onSearchInDocument = { q ->
+                                searchQuery = q
+                                isSearching = true
+                            },
+                            onSelectionActiveChange = onSelectionActiveChange
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = speakerNotes,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(vertical = 4.dp).verticalScroll(rememberScrollState())
+                                )
+                            }
                         }
                     }
                 }

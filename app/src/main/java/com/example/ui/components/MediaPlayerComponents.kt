@@ -206,6 +206,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Shadow
@@ -478,11 +479,8 @@ private fun sendAudioServiceCommand(
             this.action = action
             configure()
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent)
-        } else {
-            context.startService(intent)
-        }
+        // Service is already running, so use startService to avoid unnecessary foreground starts on pause/seek.
+        context.startService(intent)
     }
 }
 
@@ -568,6 +566,8 @@ fun AudioPlayerPreview(
     keepSystemStatusBarUntouched: Boolean = true,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
+    onOpenAs: ((FileReference) -> Unit)? = null,
+    onOpenProperties: ((FileReference) -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     hasPrevious: Boolean = false,
@@ -1013,12 +1013,27 @@ fun AudioPlayerPreview(
         }
 
         val targetUri = withContext(Dispatchers.IO) { MediaPlaybackStateHolder.resolvePlayableUri(file) }
+        val savedResumePos = if (reloadNonce > 0 && currentPositionMs > 0L) {
+            currentPositionMs
+        } else {
+            withContext(Dispatchers.IO) {
+                if (com.example.core.media.AudioResumeStore.resumeEnabled &&
+                    !file.uriOrPath.startsWith("${LockedContainerDataSource.SCHEME}://", ignoreCase = true)
+                ) {
+                    com.example.core.media.AudioResumeStore.getProgress(context, file.uriOrPath)?.positionMs ?: 0L
+                } else 0L
+            }
+        }
         withContext(Dispatchers.Main.immediate) {
-            currentPositionMs = 0L
+            currentPositionMs = savedResumePos
             durationMs = trackInfo?.durationMs?.takeIf { it > 0L } ?: 0L
             isPrepared = false
             val mediaItem = MediaItem.fromUri(targetUri)
-            exoPlayer.setMediaItem(mediaItem, true)
+            if (savedResumePos > 0L) {
+                exoPlayer.setMediaItem(mediaItem, savedResumePos)
+            } else {
+                exoPlayer.setMediaItem(mediaItem, true)
+            }
             if (playbackSpeed != 1.0f) {
                 exoPlayer.setPlaybackSpeed(playbackSpeed)
             }
@@ -1035,7 +1050,7 @@ fun AudioPlayerPreview(
             MediaPlaybackStateHolder.updatePlaylist(effectivePlaylist, currentIdx)
             MediaPlaybackStateHolder.updateCurrentFile(file)
             MediaPlaybackStateHolder.updateIsPlaying(true)
-            MediaPlaybackStateHolder.updateCurrentPosition(0L)
+            MediaPlaybackStateHolder.updateCurrentPosition(savedResumePos)
             MediaPlaybackStateHolder.updatePlaybackError(null)
         }
     }
@@ -1546,10 +1561,30 @@ fun AudioPlayerPreview(
                                 modifier = Modifier.testTag("audio_menu_settings")
                             )
                         }
+                        if (onOpenAs != null) {
+                            DropdownMenuItem(
+                                text = { Text("Open as...", color = apOverlayFg) },
+                                leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = apMenuIconMuted) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenAs(file)
+                                }
+                            )
+                        }
+                        if (onOpenProperties != null) {
+                            DropdownMenuItem(
+                                text = { Text("Properties", color = apOverlayFg) },
+                                leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, tint = apMenuIconMuted) },
+                                onClick = {
+                                    showMoreMenu = false
+                                    onOpenProperties(file)
+                                }
+                            )
+                        }
                         if (onOpenExternal != null) {
                             HorizontalDivider(color = apOverlayDivider)
                             DropdownMenuItem(
-                                text = { Text("Open in External Player", color = apOverlayFg) },
+                                text = { Text("Open With...", color = apOverlayFg) },
                                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, tint = apMenuIconMuted) },
                                 onClick = {
                                     showMoreMenu = false
@@ -1693,7 +1728,9 @@ fun AudioPlayerPreview(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = formatMediaDuration(displayedPositionMs),
+                    text = formatMediaDuration(
+                        if (durationMs > 0L) displayedPositionMs.coerceAtMost(durationMs) else displayedPositionMs
+                    ),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontWeight = FontWeight.Medium,
                         fontFamily = playerFontFamily
@@ -2131,18 +2168,53 @@ fun AudioPlayerPreview(
                     .padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Left: Album Art Card + Optional Non-Rotating Visualizer Below Artwork
+                // Left: Album Art Card / CoverFlow + Optional Non-Rotating Visualizer Below Artwork
                 Column(
                     modifier = Modifier
                         .fillMaxHeight()
                         .weight(0.45f)
-                        .then(horizontalTrackSwipeModifier),
+                        .then(if (!musicSettings.coverFlowEnabled) horizontalTrackSwipeModifier else Modifier),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
+                    if (musicSettings.coverFlowEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .heightIn(max = 260.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CoverFlowArtworkDeck(
+                                playlist = effectivePlaylist,
+                                currentIndex = currentIdx,
+                                currentArtwork = trackInfo?.artwork,
+                                effectiveArtShape = if (isVinylMode) CircleShape else effectiveArtShape,
+                                isVinylMode = isVinylMode,
+                                isPlaying = isPlaying,
+                                vinylAngle = vinylAngle,
+                                rotateIfCircle = isCircleShape && musicSettings.rotateIfCircle,
+                                themeAccent = themeAccent,
+                                themeSurface = themeSurface,
+                                isDarkBackdrop = isDarkBackdrop,
+                                swipeEnabled = musicSettings.swipeGesturesEnabled && musicSettings.swipeHorizontalEnabled,
+                                onTapCenter = { showLyricsSheet = true },
+                                onDoubleTapCenter = {
+                                    val nextFav = !isFavorite
+                                    isFavorite = nextFav
+                                    onToggleFavorite?.invoke(file)
+                                    toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
+                                },
+                                onSelectPrevious = { handleSkipPrevious() },
+                                onSelectNext = { handleSkipNext() }
+                            )
+                        }
+                    } else {
                     Card(
                         modifier = Modifier
-                            .size(230.dp)
+                            .weight(1f, fill = false)
+                            .aspectRatio(1f)
+                            .sizeIn(maxWidth = 230.dp, maxHeight = 230.dp)
                             .pointerInput(file.uriOrPath) {
                                 detectTapGestures(
                                     onTap = { showLyricsSheet = true },
@@ -2159,7 +2231,11 @@ fun AudioPlayerPreview(
                         elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
                         border = androidx.compose.foundation.BorderStroke(
                             if (isVinylMode || isCircleShape) 2.dp else 1.dp,
-                            if (isVinylMode || isCircleShape) themeAccent.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f)
+                            when {
+                                isVinylMode || isCircleShape -> themeAccent.copy(alpha = 0.4f)
+                                isDarkBackdrop -> Color.White.copy(alpha = 0.08f)
+                                else -> MaterialTheme.colorScheme.outlineVariant
+                            }
                         ),
                         colors = CardDefaults.cardColors(containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface)
                     ) {
@@ -2225,7 +2301,8 @@ fun AudioPlayerPreview(
                                             Icon(
                                                 imageVector = Icons.Filled.Audiotrack,
                                                 contentDescription = null,
-                                                tint = Color.White.copy(alpha = 0.6f),
+                                                tint = if (isDarkBackdrop) Color.White.copy(alpha = 0.6f)
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                                 modifier = Modifier.size(72.dp)
                                             )
                                         }
@@ -2233,6 +2310,7 @@ fun AudioPlayerPreview(
                                 }
                             }
                         }
+                    }
                     }
 
                     // Optional non-rotating Visualizer Pill strictly beneath the album art (never on disc & never spinning)
@@ -2346,9 +2424,34 @@ fun AudioPlayerPreview(
                         modifier = Modifier
                             .weight(1f, fill = false)
                             .fillMaxWidth()
-                            .heightIn(max = 240.dp),
+                            .heightIn(max = if (musicSettings.coverFlowEnabled) 270.dp else 240.dp),
                         contentAlignment = Alignment.Center
                     ) {
+                        if (musicSettings.coverFlowEnabled) {
+                            CoverFlowArtworkDeck(
+                                playlist = effectivePlaylist,
+                                currentIndex = currentIdx,
+                                currentArtwork = trackInfo?.artwork,
+                                effectiveArtShape = if (isVinylMode) CircleShape else effectiveArtShape,
+                                isVinylMode = isVinylMode,
+                                isPlaying = isPlaying,
+                                vinylAngle = vinylAngle,
+                                rotateIfCircle = isCircleShape && musicSettings.rotateIfCircle,
+                                themeAccent = themeAccent,
+                                themeSurface = themeSurface,
+                                isDarkBackdrop = isDarkBackdrop,
+                                swipeEnabled = musicSettings.swipeGesturesEnabled && musicSettings.swipeHorizontalEnabled,
+                                onTapCenter = { showLyricsSheet = true },
+                                onDoubleTapCenter = {
+                                    val nextFav = !isFavorite
+                                    isFavorite = nextFav
+                                    onToggleFavorite?.invoke(file)
+                                    toastMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites"
+                                },
+                                onSelectPrevious = { handleSkipPrevious() },
+                                onSelectNext = { handleSkipNext() }
+                            )
+                        } else {
                         HorizontalPager(
                             state = pagerState,
                             userScrollEnabled = musicSettings.swipeGesturesEnabled && musicSettings.swipeHorizontalEnabled,
@@ -2392,7 +2495,11 @@ fun AudioPlayerPreview(
                                     elevation = CardDefaults.cardElevation(defaultElevation = if (isCurrent) 10.dp else 2.dp),
                                     border = androidx.compose.foundation.BorderStroke(
                                         if (isVinylMode || isCircleShape) 2.dp else 1.dp,
-                                        if (isVinylMode || isCircleShape) themeAccent.copy(alpha = 0.4f) else Color.White.copy(alpha = 0.08f)
+                                        when {
+                                            isVinylMode || isCircleShape -> themeAccent.copy(alpha = 0.4f)
+                                            isDarkBackdrop -> Color.White.copy(alpha = 0.08f)
+                                            else -> MaterialTheme.colorScheme.outlineVariant
+                                        }
                                     ),
                                     colors = CardDefaults.cardColors(
                                         containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface
@@ -2460,7 +2567,8 @@ fun AudioPlayerPreview(
                                                         Icon(
                                                             imageVector = Icons.Filled.Audiotrack,
                                                             contentDescription = null,
-                                                            tint = Color.White.copy(alpha = 0.6f),
+                                                            tint = if (isDarkBackdrop) Color.White.copy(alpha = 0.6f)
+                                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                                                             modifier = Modifier.size(72.dp)
                                                         )
                                                     }
@@ -2470,6 +2578,7 @@ fun AudioPlayerPreview(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -2656,7 +2765,7 @@ fun AudioPlayerPreview(
                         )
                         Text(
                             text = buildString {
-                                append("${displayPlaylist.size} tracks")
+                                append(com.example.core.model.formatPlural(displayPlaylist.size, "track"))
                                 if (isShuffleEnabled) append(" • Shuffled (#${activeDisplayIdx + 1})")
                             },
                             style = MaterialTheme.typography.labelMedium,
@@ -3057,6 +3166,281 @@ fun AudioPlayerPreview(
     }
 }
 
+@Composable
+private fun CoverFlowArtworkDeck(
+    playlist: List<FileReference>,
+    currentIndex: Int,
+    currentArtwork: ImageBitmap?,
+    effectiveArtShape: androidx.compose.ui.graphics.Shape,
+    isVinylMode: Boolean,
+    isPlaying: Boolean,
+    vinylAngle: Float,
+    rotateIfCircle: Boolean,
+    themeAccent: Color,
+    themeSurface: Color,
+    isDarkBackdrop: Boolean = true,
+    swipeEnabled: Boolean,
+    onTapCenter: () -> Unit,
+    onDoubleTapCenter: () -> Unit,
+    onSelectPrevious: () -> Unit,
+    onSelectNext: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val switchThresholdPx = with(density) { 80.dp.toPx() }
+    val shuffleMode by MediaPlaybackStateHolder.shuffleMode.collectAsState()
+
+    // Strict boundary clamping matching active shuffle/linear playback order (#49).
+    val orderedIndices = remember(playlist, currentIndex, shuffleMode) {
+        MediaPlaybackStateHolder.orderedIndicesForDisplay(playlist, currentIndex)
+    }
+    val curPosInOrder = orderedIndices.indexOf(currentIndex).takeIf { it >= 0 } ?: 0
+    val prevFile = if (curPosInOrder > 0) orderedIndices.getOrNull(curPosInOrder - 1)?.let { playlist.getOrNull(it) } else null
+    val curFile = playlist.getOrNull(currentIndex) ?: return
+    val nextFile = if (curPosInOrder < orderedIndices.lastIndex) orderedIndices.getOrNull(curPosInOrder + 1)?.let { playlist.getOrNull(it) } else null
+
+    val dragOffsetX = remember(curFile.uriOrPath) { androidx.compose.animation.core.Animatable(0f) }
+
+    val prevArtwork by produceState<ImageBitmap?>(initialValue = null, key1 = prevFile?.uriOrPath) {
+        value = prevFile?.let { withContext(Dispatchers.IO) { extractAudioTrackInfo(context, it).artwork } }
+    }
+    val centerArtwork by produceState<ImageBitmap?>(initialValue = currentArtwork, key1 = curFile.uriOrPath) {
+        value = currentArtwork ?: withContext(Dispatchers.IO) { extractAudioTrackInfo(context, curFile).artwork }
+    }
+    val nextArtwork by produceState<ImageBitmap?>(initialValue = null, key1 = nextFile?.uriOrPath) {
+        value = nextFile?.let { withContext(Dispatchers.IO) { extractAudioTrackInfo(context, it).artwork } }
+    }
+
+    val currentPrev by rememberUpdatedState(onSelectPrevious)
+    val currentNext by rememberUpdatedState(onSelectNext)
+    val hasPrev = prevFile != null
+    val hasNext = nextFile != null
+
+    val dragFraction = (dragOffsetX.value / (switchThresholdPx * 2f)).coerceIn(-1f, 1f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(curFile.uriOrPath, swipeEnabled, hasPrev, hasNext) {
+                if (!swipeEnabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragEnd = {
+                        val dx = dragOffsetX.value
+                        scope.launch {
+                            when {
+                                dx <= -switchThresholdPx && hasNext -> currentNext()
+                                dx >= switchThresholdPx && hasPrev -> currentPrev()
+                                else -> dragOffsetX.animateTo(
+                                    0f,
+                                    androidx.compose.animation.core.spring(
+                                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                                    )
+                                )
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        scope.launch { dragOffsetX.animateTo(0f) }
+                    },
+                    onHorizontalDrag = { change, dragAmount ->
+                        change.consume()
+                        val rawNext = dragOffsetX.value + dragAmount
+                        val clamped = when {
+                            rawNext > 0f && !hasPrev -> rawNext * 0.25f
+                            rawNext < 0f && !hasNext -> rawNext * 0.25f
+                            else -> rawNext
+                        }.coerceIn(-switchThresholdPx * 2.2f, switchThresholdPx * 2.2f)
+                        scope.launch { dragOffsetX.snapTo(clamped) }
+                    }
+                )
+            }
+            .testTag("coverflow_deck"),
+        contentAlignment = Alignment.Center
+    ) {
+        val sideCardSize = 152.dp
+        val centerCardSize = 196.dp
+        val sideOffsetPx = with(density) { 104.dp.toPx() }
+
+        if (prevFile != null) {
+            Card(
+                modifier = Modifier
+                    .size(sideCardSize)
+                    .graphicsLayer {
+                        translationX = -sideOffsetPx + dragOffsetX.value * 0.55f
+                        rotationY = 26f - (dragFraction * 18f)
+                        cameraDistance = 14f * density.density
+                        scaleX = 0.86f + dragFraction.coerceAtLeast(0f) * 0.14f
+                        scaleY = 0.86f + dragFraction.coerceAtLeast(0f) * 0.14f
+                        alpha = (0.72f + dragFraction.coerceAtLeast(0f) * 0.28f).coerceIn(0.4f, 1f)
+                    }
+                    .clickable(onClick = onSelectPrevious)
+                    .testTag("coverflow_prev_card"),
+                shape = effectiveArtShape,
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface)
+            ) {
+                CoverFlowArtImage(prevArtwork, themeAccent, themeSurface, isDarkBackdrop)
+            }
+        }
+
+        if (nextFile != null) {
+            Card(
+                modifier = Modifier
+                    .size(sideCardSize)
+                    .graphicsLayer {
+                        translationX = sideOffsetPx + dragOffsetX.value * 0.55f
+                        rotationY = -26f - (dragFraction * 18f)
+                        cameraDistance = 14f * density.density
+                        scaleX = 0.86f + (-dragFraction).coerceAtLeast(0f) * 0.14f
+                        scaleY = 0.86f + (-dragFraction).coerceAtLeast(0f) * 0.14f
+                        alpha = (0.72f + (-dragFraction).coerceAtLeast(0f) * 0.28f).coerceIn(0.4f, 1f)
+                    }
+                    .clickable(onClick = onSelectNext)
+                    .testTag("coverflow_next_card"),
+                shape = effectiveArtShape,
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                colors = CardDefaults.cardColors(containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface)
+            ) {
+                CoverFlowArtImage(nextArtwork, themeAccent, themeSurface, isDarkBackdrop)
+            }
+        }
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.graphicsLayer {
+                translationX = dragOffsetX.value
+                rotationY = -dragFraction * 14f
+                cameraDistance = 14f * density.density
+                val shrink = 1f - kotlin.math.abs(dragFraction) * 0.12f
+                scaleX = shrink
+                scaleY = shrink
+            }
+        ) {
+            Card(
+                modifier = Modifier
+                    .size(centerCardSize)
+                    .pointerInput(curFile.uriOrPath) {
+                        detectTapGestures(
+                            onTap = { onTapCenter() },
+                            onDoubleTap = { onDoubleTapCenter() }
+                        )
+                    }
+                    .testTag("audio_album_card"),
+                shape = effectiveArtShape,
+                elevation = CardDefaults.cardElevation(defaultElevation = 12.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    if (isVinylMode) 2.dp else 1.dp,
+                    when {
+                        isVinylMode -> themeAccent.copy(alpha = 0.45f)
+                        isDarkBackdrop -> Color.White.copy(alpha = 0.12f)
+                        else -> MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                colors = CardDefaults.cardColors(containerColor = if (isVinylMode) Color(0xFF14151B) else themeSurface)
+            ) {
+                val shouldSpin = isPlaying && (isVinylMode || rotateIfCircle)
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (shouldSpin) Modifier.graphicsLayer(rotationZ = vinylAngle) else Modifier),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isVinylMode) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFF14151B),
+                            border = androidx.compose.foundation.BorderStroke(3.dp, Color(0xFF282A36)),
+                            modifier = Modifier.fillMaxSize().padding(8.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Box(modifier = Modifier.fillMaxSize(0.88f).border(1.dp, Color(0xFF22242E), CircleShape))
+                                Box(modifier = Modifier.fillMaxSize(0.72f).border(1.dp, Color(0xFF262834), CircleShape))
+                                Box(modifier = Modifier.fillMaxSize(0.56f).border(1.dp, Color(0xFF22242E), CircleShape))
+                                Surface(
+                                    shape = CircleShape,
+                                    color = themeAccent,
+                                    modifier = Modifier.fillMaxSize(0.42f)
+                                ) {
+                                    if (centerArtwork != null) {
+                                        Image(
+                                            bitmap = centerArtwork!!,
+                                            contentDescription = "Album Art",
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentScale = ContentScale.Crop
+                                        )
+                                    } else {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Filled.Album, contentDescription = null, tint = PlayerOnDarkPrimary, modifier = Modifier.size(30.dp))
+                                        }
+                                    }
+                                }
+                                Surface(shape = CircleShape, color = Color.Black, modifier = Modifier.size(12.dp)) {}
+                            }
+                        }
+                    } else {
+                        CoverFlowArtImage(centerArtwork, themeAccent, themeSurface, isDarkBackdrop)
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .width(centerCardSize * 0.88f)
+                    .height(26.dp)
+                    .clip(effectiveArtShape)
+                    .graphicsLayer {
+                        scaleY = -1f
+                        alpha = 0.24f
+                        compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen
+                    }
+                    .drawWithContent {
+                        drawContent()
+                        drawRect(
+                            brush = Brush.verticalGradient(listOf(Color.Transparent, Color.White)),
+                            blendMode = androidx.compose.ui.graphics.BlendMode.DstIn
+                        )
+                    }
+                    .testTag("coverflow_center_reflection")
+            ) {
+                CoverFlowArtImage(centerArtwork, themeAccent, themeSurface, isDarkBackdrop)
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoverFlowArtImage(
+    artwork: ImageBitmap?,
+    themeAccent: Color,
+    themeSurface: Color,
+    isDarkBackdrop: Boolean = true
+) {
+    if (artwork != null) {
+        Image(
+            bitmap = artwork,
+            contentDescription = "Album Art",
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(themeAccent.copy(alpha = 0.5f), themeSurface))),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Audiotrack,
+                contentDescription = null,
+                tint = if (isDarkBackdrop) Color.White.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                modifier = Modifier.size(56.dp)
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun InPlayerMusicSettingsSheet(
@@ -3240,6 +3624,22 @@ private fun InPlayerMusicSettingsSheet(
             }
 
             // 2. Visualizer Pill Below Artwork (never on disc, never rotates)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("3-Deck CoverFlow Carousel", style = MaterialTheme.typography.bodyMedium, color = sheetFg)
+                    Text("Angled neighbor covers with center reflection & queue clamping", style = MaterialTheme.typography.bodySmall, color = sheetMuted)
+                }
+                Switch(
+                    checked = musicSettings.coverFlowEnabled,
+                    onCheckedChange = { enabled -> onSettingsChange { it.copy(coverFlowEnabled = enabled) } },
+                    colors = switchColors
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -4161,6 +4561,8 @@ fun VideoPlayerPreview(
     onSubtitlePreferenceChanged: ((enabled: Boolean, preferredLanguage: String?) -> Unit)? = null,
     onSelectMedia: ((FileReference) -> Unit)? = null,
     onOpenExternal: (() -> Unit)? = null,
+    onOpenAs: ((FileReference) -> Unit)? = null,
+    onOpenProperties: ((FileReference) -> Unit)? = null,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
     hasPrevious: Boolean = false,
@@ -6011,6 +6413,38 @@ fun VideoPlayerPreview(
                                             }
                                         )
                                     }
+                                    if (onOpenAs != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Open as...", color = moreMenuFg) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                                    contentDescription = null,
+                                                    tint = moreMenuFg
+                                                )
+                                            },
+                                            onClick = {
+                                                showVideoMoreMenu = false
+                                                onOpenAs(file)
+                                            }
+                                        )
+                                    }
+                                    if (onOpenProperties != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Properties", color = moreMenuFg) },
+                                            leadingIcon = {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Info,
+                                                    contentDescription = null,
+                                                    tint = moreMenuFg
+                                                )
+                                            },
+                                            onClick = {
+                                                showVideoMoreMenu = false
+                                                onOpenProperties(file)
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Open With...", color = moreMenuFg) },
                                         leadingIcon = {
@@ -6747,7 +7181,7 @@ private fun VideoPlaylistSheet(
                         color = plFg
                     )
                     Text(
-                        text = "${playlist.size} videos in folder",
+                        text = "${com.example.core.model.formatPlural(playlist.size, "video")} in folder",
                         style = MaterialTheme.typography.labelSmall,
                         color = plMuted
                     )

@@ -113,6 +113,9 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.example.core.archive.ArchiveCreationFormat
+import com.example.core.model.ConflictResolution
+import com.example.core.model.formatPlural
+import com.example.ui.components.barSwipeUpGesture
 import com.example.core.apps.AppApkExportProgress
 import com.example.core.database.BookmarkEntity
 import com.example.core.database.TrashItemEntity
@@ -174,6 +177,8 @@ fun StorageAnalysisScreen(
     onOpenProperties: (FileReference) -> Unit = {},
     onOpenParentFolder: (FileReference) -> Unit = {},
     onOpenWithExternal: ((FileReference) -> Unit)? = null,
+    onOpenAs: ((FileReference) -> Unit)? = null,
+    onOpenSelectionSummary: ((List<FileReference>) -> Unit)? = null,
     onQuickPreview: ((FileReference) -> Unit)? = null,
     onCompressItems: (List<FileReference>, String, ArchiveCreationFormat) -> Unit = { _, _, _ -> },
     onOpenMultiPhotoTools: ((List<FileReference>) -> Unit)? = null,
@@ -317,7 +322,7 @@ fun StorageAnalysisScreen(
                 Text("Storage Analyzer", style = MaterialTheme.typography.titleLarge)
                 if (report != null) {
                     Text(
-                        text = "${report.scannedFilesCount} files across ${report.scannedDirectoriesCount} folders",
+                        text = "${formatPlural(report.scannedFilesCount, "file")} across ${formatPlural(report.scannedDirectoriesCount, "folder")}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -663,6 +668,7 @@ fun StorageAnalysisScreen(
                     onProperties = onOpenProperties,
                     onOpenParentFolder = onOpenParentFolder,
                     onOpenWith = onOpenWithExternal,
+                    onOpenAs = onOpenAs,
                     onQuickPreview = onQuickPreview,
                     onCompress = { item -> compressTargets = listOf(item) }
                 )
@@ -737,6 +743,7 @@ fun StorageAnalysisScreen(
                     onProperties = onOpenProperties,
                     onOpenParentFolder = onOpenParentFolder,
                     onOpenWith = onOpenWithExternal,
+                    onOpenAs = onOpenAs,
                     onQuickPreview = onQuickPreview,
                     onCompress = { fileRef -> compressTargets = listOf(fileRef) }
                 )
@@ -748,13 +755,50 @@ fun StorageAnalysisScreen(
             val selectedPhotosList = remember(selectedItemsList) {
                 selectedItemsList.filter { com.example.ui.components.isPhotoFileReference(it) }
             }
+            val analyzerSwipeAction = settings.selectionBarSwipeUpAction
+            val triggerAnalyzerSwipeUp: () -> Unit = {
+                when (analyzerSwipeAction) {
+                    com.example.core.datastore.SelectionBarSwipeUpAction.PROPERTIES -> {
+                        if (selectedItemsList.size == 1) onOpenProperties(selectedItemsList.first())
+                        else onOpenSelectionSummary?.invoke(selectedItemsList)
+                    }
+                    com.example.core.datastore.SelectionBarSwipeUpAction.SHARE -> onShareItems(selectedItemsList)
+                    com.example.core.datastore.SelectionBarSwipeUpAction.MOVE -> {
+                        onCopyItems(selectedItemsList, ClipboardMode.CUT)
+                        selectedUris = emptySet()
+                    }
+                    com.example.core.datastore.SelectionBarSwipeUpAction.COMPRESS -> compressTargets = selectedItemsList
+                    com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED -> Unit
+                }
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (analyzerSwipeAction != com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED) {
+                            Modifier.barSwipeUpGesture(triggerAnalyzerSwipeUp)
+                        } else Modifier
+                    )
                     .testTag("analyzer_bottom_selection_bar")
             ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (analyzerSwipeAction != com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .width(32.dp)
+                                .height(3.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    CircleShape
+                                )
+                        )
+                    }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -835,7 +879,15 @@ fun StorageAnalysisScreen(
                             testTag = "analyzer_multiselect_info",
                             onClick = { onOpenProperties(selectedItemsList.first()) }
                         )
+                    } else if (onOpenSelectionSummary != null) {
+                        AnalyzerBottomActionItem(
+                            icon = Icons.Filled.Info,
+                            label = "Summary",
+                            testTag = "analyzer_multiselect_summary",
+                            onClick = { onOpenSelectionSummary(selectedItemsList) }
+                        )
                     }
+                }
                 }
             }
         }
@@ -1285,7 +1337,7 @@ private fun StorageOverviewTab(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "${bucket.categoryName} (${bucket.fileCount} files)",
+                            text = "${bucket.categoryName} (${formatPlural(bucket.fileCount, "file")})",
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1322,7 +1374,7 @@ private fun StorageOverviewTab(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "$ext ($count files)",
+                        text = "$ext (${formatPlural(count, "file")})",
                         style = MaterialTheme.typography.labelMedium,
                         fontFamily = JetBrainsMonoFamily
                     )
@@ -1353,6 +1405,7 @@ private fun LargestFilesTab(
     onProperties: (FileReference) -> Unit,
     onOpenParentFolder: (FileReference) -> Unit,
     onOpenWith: ((FileReference) -> Unit)?,
+    onOpenAs: ((FileReference) -> Unit)? = null,
     onQuickPreview: ((FileReference) -> Unit)?,
     onCompress: (FileReference) -> Unit
 ) {
@@ -1379,6 +1432,7 @@ private fun LargestFilesTab(
                 isBookmarked = file.uriOrPath in bookmarkedPaths,
                 showThumbnails = settings.showThumbnails,
                 showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
                 showExtensions = settings.showFileExtensions,
                 onClick = { onItemClick(file) },
                 onLongClick = { onItemLongClick(file) },
@@ -1391,6 +1445,7 @@ private fun LargestFilesTab(
                 onProperties = { onProperties(file) },
                 onOpenParentFolder = { onOpenParentFolder(file) },
                 onOpenWith = if (onOpenWith != null) ({ onOpenWith(file) }) else null,
+                onOpenAs = if (onOpenAs != null) ({ onOpenAs(file) }) else null,
                 onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(file) }) else null,
                 onCompress = { onCompress(file) },
                 showParentPath = true,
@@ -1442,6 +1497,7 @@ private fun LargestDirectoriesTab(
                 isBookmarked = dirRef.uriOrPath in bookmarkedPaths,
                 showThumbnails = settings.showThumbnails,
                 showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
                 showExtensions = settings.showFileExtensions,
                 onClick = { onItemClick(dirRef) },
                 onLongClick = { onItemLongClick(dirRef) },
@@ -1481,6 +1537,7 @@ private fun DuplicateFilesTab(
     onProperties: (FileReference) -> Unit,
     onOpenParentFolder: (FileReference) -> Unit,
     onOpenWith: ((FileReference) -> Unit)?,
+    onOpenAs: ((FileReference) -> Unit)? = null,
     onQuickPreview: ((FileReference) -> Unit)?,
     onCompress: (FileReference) -> Unit
 ) {
@@ -1526,7 +1583,7 @@ private fun DuplicateFilesTab(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "$totalCopiesCount redundant copies found",
+                                text = "${formatPlural(totalCopiesCount, "redundant copy", "redundant copies")} found",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -1608,7 +1665,8 @@ private fun DuplicateFilesTab(
                             isSelected = fileRef.uriOrPath in selectedUris,
                             isBookmarked = fileRef.uriOrPath in bookmarkedPaths,
                             showThumbnails = settings.showThumbnails,
-                showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                            showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                            preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
                             showExtensions = settings.showFileExtensions,
                             onClick = { onItemClick(fileRef) },
                             onLongClick = { onItemLongClick(fileRef) },
@@ -1621,6 +1679,7 @@ private fun DuplicateFilesTab(
                             onProperties = { onProperties(fileRef) },
                             onOpenParentFolder = { onOpenParentFolder(fileRef) },
                             onOpenWith = if (onOpenWith != null) ({ onOpenWith(fileRef) }) else null,
+                            onOpenAs = if (onOpenAs != null) ({ onOpenAs(fileRef) }) else null,
                             onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(fileRef) }) else null,
                             onCompress = { onCompress(fileRef) },
                             showParentPath = true,
@@ -1646,16 +1705,25 @@ fun ApplicationsScreen(
     onLaunchApp: (String) -> Unit,
     onOpenAppInfo: (String) -> Unit,
     onShareApk: (File) -> Unit,
-    onExportApks: ((List<InstalledAppInfo>, String) -> Unit)? = null,
+    onExportApks: ((List<InstalledAppInfo>, String, ConflictResolution) -> Unit)? = null,
+    lastBackupDirPath: String = "",
     exportProgress: AppApkExportProgress? = null,
-    onCancelExport: (() -> Unit)? = null
+    onCancelExport: (() -> Unit)? = null,
+    pullToRefreshEnabled: Boolean = true
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var exportTargets by remember { mutableStateOf<List<InstalledAppInfo>?>(null) }
-    var backupFolder by rememberSaveable {
+    var showBackupFolderPicker by remember { mutableStateOf(false) }
+    var conflictPolicy by remember { mutableStateOf(ConflictResolution.KEEP_BOTH) }
+    var backupFolder by rememberSaveable(lastBackupDirPath) {
         mutableStateOf(
-            File(android.os.Environment.getExternalStorageDirectory(), "Download/AppBackups").absolutePath
+            lastBackupDirPath.ifBlank {
+                File(android.os.Environment.getExternalStorageDirectory(), "Download/AppBackups").absolutePath
+            }
         )
+    }
+    val backupFolderError = remember(backupFolder) {
+        com.example.ui.components.validateWritableDestinationDir(backupFolder)
     }
     val filtered by produceState(initialValue = apps, apps, searchQuery) {
         value = if (searchQuery.isBlank()) {
@@ -1671,6 +1739,18 @@ fun ApplicationsScreen(
     }
     val dateFormat = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
 
+    if (showBackupFolderPicker) {
+        com.example.ui.components.LocalFolderPickerDialog(
+            title = "APK Backup Folder",
+            initialDirectory = File(backupFolder.trim()).takeIf { backupFolder.isNotBlank() },
+            onSelect = { dir ->
+                backupFolder = dir.absolutePath
+                showBackupFolderPicker = false
+            },
+            onDismiss = { showBackupFolderPicker = false }
+        )
+    }
+
     exportTargets?.let { targets ->
         AlertDialog(
             onDismissRequest = { exportTargets = null },
@@ -1683,23 +1763,51 @@ fun ApplicationsScreen(
                         } else {
                             "Save the installed APKs of ${targets.size} apps"
                         }) + " to this folder:" +
-                            if (targets.any { !it.canShareApk }) " (split installs are saved as one .apks archive)" else "",
+                            if (targets.any { it.hasSplitApks }) " (split installs are saved as one .apks archive)" else "",
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    OutlinedTextField(
-                        value = backupFolder,
-                        onValueChange = { backupFolder = it },
-                        label = { Text("Export folder") },
-                        singleLine = true,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
-                    )
+                    ) {
+                        OutlinedTextField(
+                            value = backupFolder,
+                            onValueChange = { backupFolder = it },
+                            label = { Text("Export folder") },
+                            isError = backupFolderError != null,
+                            supportingText = backupFolderError?.let { msg -> { Text(msg) } },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showBackupFolderPicker = true }) {
+                            Text("Browse")
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = conflictPolicy == ConflictResolution.KEEP_BOTH,
+                            onClick = { conflictPolicy = ConflictResolution.KEEP_BOTH },
+                            label = { Text("Rename") }
+                        )
+                        FilterChip(
+                            selected = conflictPolicy == ConflictResolution.SKIP,
+                            onClick = { conflictPolicy = ConflictResolution.SKIP },
+                            label = { Text("Skip") }
+                        )
+                        FilterChip(
+                            selected = conflictPolicy == ConflictResolution.OVERWRITE,
+                            onClick = { conflictPolicy = ConflictResolution.OVERWRITE },
+                            label = { Text("Overwrite") }
+                        )
+                    }
                 }
             },
             confirmButton = {
                 TextButton(
-                    enabled = backupFolder.isNotBlank(),
+                    enabled = backupFolderError == null,
                     onClick = {
-                        onExportApks?.invoke(targets, backupFolder.trim())
+                        onExportApks?.invoke(targets, backupFolder.trim(), conflictPolicy)
                         exportTargets = null
                     }
                 ) { Text("Export") }
@@ -1751,7 +1859,7 @@ fun ApplicationsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "${filtered.size} app(s)",
+                text = formatPlural(filtered.size, "app"),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f)
@@ -1770,6 +1878,16 @@ fun ApplicationsScreen(
         }
 
         if (exportProgress != null) {
+            val pct = if (exportProgress.total > 0) {
+                ((exportProgress.completed.toFloat() / exportProgress.total.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            } else 0
+            val etaPart = exportProgress.etaSeconds?.let {
+                " • ETA ${com.example.core.security.FilePasswordEngine.formatEtaDuration(it)}"
+            }.orEmpty()
+            val countsPart = buildList {
+                if (exportProgress.skippedCount > 0) add("${exportProgress.skippedCount} skipped")
+                if (exportProgress.failedCount > 0) add("${exportProgress.failedCount} failed")
+            }.joinToString(", ").let { if (it.isNotEmpty()) " • $it" else "" }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1779,7 +1897,7 @@ fun ApplicationsScreen(
             ) {
                 Text(
                     text = "Exporting ${exportProgress.currentApp} " +
-                        "(${(exportProgress.completed + 1).coerceAtMost(exportProgress.total)}/${exportProgress.total})",
+                        "(${(exportProgress.completed + 1).coerceAtMost(exportProgress.total)}/${exportProgress.total}, $pct%)$etaPart$countsPart",
                     style = MaterialTheme.typography.labelSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1862,7 +1980,7 @@ fun ApplicationsScreen(
                             }
 
                             Text(
-                                text = "v${app.versionName} (${app.versionCode}) • SDK ${app.targetSdk} • Installed ${dateFormat.format(Date(app.firstInstallTimeMs))}",
+                                text = "v${app.versionName.removePrefix("v").removePrefix("V")} (${app.versionCode}) • SDK ${app.targetSdk} • Installed ${dateFormat.format(Date(app.firstInstallTimeMs))}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1966,6 +2084,13 @@ fun BookmarksScreen(
     onOpenBookmarkParentFolder: ((BookmarkEntity) -> Unit)? = null,
     onDeleteBookmarksFromDisk: ((List<BookmarkEntity>, Boolean) -> Unit)? = null,
     onRenameBookmarkOnDisk: ((BookmarkEntity, String) -> Unit)? = null,
+    onOpenWithBookmark: ((BookmarkEntity) -> Unit)? = null,
+    onOpenAsBookmark: ((BookmarkEntity) -> Unit)? = null,
+    onOpenBookmarkSummary: ((List<BookmarkEntity>) -> Unit)? = null,
+    showThumbnails: Boolean = true,
+    showPdfThumbnails: Boolean = true,
+    preserveThumbnailsInSelection: Boolean = true,
+    selectionBarSwipeUpAction: com.example.core.datastore.SelectionBarSwipeUpAction = com.example.core.datastore.SelectionBarSwipeUpAction.PROPERTIES,
     confirmBeforeDelete: Boolean = true,
     moveToTrashByDefault: Boolean = true
 ) {
@@ -2473,8 +2598,10 @@ fun BookmarksScreen(
                                 }
                                 FileIconBadge(
                                     file = bmFileRef,
-                                    showThumbnails = true,
-                                    isSelected = false,
+                                    showThumbnails = showThumbnails,
+                                    showPdfThumbnails = showPdfThumbnails,
+                                    isSelected = isSelected,
+                                    preserveThumbnailsInSelection = preserveThumbnailsInSelection,
                                     badgeSize = 44.dp
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
@@ -2497,7 +2624,7 @@ fun BookmarksScreen(
                                     if (bm.isDirectory && localFile.exists()) {
                                         val childCount = remember(bm.uriOrPath) { localFile.listFiles()?.size ?: 0 }
                                         Text(
-                                            text = "$childCount items • Long press for actions",
+                                            text = "${formatPlural(childCount, "item")} • Long press for actions",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary
                                         )
@@ -2550,18 +2677,58 @@ fun BookmarksScreen(
         if (isSelectionMode) {
             val singleSelected = if (selectedBookmarks.size == 1) selectedBookmarks.first() else null
             val hasSelectedFiles = selectedBookmarks.any { !it.isDirectory }
+            val triggerBookmarkSwipeUp: () -> Unit = {
+                when (selectionBarSwipeUpAction) {
+                    com.example.core.datastore.SelectionBarSwipeUpAction.PROPERTIES -> {
+                        if (singleSelected != null) onOpenBookmarkProperties?.invoke(singleSelected)
+                        else onOpenBookmarkSummary?.invoke(selectedBookmarks)
+                    }
+                    com.example.core.datastore.SelectionBarSwipeUpAction.SHARE -> {
+                        val files = selectedBookmarks.filter { !it.isDirectory }
+                        if (files.isNotEmpty()) onShareBookmarks?.invoke(files)
+                    }
+                    com.example.core.datastore.SelectionBarSwipeUpAction.MOVE -> {
+                        onCopyBookmarks?.invoke(selectedBookmarks, ClipboardMode.CUT)
+                        selectedBookmarkIds = emptySet()
+                    }
+                    com.example.core.datastore.SelectionBarSwipeUpAction.COMPRESS,
+                    com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED -> Unit
+                }
+            }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (selectionBarSwipeUpAction != com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED) {
+                            Modifier.barSwipeUpGesture(triggerBookmarkSwipeUp)
+                        } else Modifier
+                    )
                     .testTag("favorites_bottom_selection_bar")
             ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    if (selectionBarSwipeUpAction != com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .width(32.dp)
+                                .height(3.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    CircleShape
+                                )
+                        )
+                    }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
                         .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (onCopyBookmarks != null) {
@@ -2604,7 +2771,8 @@ fun BookmarksScreen(
                                 selectedBookmarkIds = emptySet()
                             }
                         )
-                    } else if (singleSelected != null && onOpenBookmarkProperties != null) {
+                    }
+                    if (singleSelected != null && onOpenBookmarkProperties != null) {
                         FavoriteActionBarItem(
                             icon = Icons.Filled.Info,
                             label = "Properties",
@@ -2613,6 +2781,13 @@ fun BookmarksScreen(
                                 onOpenBookmarkProperties(singleSelected)
                                 selectedBookmarkIds = emptySet()
                             }
+                        )
+                    } else if (selectedBookmarks.size > 1 && onOpenBookmarkSummary != null) {
+                        FavoriteActionBarItem(
+                            icon = Icons.Filled.Info,
+                            label = "Summary",
+                            testTag = "favorites_action_summary",
+                            onClick = { onOpenBookmarkSummary(selectedBookmarks) }
                         )
                     }
                     Box {
@@ -2636,6 +2811,28 @@ fun BookmarksScreen(
                                         onOpenBookmark(singleSelected)
                                     }
                                 )
+                                if (!singleSelected.isDirectory && onOpenWithBookmark != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open With...") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                                        onClick = {
+                                            showMoreActionsMenu = false
+                                            selectedBookmarkIds = emptySet()
+                                            onOpenWithBookmark(singleSelected)
+                                        }
+                                    )
+                                }
+                                if (!singleSelected.isDirectory && onOpenAsBookmark != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Open as...") },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null) },
+                                        onClick = {
+                                            showMoreActionsMenu = false
+                                            selectedBookmarkIds = emptySet()
+                                            onOpenAsBookmark(singleSelected)
+                                        }
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text("Rename Favorite") },
                                     leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
@@ -2710,6 +2907,7 @@ fun BookmarksScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

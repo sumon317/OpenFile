@@ -22,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.PlayArrow
@@ -93,6 +94,9 @@ object MediaThumbnailCache {
     fun getEpubCacheKey(file: FileReference): String =
         "epub_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
 
+    fun getDocxCacheKey(file: FileReference): String =
+        "docx_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
     /**
      * Loads and caches a cover artwork thumbnail for an EPUB eBook (#40 Phase 1).
      */
@@ -113,6 +117,25 @@ object MediaThumbnailCache {
     }
 
     /**
+     * Loads and caches a best-effort embedded thumbnail for a Word `.docx` document (#47).
+     */
+    fun loadDocxThumbnail(context: Context, file: FileReference, targetPx: Int = 240): ImageBitmap? {
+        val key = getDocxCacheKey(file)
+        val cached = get(key)
+        if (cached != null) return cached
+        if (hasNoThumbnail(key)) return null
+        val bitmap = com.example.core.document.DocxThumbnailExtractor.loadThumbnailBitmap(context, file, targetPx)
+        return if (bitmap != null) {
+            val imageBitmap = bitmap.asImageBitmap()
+            put(key, imageBitmap)
+            imageBitmap
+        } else {
+            markNoThumbnail(key)
+            null
+        }
+    }
+
+    /**
      * Renders and caches a lightweight page-1 thumbnail for a PDF file using Android's PdfRenderer.
      * Falls back cleanly to null (and records negative cache) for encrypted, corrupted, or empty PDFs.
      */
@@ -122,8 +145,10 @@ object MediaThumbnailCache {
         if (cached != null) return cached
         if (hasNoThumbnail(key)) return null
 
-        val localPath = file.metadata["localBackingPath"] ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
-        val isContentUri = file.uriOrPath.startsWith("content://")
+        val localPath = (file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null)
+            ?.let { com.example.core.media.normalizeLocalMediaPath(it) }
+        val isContentUri = file.uriOrPath.startsWith("content://", ignoreCase = true)
 
         var pfd: ParcelFileDescriptor? = null
         var renderer: PdfRenderer? = null
@@ -192,8 +217,10 @@ object MediaThumbnailCache {
         if (cached != null) return cached
         if (hasNoThumbnail(key)) return null
 
-        val localPath = file.metadata["localBackingPath"] ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
-        val isContentUri = file.uriOrPath.startsWith("content://")
+        val localPath = (file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null)
+            ?.let { com.example.core.media.normalizeLocalMediaPath(it) }
+        val isContentUri = file.uriOrPath.startsWith("content://", ignoreCase = true)
 
         val bitmap: Bitmap? = runCatching {
             var extracted: Bitmap? = null
@@ -281,8 +308,10 @@ object MediaThumbnailCache {
         if (cached != null) return cached
         if (hasNoThumbnail(key)) return null
 
-        val localPath = file.metadata["localBackingPath"] ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
-        val isContentUri = file.uriOrPath.startsWith("content://")
+        val localPath = (file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null)
+            ?.let { com.example.core.media.normalizeLocalMediaPath(it) }
+        val isContentUri = file.uriOrPath.startsWith("content://", ignoreCase = true)
 
         val bitmap: Bitmap? = runCatching {
             var extracted: Bitmap? = null
@@ -682,6 +711,81 @@ fun EpubThumbnailBadge(
         ) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                contentDescription = file.displayName,
+                tint = fallbackTint,
+                modifier = Modifier.size((size.value * 0.57f).dp)
+            )
+        }
+    }
+}
+
+/**
+ * Thumbnail badge for DOCX documents (#47).
+ * Shows extracted embedded document thumbnail with a small DOC pill, or falls back to a doc icon.
+ */
+@Composable
+fun DocxThumbnailBadge(
+    file: FileReference,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    fallbackTint: Color = Color(0xFF1976D2)
+) {
+    val context = LocalContext.current
+    val cacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
+        MediaThumbnailCache.getDocxCacheKey(file)
+    }
+    var thumbnailBitmap by remember(cacheKey) {
+        mutableStateOf(MediaThumbnailCache.get(cacheKey))
+    }
+    LaunchedEffect(cacheKey) {
+        if (thumbnailBitmap == null && !MediaThumbnailCache.hasNoThumbnail(cacheKey)) {
+            val loaded = withContext(Dispatchers.IO) {
+                MediaThumbnailCache.loadDocxThumbnail(context, file, targetPx = 240)
+            }
+            if (loaded != null) thumbnailBitmap = loaded
+        }
+    }
+    if (thumbnailBitmap != null) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(MediaBadgeShape)
+                .background(Color.White),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = thumbnailBitmap!!,
+                contentDescription = file.displayName,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(2.dp)
+                    .background(fallbackTint.copy(alpha = 0.90f), RoundedCornerShape(3.dp))
+                    .padding(horizontal = 3.dp, vertical = 1.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "DOC",
+                    color = Color.White,
+                    fontSize = 6.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = 7.5.sp
+                )
+            }
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .background(fallbackTint.copy(alpha = 0.14f), MediaBadgeShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Description,
                 contentDescription = file.displayName,
                 tint = fallbackTint,
                 modifier = Modifier.size((size.value * 0.57f).dp)

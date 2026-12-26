@@ -29,6 +29,17 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * Strips a `file://` URI prefix into a plain local filesystem path when applicable,
+ * leaving `content://` and already-normalized paths untouched.
+ */
+fun normalizeLocalMediaPath(raw: String): String {
+    val trimmed = raw.trim()
+    if (!trimmed.startsWith("file://", ignoreCase = true)) return trimmed
+    return runCatching { Uri.parse(trimmed).path?.takeIf { it.isNotBlank() } }.getOrNull()
+        ?: trimmed.removePrefix("file://").removePrefix("FILE://")
+}
+
+/**
  * Cached metadata for video grid cards: duration and resolution badge (#10).
  */
 data class VideoCardMetadata(
@@ -117,9 +128,10 @@ object VideoMetadataCache {
         cache.get(key)?.let { return it }
         if (failedKeys.contains(key)) return null
 
-        val localPath = file.metadata["localBackingPath"]
-            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
-        val isContentUri = file.uriOrPath.startsWith("content://")
+        val localPath = (file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null)
+            ?.let(::normalizeLocalMediaPath)
+        val isContentUri = file.uriOrPath.startsWith("content://", ignoreCase = true)
 
         val meta = runCatching {
             val retriever = MediaMetadataRetriever()
@@ -230,9 +242,10 @@ object ImageMetadataCache {
         cache.get(key)?.let { return it }
         if (failedKeys.contains(key)) return null
 
-        val localPath = file.metadata["localBackingPath"]
-            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null
-        val isContentUri = file.uriOrPath.startsWith("content://")
+        val localPath = (file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null)
+            ?.let(::normalizeLocalMediaPath)
+        val isContentUri = file.uriOrPath.startsWith("content://", ignoreCase = true)
 
         val meta = runCatching {
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -296,8 +309,9 @@ object VideoResumeStore {
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
     internal fun storageKeyFor(uriOrPath: String): String {
+        val normalized = normalizeLocalMediaPath(uriOrPath)
         val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(uriOrPath.toByteArray(Charsets.UTF_8))
+            .digest(normalized.toByteArray(Charsets.UTF_8))
         return "v2_" + digest.joinToString("") { "%02x".format(it) }
     }
 
@@ -355,6 +369,142 @@ object VideoResumeStore {
 }
 
 /**
+ * Lightweight cached audio duration metadata for grid & list duration badge overlays (#43).
+ */
+data class AudioCardMetadata(
+    val durationMs: Long = 0L
+) {
+    val formattedDuration: String
+        get() = VideoMetadataCache.formatDuration(durationMs)
+}
+
+object AudioMetadataCache {
+    private val cache = LruCache<String, AudioCardMetadata>(300)
+    private val failedKeys = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
+
+    fun keyFor(file: FileReference): String =
+        "audio_meta:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+
+    fun get(file: FileReference): AudioCardMetadata? = cache.get(keyFor(file))
+
+    fun hasFailed(file: FileReference): Boolean = failedKeys.contains(keyFor(file))
+
+    fun clear() {
+        cache.evictAll()
+        failedKeys.clear()
+    }
+
+    fun load(context: Context, file: FileReference): AudioCardMetadata? {
+        val key = keyFor(file)
+        cache.get(key)?.let { return it }
+        if (failedKeys.contains(key)) return null
+
+        val localPath = (file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: if (file.providerType == ProviderType.LOCAL) file.uriOrPath else null)
+            ?.let(::normalizeLocalMediaPath)
+        val isContentUri = file.uriOrPath.startsWith("content://", ignoreCase = true)
+        if (localPath == null && !isContentUri) return null
+
+        val retriever = MediaMetadataRetriever()
+        return try {
+            if (localPath != null) {
+                val f = File(localPath)
+                if (!f.exists() || !f.canRead()) {
+                    failedKeys.add(key)
+                    return null
+                }
+                retriever.setDataSource(localPath)
+            } else {
+                retriever.setDataSource(context, Uri.parse(file.uriOrPath))
+            }
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            if (durationMs <= 0L) {
+                failedKeys.add(key)
+                null
+            } else {
+                val meta = AudioCardMetadata(durationMs = durationMs)
+                cache.put(key, meta)
+                meta
+            }
+        } catch (_: Exception) {
+            failedKeys.add(key)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+}
+
+/**
+ * Persistent audio playback resume store mirroring [VideoResumeStore] (#43).
+ */
+object AudioResumeStore {
+    private const val PREFS_NAME = "openfile_audio_resume"
+    private const val MIN_RESUME_POSITION_MS = 3_000L
+    private const val COMPLETE_THRESHOLD_FRACTION = 0.95f
+    private const val MAX_STORED_ENTRIES = 200
+
+    @Volatile
+    var resumeEnabled: Boolean = true
+
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+
+    internal fun storageKeyFor(uriOrPath: String): String =
+        VideoResumeStore.storageKeyFor(uriOrPath)
+
+    fun recordProgress(context: Context, uriOrPath: String, positionMs: Long, durationMs: Long) {
+        if (uriOrPath.isBlank()) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hashedKey = storageKeyFor(uriOrPath)
+        val fraction = if (durationMs > 0L) positionMs.toFloat() / durationMs.toFloat() else 0f
+        val shouldClear = durationMs <= 0L ||
+            positionMs < MIN_RESUME_POSITION_MS ||
+            fraction >= COMPLETE_THRESHOLD_FRACTION
+        if (shouldClear) {
+            if (prefs.contains(hashedKey)) {
+                prefs.edit().remove(hashedKey).apply()
+                _revision.value += 1
+            }
+        } else {
+            val editor = prefs.edit().putString(hashedKey, "$positionMs:$durationMs")
+            val allKeys = prefs.all.keys
+            if (allKeys.size >= MAX_STORED_ENTRIES) {
+                allKeys.asSequence()
+                    .filter { it != hashedKey }
+                    .take((allKeys.size - MAX_STORED_ENTRIES + 1).coerceAtLeast(1))
+                    .forEach { editor.remove(it) }
+            }
+            editor.apply()
+            _revision.value += 1
+        }
+    }
+
+    fun getProgress(context: Context, uriOrPath: String): VideoResumeProgress? {
+        if (uriOrPath.isBlank()) return null
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val raw = prefs.getString(storageKeyFor(uriOrPath), null) ?: return null
+        val parts = raw.split(':')
+        if (parts.size != 2) return null
+        val pos = parts[0].toLongOrNull() ?: return null
+        val dur = parts[1].toLongOrNull() ?: return null
+        if (dur <= 0L || pos < MIN_RESUME_POSITION_MS) return null
+        val progress = VideoResumeProgress(positionMs = pos, durationMs = dur)
+        return if (progress.fraction >= COMPLETE_THRESHOLD_FRACTION) null else progress
+    }
+
+    fun clearProgress(context: Context, uriOrPath: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val hashedKey = storageKeyFor(uriOrPath)
+        if (prefs.contains(hashedKey)) {
+            prefs.edit().remove(hashedKey).apply()
+            _revision.value += 1
+        }
+    }
+}
+
+/**
  * Visual tile inside a smart 1-to-4 item folder collage preview.
  */
 sealed class FolderCollageTile {
@@ -390,19 +540,22 @@ object FolderCollageCache {
     fun keyFor(
         folder: FileReference,
         customPhotoPaths: List<String> = emptyList(),
-        includePdfThumbnails: Boolean = true
+        includePdfThumbnails: Boolean = true,
+        showHiddenFiles: Boolean = false
     ): String {
         val customSuffix = if (customPhotoPaths.isEmpty()) "" else ":custom=${customPhotoPaths.joinToString("|")}"
         val pdfSuffix = if (includePdfThumbnails) ":pdf1" else ":pdf0"
-        return "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}$customSuffix$pdfSuffix"
+        val hiddenSuffix = if (showHiddenFiles) ":h1" else ":h0"
+        return "folder_collage_v2:${folder.uriOrPath}:${folder.lastModifiedEpochMs}:${folder.metadata["childCount"].orEmpty()}$customSuffix$pdfSuffix$hiddenSuffix"
     }
 
     fun getSummary(
         folder: FileReference,
         customPhotoPaths: List<String> = emptyList(),
-        includePdfThumbnails: Boolean = true
+        includePdfThumbnails: Boolean = true,
+        showHiddenFiles: Boolean = false
     ): FolderCollageSummary? =
-        summaryCache.get(keyFor(folder, customPhotoPaths, includePdfThumbnails))
+        summaryCache.get(keyFor(folder, customPhotoPaths, includePdfThumbnails, showHiddenFiles))
 
     fun get(folder: FileReference): List<ImageBitmap>? =
         summaryCache.get(keyFor(folder))?.tiles?.mapNotNull { (it as? FolderCollageTile.Thumbnail)?.bitmap }
@@ -414,10 +567,13 @@ object FolderCollageCache {
     }
 
     fun invalidate(folderPath: String) {
-        val normalized = folderPath.trimEnd('/')
+        val normalized = normalizeLocalMediaPath(folderPath).trimEnd('/')
+        if (normalized.isEmpty()) return
+        val prefix = "folder_collage_v2:$normalized:"
+        val nestedPrefix = "folder_collage_v2:$normalized/"
         val snapshot = summaryCache.snapshot()
         for (k in snapshot.keys) {
-            if (k.contains(normalized)) {
+            if (k.startsWith(prefix) || k.startsWith(nestedPrefix)) {
                 summaryCache.remove(k)
             }
         }
@@ -554,6 +710,8 @@ object FolderCollageCache {
                 ext in FileCategory.IMAGES.extensions ||
                     ext in FileCategory.VIDEOS.extensions ||
                     ext in FileCategory.AUDIO.extensions ||
+                    ext == "epub" ||
+                    ext == "docx" ||
                     (includePdfThumbnails && ext == "pdf")
             }
             val otherFiles = looseFiles.filterNot { f ->
@@ -561,6 +719,8 @@ object FolderCollageCache {
                 ext in FileCategory.IMAGES.extensions ||
                     ext in FileCategory.VIDEOS.extensions ||
                     ext in FileCategory.AUDIO.extensions ||
+                    ext == "epub" ||
+                    ext == "docx" ||
                     (includePdfThumbnails && ext == "pdf")
             }
 
@@ -576,6 +736,14 @@ object FolderCollageCache {
                     ext in FileCategory.AUDIO.extensions -> {
                         val ref = childToRef(child, folder.uriOrPath)
                         MediaThumbnailCache.loadAudioThumbnail(context, ref, targetPx = targetPx)
+                    }
+                    ext == "epub" -> {
+                        val ref = childToRef(child, folder.uriOrPath)
+                        MediaThumbnailCache.loadEpubThumbnail(context, ref, targetPx = targetPx)
+                    }
+                    ext == "docx" -> {
+                        val ref = childToRef(child, folder.uriOrPath)
+                        MediaThumbnailCache.loadDocxThumbnail(context, ref, targetPx = targetPx)
                     }
                     includePdfThumbnails && ext == "pdf" -> {
                         val ref = childToRef(child, folder.uriOrPath)

@@ -79,7 +79,8 @@ class MediaPlaybackController(
             context = context,
             file = file,
             playlist = safePlaylist,
-            index = safeIndex
+            index = safeIndex,
+            restoreResumePosition = true
         )
 
         val intent = Intent(context, MediaPlaybackForegroundService::class.java).apply {
@@ -274,6 +275,7 @@ class MediaPlaybackController(
     }
 
     fun stop() {
+        MediaPlaybackStateHolder.persistCurrentAudioProgressIfActive()
         MediaPlaybackStateHolder.updateIsPlaying(false)
         MediaPlaybackStateHolder.updateCurrentPosition(0L)
         MediaPlaybackStateHolder.updateDuration(0L)
@@ -430,9 +432,24 @@ object MediaPlaybackStateHolder {
         }
     }
 
+    internal fun persistCurrentAudioProgressIfActive() {
+        if (!AudioResumeStore.resumeEnabled) return
+        val ctx = _appContext ?: return
+        val cur = _currentFile.value ?: return
+        if (cur.uriOrPath.startsWith("${LockedContainerDataSource.SCHEME}://", ignoreCase = true)) return
+        val livePos = runCatching { _exoPlayer?.currentPosition?.takeIf { it >= 0L } }.getOrNull()
+        val liveDur = runCatching { _exoPlayer?.duration?.takeIf { it > 0L } }.getOrNull()
+        val pos = livePos ?: _currentPosition.value
+        val dur = liveDur ?: _duration.value
+        if (dur > 0L) {
+            AudioResumeStore.recordProgress(ctx, cur.uriOrPath, pos, dur)
+        }
+    }
+
     private fun startPositionTicker() {
         if (positionTickerJob?.isActive == true) return
         positionTickerJob = holderScope.launch {
+            var lastSavedAtMs = 0L
             try {
                 while (isActive) {
                     val player = _exoPlayer ?: break
@@ -444,6 +461,11 @@ object MediaPlaybackStateHolder {
                     updateCurrentPosition(pos)
                     val d = player.duration
                     if (d > 0L) updateDuration(d)
+                    val now = System.currentTimeMillis()
+                    if (now - lastSavedAtMs >= 5_000L && d > 0L) {
+                        lastSavedAtMs = now
+                        persistCurrentAudioProgressIfActive()
+                    }
                     delay(180)
                 }
             } finally {
@@ -458,6 +480,7 @@ object MediaPlaybackStateHolder {
         _exoPlayer?.let { p ->
             runCatching { updateCurrentPosition(p.currentPosition.coerceAtLeast(0L)) }
         }
+        persistCurrentAudioProgressIfActive()
     }
 
     fun getOrCreatePlayer(context: Context): ExoPlayer {
@@ -649,13 +672,24 @@ object MediaPlaybackStateHolder {
         file: FileReference,
         playlist: List<FileReference>,
         index: Int,
-        resetFfmpegRetry: Boolean = true
+        resetFfmpegRetry: Boolean = true,
+        restoreResumePosition: Boolean = false
     ) {
+        persistCurrentAudioProgressIfActive()
+        val ctxForResume = context?.applicationContext ?: _appContext
+        val savedResumePos = if (
+            restoreResumePosition &&
+            AudioResumeStore.resumeEnabled &&
+            ctxForResume != null &&
+            !file.uriOrPath.startsWith("${LockedContainerDataSource.SCHEME}://", ignoreCase = true)
+        ) {
+            AudioResumeStore.getProgress(ctxForResume, file.uriOrPath)?.positionMs ?: 0L
+        } else 0L
         val safePlaylist = if (playlist.isNotEmpty()) playlist else listOf(file)
         val safeIndex = index.coerceIn(0, (safePlaylist.size - 1).coerceAtLeast(0))
         updatePlaylist(safePlaylist, safeIndex)
         updateCurrentFile(file)
-        updateCurrentPosition(0L)
+        updateCurrentPosition(savedResumePos)
         updateDuration(0L)
         updatePlaybackError(null)
         updateIsPlaying(true)
@@ -682,7 +716,11 @@ object MediaPlaybackStateHolder {
                 if (speed != 1.0f) {
                     player.setPlaybackSpeed(speed)
                 }
-                player.setMediaItem(MediaItem.fromUri(targetUri), /* resetPosition = */ true)
+                if (savedResumePos > 0L) {
+                    player.setMediaItem(MediaItem.fromUri(targetUri), savedResumePos)
+                } else {
+                    player.setMediaItem(MediaItem.fromUri(targetUri), /* resetPosition = */ true)
+                }
                 player.playWhenReady = true
                 player.prepare()
                 player.play()
@@ -896,6 +934,9 @@ object MediaPlaybackStateHolder {
      * Guarantees automatic track advancement across Mini Player, Big Player, and Background Service.
      */
     fun handleTrackEnded(context: Context? = _appContext): Boolean {
+        _appContext?.let { ctx ->
+            _currentFile.value?.uriOrPath?.let { AudioResumeStore.clearProgress(ctx, it) }
+        }
         if (_sleepTimerMinutes.value == -1) {
             runOnMain { runCatching { _exoPlayer?.pause() } }
             setSleepTimer(0)

@@ -444,9 +444,9 @@ object ArchiveEngine {
                 .trimStart('.')
                 .take(100)
                 .ifBlank { "entry" }
-            val previewDir = File(cacheDir, "zip_entry_preview").apply { mkdirs() }
-            // Keep the ephemeral preview cache bounded before writing a new entry.
+            // Keep the ephemeral preview cache bounded before creating/writing a new entry.
             AppCacheManager.prune(cacheDir)
+            val previewDir = File(cacheDir, "zip_entry_preview").apply { mkdirs() }
             val ext = if (sanitizedName.contains('.')) ".${sanitizedName.substringAfterLast('.')}" else ""
             val baseName = sanitizedName.substringBeforeLast('.').ifBlank { "entry" }
             val targetFile = File(previewDir, "${baseName}_${UUID.randomUUID().toString().take(8)}$ext")
@@ -668,9 +668,19 @@ object ArchiveEngine {
                 ?: return@runCatching null
 
             try {
-                thumbFile.outputStream().use { out ->
+                val tmpFile = File(thumbDir, ".${thumbFile.name}.tmp")
+                tmpFile.outputStream().use { out ->
                     bitmap.compress(Bitmap.CompressFormat.JPEG, 80, out)
                 }
+                if (!tmpFile.renameTo(thumbFile)) {
+                    tmpFile.copyTo(thumbFile, overwrite = true)
+                    tmpFile.delete()
+                }
+                AppCacheManager.pruneSubdir(
+                    subdir = thumbDir,
+                    maxBytes = 24L * 1024L * 1024L,
+                    maxFiles = 500
+                )
             } finally {
                 bitmap.recycle()
             }
@@ -813,23 +823,32 @@ object ArchiveEngine {
         outputArchiveFile: File,
         format: ArchiveCreationFormat,
         password: String? = null,
-        onProgress: (processedFiles: Int, currentFileName: String) -> Unit = { _, _ -> }
+        onProgress: (processedFiles: Int, currentFileName: String) -> Unit = { _, _ -> },
+        onBytesProgress: ((processedBytes: Long) -> Unit)? = null
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            outputArchiveFile.parentFile?.mkdirs()
+            val parentDir = outputArchiveFile.parentFile
+                ?: throw IllegalStateException("Cannot resolve parent directory for archive")
+            if (!parentDir.exists() && !parentDir.mkdirs()) {
+                throw java.io.IOException("Cannot create destination folder: ${parentDir.absolutePath}")
+            }
+            if (!parentDir.canWrite()) {
+                throw java.io.IOException("Destination folder is not writable: ${parentDir.absolutePath}")
+            }
+            val tempOut = File(parentDir, ".${outputArchiveFile.name}.${UUID.randomUUID().toString().take(8)}.tmp")
             var count = 0
+            var bytesDone = 0L
             try {
             when (format) {
                 ArchiveCreationFormat.ZIP -> {
                     if (!password.isNullOrEmpty()) {
-                        if (outputArchiveFile.exists()) outputArchiveFile.delete()
                         val params = ZipParameters().apply {
                             isEncryptFiles = true
                             encryptionMethod = EncryptionMethod.AES
                             aesKeyStrength = AesKeyStrength.KEY_STRENGTH_256
                             symbolicLinkAction = ZipParameters.SymbolicLinkAction.INCLUDE_LINK_ONLY
                         }
-                        ZipFile(outputArchiveFile, password.toCharArray()).use { zf ->
+                        ZipFile(tempOut, password.toCharArray()).use { zf ->
                             for (src in sourceFiles) {
                                 coroutineContext.ensureActive()
                                 if (isSymlinkFile(src)) continue
@@ -839,14 +858,19 @@ object ArchiveEngine {
                                     zf.addFile(src, params)
                                 }
                                 count++
+                                bytesDone += if (src.isFile) src.length() else 0L
                                 onProgress(count, src.name)
+                                onBytesProgress?.invoke(bytesDone)
                             }
                         }
                     } else {
-                        FileOutputStream(outputArchiveFile).buffered().use { fos ->
+                        FileOutputStream(tempOut).buffered().use { fos ->
                             ZipArchiveOutputStream(fos).use { zos ->
                                 for (src in sourceFiles) {
-                                    count = addFileToZipRecursive(zos, src, parentPath = "", currentCount = count, onProgress = onProgress)
+                                    count = addFileToZipRecursive(zos, src, parentPath = "", currentCount = count, onProgress = onProgress) { b ->
+                                        bytesDone += b
+                                        onBytesProgress?.invoke(bytesDone)
+                                    }
                                 }
                                 zos.finish()
                             }
@@ -854,23 +878,29 @@ object ArchiveEngine {
                     }
                 }
                 ArchiveCreationFormat.TAR -> {
-                    FileOutputStream(outputArchiveFile).buffered().use { fos ->
+                    FileOutputStream(tempOut).buffered().use { fos ->
                         TarArchiveOutputStream(fos).use { tos ->
                             tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                             for (src in sourceFiles) {
-                                count = addFileToTarRecursive(tos, src, parentPath = "", currentCount = count, onProgress = onProgress)
+                                count = addFileToTarRecursive(tos, src, parentPath = "", currentCount = count, onProgress = onProgress) { b ->
+                                    bytesDone += b
+                                    onBytesProgress?.invoke(bytesDone)
+                                }
                             }
                             tos.finish()
                         }
                     }
                 }
                 ArchiveCreationFormat.TAR_GZ -> {
-                    FileOutputStream(outputArchiveFile).buffered().use { fos ->
+                    FileOutputStream(tempOut).buffered().use { fos ->
                         GzipCompressorOutputStream(fos).use { gzos ->
                             TarArchiveOutputStream(gzos).use { tos ->
                                 tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                                 for (src in sourceFiles) {
-                                    count = addFileToTarRecursive(tos, src, parentPath = "", currentCount = count, onProgress = onProgress)
+                                    count = addFileToTarRecursive(tos, src, parentPath = "", currentCount = count, onProgress = onProgress) { b ->
+                                        bytesDone += b
+                                        onBytesProgress?.invoke(bytesDone)
+                                    }
                                 }
                                 tos.finish()
                             }
@@ -878,12 +908,15 @@ object ArchiveEngine {
                     }
                 }
                 ArchiveCreationFormat.TAR_XZ -> {
-                    FileOutputStream(outputArchiveFile).buffered().use { fos ->
+                    FileOutputStream(tempOut).buffered().use { fos ->
                         XZCompressorOutputStream(fos).use { xzos ->
                             TarArchiveOutputStream(xzos).use { tos ->
                                 tos.setLongFileMode(TarArchiveOutputStream.LONGFILE_POSIX)
                                 for (src in sourceFiles) {
-                                    count = addFileToTarRecursive(tos, src, parentPath = "", currentCount = count, onProgress = onProgress)
+                                    count = addFileToTarRecursive(tos, src, parentPath = "", currentCount = count, onProgress = onProgress) { b ->
+                                        bytesDone += b
+                                        onBytesProgress?.invoke(bytesDone)
+                                    }
                                 }
                                 tos.finish()
                             }
@@ -891,9 +924,25 @@ object ArchiveEngine {
                     }
                 }
             }
+            val backup = if (outputArchiveFile.exists()) {
+                File(parentDir, ".${outputArchiveFile.name}.bak_${UUID.randomUUID().toString().take(8)}")
+            } else null
+            val movedOld = if (backup != null) outputArchiveFile.renameTo(backup) else false
+            if (!tempOut.renameTo(outputArchiveFile)) {
+                try {
+                    tempOut.copyTo(outputArchiveFile, overwrite = true)
+                    tempOut.delete()
+                    if (movedOld) backup?.delete()
+                } catch (copyErr: Throwable) {
+                    if (movedOld && backup?.exists() == true) backup.renameTo(outputArchiveFile)
+                    throw copyErr
+                }
+            } else if (movedOld) {
+                backup?.delete()
+            }
             outputArchiveFile
             } catch (t: Throwable) {
-                runCatching { outputArchiveFile.delete() }
+                runCatching { tempOut.delete() }
                 throw t
             }
         }
@@ -927,7 +976,8 @@ object ArchiveEngine {
         file: File,
         parentPath: String,
         currentCount: Int,
-        onProgress: (Int, String) -> Unit
+        onProgress: (Int, String) -> Unit,
+        onBytesAdded: (Long) -> Unit = {}
     ): Int {
         coroutineContext.ensureActive()
         if (isSymlinkFile(file)) return currentCount
@@ -938,14 +988,21 @@ object ArchiveEngine {
             zos.closeArchiveEntry()
             var count = currentCount
             file.listFiles()?.forEach { child ->
-                count = addFileToZipRecursive(zos, child, entryPath, count, onProgress)
+                count = addFileToZipRecursive(zos, child, entryPath, count, onProgress, onBytesAdded)
             }
             return count
         } else {
             val entry = ZipArchiveEntry(file, entryPath)
             zos.putArchiveEntry(entry)
             file.inputStream().buffered(BUFFER_SIZE).use { input ->
-                input.copyTo(zos, BUFFER_SIZE)
+                val buf = ByteArray(BUFFER_SIZE)
+                var read = input.read(buf)
+                while (read >= 0) {
+                    coroutineContext.ensureActive()
+                    zos.write(buf, 0, read)
+                    if (read > 0) onBytesAdded(read.toLong())
+                    read = input.read(buf)
+                }
             }
             zos.closeArchiveEntry()
             val next = currentCount + 1
@@ -959,7 +1016,8 @@ object ArchiveEngine {
         file: File,
         parentPath: String,
         currentCount: Int,
-        onProgress: (Int, String) -> Unit
+        onProgress: (Int, String) -> Unit,
+        onBytesAdded: (Long) -> Unit = {}
     ): Int {
         coroutineContext.ensureActive()
         if (isSymlinkFile(file)) return currentCount
@@ -970,7 +1028,7 @@ object ArchiveEngine {
             tos.closeArchiveEntry()
             var count = currentCount
             file.listFiles()?.forEach { child ->
-                count = addFileToTarRecursive(tos, child, entryPath, count, onProgress)
+                count = addFileToTarRecursive(tos, child, entryPath, count, onProgress, onBytesAdded)
             }
             return count
         } else {
@@ -978,7 +1036,14 @@ object ArchiveEngine {
             entry.size = file.length()
             tos.putArchiveEntry(entry)
             file.inputStream().buffered(BUFFER_SIZE).use { input ->
-                input.copyTo(tos, BUFFER_SIZE)
+                val buf = ByteArray(BUFFER_SIZE)
+                var read = input.read(buf)
+                while (read >= 0) {
+                    coroutineContext.ensureActive()
+                    tos.write(buf, 0, read)
+                    if (read > 0) onBytesAdded(read.toLong())
+                    read = input.read(buf)
+                }
             }
             tos.closeArchiveEntry()
             val next = currentCount + 1

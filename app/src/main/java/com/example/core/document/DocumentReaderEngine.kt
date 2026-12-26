@@ -976,16 +976,22 @@ object DocumentReaderEngine {
             if (destFile.exists() && destFile.length() > 0L) {
                 return destFile
             }
+            com.example.core.storage.AppCacheManager.prune(cacheDir)
+            val tmpFile = File(cacheDir, ".${destFile.name}.tmp")
             ZipFile(zipFile).use { zip ->
                 val entry = zip.getEntry(page.entryName) ?: return null
                 DocumentFormatDetector.createSafeBoundedStream(
                     zip.getInputStream(entry),
                     DocumentFormatDetector.MAX_MEDIA_ENTRY_BYTES
                 ).use { input ->
-                    destFile.outputStream().use { output ->
+                    tmpFile.outputStream().use { output ->
                         input.copyTo(output)
                     }
                 }
+            }
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
             }
             destFile
         } catch (e: Exception) {

@@ -10,6 +10,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import com.example.core.model.ConflictResolution
+import com.example.core.model.formatPlural
+import com.example.ui.components.barSwipeUpGesture
+import java.io.File
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,6 +41,12 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -336,7 +346,7 @@ fun HomeScreen(
             HomeTileSpec(
                 key = "apps",
                 label = "Apps & APKs",
-                subtitle = categoryCounts[FileCategory.APPLICATIONS]?.let { "$it apps" } ?: "Installed",
+                subtitle = categoryCounts[FileCategory.APPLICATIONS]?.let { formatPlural(it, "app") } ?: "Installed",
                 icon = Icons.Filled.Android,
                 badgeColor = ApkGreen,
                 testTag = "shortcut_${OpenFileDestination.APPLICATIONS.route}",
@@ -991,8 +1001,28 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        val recentFileRef = remember(recent) {
+                            com.example.core.model.FileReference(
+                                providerType = runCatching {
+                                    com.example.core.model.ProviderType.valueOf(recent.providerType)
+                                }.getOrDefault(com.example.core.model.ProviderType.LOCAL),
+                                uriOrPath = recent.uriOrPath,
+                                displayName = recent.displayName,
+                                parentUriOrPath = recent.parentUriOrPath,
+                                isDirectory = false,
+                                sizeBytes = recent.sizeBytes,
+                                lastModifiedEpochMs = recent.lastModifiedAt,
+                                mimeType = recent.mimeType
+                            )
+                        }
+                        com.example.ui.components.FileIconBadge(
+                            file = recentFileRef,
+                            showThumbnails = true,
+                            isSelected = false,
+                            badgeSize = 38.dp
+                        )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = recent.displayName,
@@ -1007,12 +1037,6 @@ fun HomeScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Filled.History,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.outline,
-                            modifier = Modifier.size(18.dp)
-                        )
                     }
                 }
             }
@@ -1277,6 +1301,7 @@ fun FileBrowserScreen(
     onClearSelection: () -> Unit,
     onCompressSelected: (String, ArchiveCreationFormat) -> Unit,
     onCompressSelectedWithPassword: ((String, ArchiveCreationFormat, String?) -> Unit)? = null,
+    onCompressSelectedWithOptions: ((String, ArchiveCreationFormat, String?, File?, ConflictResolution) -> Unit)? = null,
     onExtractArchives: ((List<FileReference>, String?) -> Unit)? = null,
     onBatchRenameSelected: ((String, Int, Int, Boolean, String?, Boolean) -> Unit)? = null,
     onPasswordProtect: ((FileReference) -> Unit)? = null,
@@ -1300,6 +1325,8 @@ fun FileBrowserScreen(
     onClearRecentFiles: (() -> Unit)? = null,
     onRecentFilterChange: ((RecentFilesFilter) -> Unit)? = null,
     onRefreshRecentFiles: (() -> Unit)? = null,
+    onPullToRefresh: (() -> Unit)? = null,
+    onOpenAs: ((FileReference) -> Unit)? = null,
     onToggleCategoryFolderView: ((CategoryFolderViewMode) -> Unit)? = null,
     onNavigateUpCategoryFolder: (() -> Unit)? = null,
     onSaveScrollPosition: ((key: String, index: Int, offset: Int) -> Unit)? = null,
@@ -2370,8 +2397,37 @@ fun FileBrowserScreen(
                 } else null
             }
 
+            val isAtTopForRefresh by remember(settings.defaultViewMode, listState, gridState) {
+                derivedStateOf {
+                    if (settings.defaultViewMode == ViewMode.GRID) {
+                        gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0
+                    } else {
+                        listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
+                    }
+                }
+            }
             Row(modifier = Modifier.fillMaxSize()) {
-                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                val ptrEnabled = settings.pullToRefreshEnabled && onPullToRefresh != null && isAtTopForRefresh
+                @OptIn(ExperimentalMaterial3Api::class)
+                val pullToRefreshState = rememberPullToRefreshState()
+                @OptIn(ExperimentalMaterial3Api::class)
+                LaunchedEffect(browserState.isRefreshing, browserState.currentDirectory?.uriOrPath) {
+                    if (!browserState.isRefreshing) {
+                        pullToRefreshState.animateToHidden()
+                    }
+                }
+                @OptIn(ExperimentalMaterial3Api::class)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pullToRefresh(
+                            isRefreshing = browserState.isRefreshing,
+                            state = pullToRefreshState,
+                            enabled = ptrEnabled,
+                            onRefresh = { onPullToRefresh?.invoke() }
+                        )
+                ) {
                     if ((browserState.isLoading || browserState.isSearchingRecursively) && filteredItems.isNotEmpty()) {
                         LinearProgressIndicator(
                             modifier = Modifier
@@ -2416,6 +2472,7 @@ fun FileBrowserScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
                                     .padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
@@ -2494,6 +2551,7 @@ fun FileBrowserScreen(
                             Column(
                                 modifier = Modifier
                                     .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
                                     .padding(24.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
@@ -2592,22 +2650,24 @@ fun FileBrowserScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .pointerInput(Unit) {
+                                        .pointerInput(effectiveCellSize) {
                                             // Pinch to grow/shrink the tiles like a gallery app.
                                             // Only two-finger gestures are consumed so scrolling stays intact.
                                             awaitEachGesture {
                                                 awaitFirstDown(requireUnconsumed = false)
                                                 var didZoom = false
+                                                var liveCellSize = effectiveCellSize
                                                 do {
                                                     val event = awaitPointerEvent()
                                                     if (event.changes.count { it.pressed } >= 2) {
                                                         val zoom = event.calculateZoom()
                                                         if (zoom != 1f) {
                                                             didZoom = true
-                                                            // Fingers apart (zoom > 1) must enlarge the tiles.
-                                                            gridCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
-                                                                gridCellSize * zoom
+                                                            // Fingers apart (zoom > 1) must enlarge the tiles from the visible size.
+                                                            liveCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
+                                                                liveCellSize * zoom
                                                             )
+                                                            gridCellSize = liveCellSize
                                                             event.changes.forEach { ch ->
                                                                 if (ch.positionChanged()) ch.consume()
                                                             }
@@ -2670,6 +2730,7 @@ fun FileBrowserScreen(
                                             }
                                         },
                                         onOpenWith = if (onOpenWithExternal != null && !isRemoteGrid) ({ onOpenWithExternal(item) }) else null,
+                                        onOpenAs = if (onOpenAs != null && !isRemoteGrid) ({ onOpenAs(item) }) else null,
                                         context = context
                                     )
                                 }
@@ -2713,6 +2774,7 @@ fun FileBrowserScreen(
                                         onProperties = { onOpenProperties(item) },
                                         onDownloadRemote = if (isRemote) ({ onDownloadRemoteItem(item) }) else null,
                                         onOpenWith = if (onOpenWithExternal != null && (browserState.activeRemoteProfile == null)) ({ onOpenWithExternal(item) }) else null,
+                                        onOpenAs = if (onOpenAs != null && browserState.activeRemoteProfile == null) ({ onOpenAs(item) }) else null,
                                         onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(item) }) else null,
                                         onOpenParentFolder = if ((browserState.currentDirectory == null || isRecursiveSearchActive) && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
                                         onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
@@ -2727,6 +2789,13 @@ fun FileBrowserScreen(
                                 }
                             }
                         }
+                    }
+                    if (browserState.isRefreshing || pullToRefreshState.distanceFraction > 0.01f) {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = browserState.isRefreshing,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
                     }
                 }
 
@@ -2805,21 +2874,61 @@ fun FileBrowserScreen(
             }
             val allSelectedAreAudio = selectedItemsList.size >= 2 && selectedAudioList.size == selectedItemsList.size
             val allSelectedAreVideo = selectedItemsList.size >= 2 && selectedVideoList.size == selectedItemsList.size
+            val selectionSwipeAction = settings.selectionBarSwipeUpAction
+            val densityForBar = androidx.compose.ui.platform.LocalDensity.current
+            val barSwipeThresholdPx = with(densityForBar) { 32.dp.toPx() }
+            val triggerSelectionSwipeUp: () -> Unit = {
+                when (selectionSwipeAction) {
+                    com.example.core.datastore.SelectionBarSwipeUpAction.PROPERTIES -> {
+                        if (selectedItemsList.size == 1) {
+                            onOpenProperties(selectedItemsList.first())
+                        } else if (selectedItemsList.size > 1 && onOpenSelectionSummary != null) {
+                            onOpenSelectionSummary(selectedItemsList)
+                        }
+                    }
+                    com.example.core.datastore.SelectionBarSwipeUpAction.SHARE -> onShareItems(selectedItemsList)
+                    com.example.core.datastore.SelectionBarSwipeUpAction.MOVE -> onCopyItems(selectedItemsList, ClipboardMode.CUT)
+                    com.example.core.datastore.SelectionBarSwipeUpAction.COMPRESS -> showCompressDialog = true
+                    com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED -> Unit
+                }
+            }
+            val currentTriggerSelectionSwipeUp by rememberUpdatedState(triggerSelectionSwipeUp)
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 tonalElevation = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (selectionSwipeAction != com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED) {
+                            Modifier.barSwipeUpGesture(currentTriggerSelectionSwipeUp)
+                        } else Modifier
+                    )
                     .testTag("bottom_selection_bar")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    if (selectionSwipeAction != com.example.core.datastore.SelectionBarSwipeUpAction.DISABLED) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 6.dp)
+                                .width(32.dp)
+                                .height(3.dp)
+                                .background(
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                                    CircleShape
+                                )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                     if (allSelectedAreAudio && onOpenMultiAudioTools != null) {
                         BottomActionBarItem(
                             icon = Icons.Filled.AudioFile,
@@ -2954,6 +3063,7 @@ fun FileBrowserScreen(
                             tint = MaterialTheme.colorScheme.primary,
                             onClick = { onBatchPasswordProtect(localPasswordTargets) }
                         )
+                    }
                     }
                 }
             }
@@ -3188,6 +3298,25 @@ fun FileBrowserScreen(
         var archiveBaseName by remember { mutableStateOf("Archive_${System.currentTimeMillis() / 1000}") }
         var selectedFormat by remember { mutableStateOf(ArchiveCreationFormat.ZIP) }
         var archivePassword by remember { mutableStateOf("") }
+        var compressDestDir by remember {
+            mutableStateOf(browserState.currentDirectory?.takeIf { it.providerType == ProviderType.LOCAL }?.let { File(it.uriOrPath) })
+        }
+        var compressConflict by remember { mutableStateOf(ConflictResolution.KEEP_BOTH) }
+        var showCompressFolderPicker by remember { mutableStateOf(false) }
+        val compressDirError = compressDestDir?.let {
+            com.example.ui.components.validateWritableDestinationDir(it.absolutePath)
+        }
+        if (showCompressFolderPicker) {
+            com.example.ui.components.LocalFolderPickerDialog(
+                title = "Archive Destination",
+                initialDirectory = compressDestDir,
+                onSelect = { dir ->
+                    compressDestDir = dir
+                    showCompressFolderPicker = false
+                },
+                onDismiss = { showCompressFolderPicker = false }
+            )
+        }
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
             title = { Text("Create Archive") },
@@ -3207,7 +3336,7 @@ fun FileBrowserScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { selectedFormat = fmt }
-                                .padding(vertical = 4.dp)
+                                .padding(vertical = 2.dp)
                         ) {
                             FilterChip(
                                 selected = selectedFormat == fmt,
@@ -3215,6 +3344,41 @@ fun FileBrowserScreen(
                                 label = { Text(fmt.label) }
                             )
                         }
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "To: ${compressDestDir?.absolutePath ?: "Current folder"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (compressDirError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showCompressFolderPicker = true }) { Text("Browse") }
+                    }
+                    if (compressDirError != null) {
+                        Text(compressDirError, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = compressConflict == ConflictResolution.KEEP_BOTH,
+                            onClick = { compressConflict = ConflictResolution.KEEP_BOTH },
+                            label = { Text("Rename") }
+                        )
+                        FilterChip(
+                            selected = compressConflict == ConflictResolution.SKIP,
+                            onClick = { compressConflict = ConflictResolution.SKIP },
+                            label = { Text("Skip") }
+                        )
+                        FilterChip(
+                            selected = compressConflict == ConflictResolution.OVERWRITE,
+                            onClick = { compressConflict = ConflictResolution.OVERWRITE },
+                            label = { Text("Overwrite") }
+                        )
                     }
                     if (selectedFormat == ArchiveCreationFormat.ZIP) {
                         OutlinedTextField(
@@ -3232,12 +3396,15 @@ fun FileBrowserScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = archiveBaseName.trim().isNotEmpty() && compressDirError == null,
                     onClick = {
                         val pwd = archivePassword.takeIf { it.isNotEmpty() && selectedFormat == ArchiveCreationFormat.ZIP }
-                        if (onCompressSelectedWithPassword != null) {
-                            onCompressSelectedWithPassword(archiveBaseName, selectedFormat, pwd)
-                        } else {
-                            onCompressSelected(archiveBaseName, selectedFormat)
+                        when {
+                            onCompressSelectedWithOptions != null ->
+                                onCompressSelectedWithOptions(archiveBaseName.trim(), selectedFormat, pwd, compressDestDir, compressConflict)
+                            onCompressSelectedWithPassword != null ->
+                                onCompressSelectedWithPassword(archiveBaseName.trim(), selectedFormat, pwd)
+                            else -> onCompressSelected(archiveBaseName.trim(), selectedFormat)
                         }
                         showCompressDialog = false
                     }
@@ -3698,7 +3865,7 @@ fun NativeZipViewer(
                             )
                             Text(
                                 text = buildString {
-                                    append("${entries.size} items • ${formatByteSize(archiveSize)}")
+                                    append("${formatPlural(entries.size, "item")} • ${formatByteSize(archiveSize)}")
                                     if (savingsPercent > 0) {
                                         append(" • $savingsPercent% compressed")
                                     }
@@ -4004,7 +4171,7 @@ fun NativeZipViewer(
                                 )
                                 Text(
                                     text = when {
-                                        item.isDirectory -> "${item.childCount} item(s)"
+                                        item.isDirectory -> formatPlural(item.childCount, "item")
                                         item.compressedSize > 0 -> "${formatByteSize(item.uncompressedSize)} • compressed: ${formatByteSize(item.compressedSize)}"
                                         else -> formatByteSize(item.uncompressedSize)
                                     },
@@ -4083,9 +4250,27 @@ private fun ExtractArchivesDialog(
 ) {
     var useCustomFolder by remember { mutableStateOf(false) }
     var customFolder by remember { mutableStateOf(defaultFolder.orEmpty()) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+    val folderError = if (useCustomFolder) {
+        com.example.ui.components.validateWritableDestinationDir(customFolder)
+    } else null
+
+    if (showFolderPicker) {
+        com.example.ui.components.LocalFolderPickerDialog(
+            title = "Extract Destination",
+            initialDirectory = File(customFolder.trim()).takeIf { customFolder.isNotBlank() },
+            onSelect = { dir ->
+                customFolder = dir.absolutePath
+                useCustomFolder = true
+                showFolderPicker = false
+            },
+            onDismiss = { showFolderPicker = false }
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Extract ${archives.size} archive(s)") },
+        title = { Text("Extract ${formatPlural(archives.size, "archive")}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
@@ -4106,19 +4291,28 @@ private fun ExtractArchivesDialog(
                     )
                 }
                 if (useCustomFolder) {
-                    OutlinedTextField(
-                        value = customFolder,
-                        onValueChange = { customFolder = it },
-                        label = { Text("Destination folder") },
-                        singleLine = true,
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
-                    )
+                    ) {
+                        OutlinedTextField(
+                            value = customFolder,
+                            onValueChange = { customFolder = it },
+                            label = { Text("Destination folder") },
+                            isError = folderError != null,
+                            supportingText = folderError?.let { msg -> { Text(msg) } },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { showFolderPicker = true }) { Text("Browse") }
+                    }
                 }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = !useCustomFolder || customFolder.isNotBlank(),
+                enabled = !useCustomFolder || folderError == null,
                 onClick = { onExtract(if (useCustomFolder) customFolder.trim() else null) }
             ) { Text("Extract") }
         },
@@ -4146,7 +4340,11 @@ private fun BatchRenameDialog(
         files.take(4).mapIndexed { index, file ->
             val ext = if (keepExtension) file.extension else newExtension.trim().removePrefix(".")
             val numbered = "${baseName.trim().ifBlank { "file" }}${(start + index).toString().padStart(pad, '0')}"
-            "${file.displayName} → $numbered" + if (ext.isBlank()) "" else ".$ext"
+            val targetName = if (ext.isBlank()) numbered else "$numbered.$ext"
+            val parent = file.parentUriOrPath?.let { File(it) }
+            val collides = parent != null && File(parent, targetName).exists() &&
+                !targetName.equals(file.displayName, ignoreCase = false)
+            "${file.displayName} → $targetName" + if (collides) " (exists)" else ""
         }
     }
 

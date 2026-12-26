@@ -135,19 +135,31 @@ object BatchRenameEngine {
             var copied = 0
             for (item in effective) {
                 coroutineContext.ensureActive()
+                val parent = item.target.parentFile
+                val tmp = if (parent != null) {
+                    File(parent, ".openfile_copy_${System.nanoTime()}_${item.target.name}")
+                } else null
                 val ok = runCatching {
                     if (item.target.exists()) {
+                        failures += "${item.source.name}: target already exists"
                         false
+                    } else if (tmp != null) {
+                        item.source.copyTo(tmp, overwrite = true)
+                        if (!tmp.renameTo(item.target)) {
+                            tmp.copyTo(item.target, overwrite = true)
+                            tmp.delete()
+                        }
+                        true
                     } else {
                         item.source.copyTo(item.target)
                         true
                     }
-                }.getOrDefault(false)
-                if (ok) {
-                    copied++
-                } else {
-                    failures += "${item.source.name}: copy failed"
+                }.getOrElse { err ->
+                    runCatching { tmp?.delete() }
+                    failures += "${item.source.name}: ${err.message ?: "copy failed"}"
+                    false
                 }
+                if (ok) copied++
             }
             return@withContext BatchRenameResult(copied, failures)
         }

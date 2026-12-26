@@ -98,7 +98,14 @@ data class AppSettingsState(
     val categoryFolderViewMode: CategoryFolderViewMode = CategoryFolderViewMode.ALL_FILES,
     val pdfPageWiseZoom: Boolean = true,
     val richVideoCards: Boolean = true,
+    val audioResumeEnabled: Boolean = true,
     val biometricUnlockEnabled: Boolean = false,
+    val pullToRefreshEnabled: Boolean = true,
+    val imageSwipeDownAction: ImageSwipeDownAction = ImageSwipeDownAction.DISMISS,
+    val imageBarSwipeUpAction: ImageBarSwipeUpAction = ImageBarSwipeUpAction.MORE,
+    val selectionBarSwipeUpAction: SelectionBarSwipeUpAction = SelectionBarSwipeUpAction.PROPERTIES,
+    val lastAudioExportDir: String = "",
+    val lastApkBackupDir: String = "",
     val folderCollagePreviews: Boolean = true,
     val folderCollageStyle: FolderCollageStyle = FolderCollageStyle.POLAROID_FOLDER,
     val folderCustomizations: Map<String, FolderCustomization> = emptyMap(),
@@ -425,8 +432,29 @@ data class MusicPlayerCustomSettings(
     val swipeHorizontalEnabled: Boolean = true,
     val verticalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY,
     val horizontalSwipeSensitivity: Float = MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY,
-    val blurredCoverBackdrop: Boolean = true
+    val blurredCoverBackdrop: Boolean = true,
+    val coverFlowEnabled: Boolean = false
 )
+
+enum class ImageSwipeDownAction(val label: String) {
+    DISMISS("Dismiss viewer"),
+    DISABLED("Disabled")
+}
+
+enum class ImageBarSwipeUpAction(val label: String) {
+    MORE("More options"),
+    SHARE("Share"),
+    PROPERTIES("Properties"),
+    DISABLED("Disabled")
+}
+
+enum class SelectionBarSwipeUpAction(val label: String) {
+    PROPERTIES("Properties"),
+    SHARE("Share"),
+    MOVE("Move"),
+    COMPRESS("Compress"),
+    DISABLED("Disabled")
+}
 
 enum class FileOpenAction(val label: String, val description: String) {
     BUILT_IN_FIRST("Built-in Viewer First", "Opens files in OpenFile's built-in readers and players (media, documents, images)"),
@@ -495,7 +523,14 @@ class SettingsDataStore(
         val CATEGORY_FOLDER_VIEW_MODE = stringPreferencesKey("category_folder_view_mode")
         val PDF_PAGE_WISE_ZOOM = booleanPreferencesKey("pdf_page_wise_zoom")
         val RICH_VIDEO_CARDS = booleanPreferencesKey("rich_video_cards")
+        val AUDIO_RESUME_ENABLED = booleanPreferencesKey("audio_resume_enabled")
         val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
+        val PULL_TO_REFRESH_ENABLED = booleanPreferencesKey("pull_to_refresh_enabled")
+        val IMAGE_SWIPE_DOWN_ACTION = stringPreferencesKey("image_swipe_down_action")
+        val IMAGE_BAR_SWIPE_UP_ACTION = stringPreferencesKey("image_bar_swipe_up_action")
+        val SELECTION_BAR_SWIPE_UP_ACTION = stringPreferencesKey("selection_bar_swipe_up_action")
+        val LAST_AUDIO_EXPORT_DIR = stringPreferencesKey("last_audio_export_dir")
+        val LAST_APK_BACKUP_DIR = stringPreferencesKey("last_apk_backup_dir")
         val FOLDER_COLLAGE_PREVIEWS = booleanPreferencesKey("folder_collage_previews")
         val FOLDER_COLLAGE_STYLE = stringPreferencesKey("folder_collage_style")
         val FOLDER_CUSTOMIZATIONS_JSON = stringPreferencesKey("folder_customizations_json")
@@ -532,6 +567,7 @@ class SettingsDataStore(
         val MUSIC_SWIPE_VERTICAL_SENSITIVITY = floatPreferencesKey("music_swipe_vertical_sensitivity")
         val MUSIC_SWIPE_HORIZONTAL_SENSITIVITY = floatPreferencesKey("music_swipe_horizontal_sensitivity")
         val MUSIC_BLURRED_COVER_BACKDROP = booleanPreferencesKey("music_blurred_cover_backdrop")
+        val MUSIC_COVER_FLOW_ENABLED = booleanPreferencesKey("music_cover_flow_enabled")
     }
 
     val settingsFlow: Flow<AppSettingsState> = dataStore.data.map { prefs ->
@@ -580,7 +616,8 @@ class SettingsDataStore(
             horizontalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY]
                 ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY)
                 .coerceIn(MusicSwipePhysics.MIN_SENSITIVITY, MusicSwipePhysics.MAX_SENSITIVITY),
-            blurredCoverBackdrop = prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] ?: true
+            blurredCoverBackdrop = prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] ?: true,
+            coverFlowEnabled = prefs[Keys.MUSIC_COVER_FLOW_ENABLED] ?: false
         )
 
         AppSettingsState(
@@ -633,7 +670,20 @@ class SettingsDataStore(
             }.getOrDefault(CategoryFolderViewMode.ALL_FILES),
             pdfPageWiseZoom = prefs[Keys.PDF_PAGE_WISE_ZOOM] ?: true,
             richVideoCards = prefs[Keys.RICH_VIDEO_CARDS] ?: true,
+            audioResumeEnabled = prefs[Keys.AUDIO_RESUME_ENABLED] ?: true,
             biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
+            pullToRefreshEnabled = prefs[Keys.PULL_TO_REFRESH_ENABLED] ?: true,
+            imageSwipeDownAction = runCatching {
+                ImageSwipeDownAction.valueOf(prefs[Keys.IMAGE_SWIPE_DOWN_ACTION] ?: ImageSwipeDownAction.DISMISS.name)
+            }.getOrDefault(ImageSwipeDownAction.DISMISS),
+            imageBarSwipeUpAction = runCatching {
+                ImageBarSwipeUpAction.valueOf(prefs[Keys.IMAGE_BAR_SWIPE_UP_ACTION] ?: ImageBarSwipeUpAction.MORE.name)
+            }.getOrDefault(ImageBarSwipeUpAction.MORE),
+            selectionBarSwipeUpAction = runCatching {
+                SelectionBarSwipeUpAction.valueOf(prefs[Keys.SELECTION_BAR_SWIPE_UP_ACTION] ?: SelectionBarSwipeUpAction.PROPERTIES.name)
+            }.getOrDefault(SelectionBarSwipeUpAction.PROPERTIES),
+            lastAudioExportDir = prefs[Keys.LAST_AUDIO_EXPORT_DIR] ?: "",
+            lastApkBackupDir = prefs[Keys.LAST_APK_BACKUP_DIR] ?: "",
             folderCollagePreviews = prefs[Keys.FOLDER_COLLAGE_PREVIEWS] ?: true,
             folderCollageStyle = runCatching {
                 FolderCollageStyle.valueOf(prefs[Keys.FOLDER_COLLAGE_STYLE] ?: FolderCollageStyle.POLAROID_FOLDER.name)
@@ -895,6 +945,34 @@ class SettingsDataStore(
         dataStore.edit { it[Keys.PDF_THUMBNAILS_ENABLED] = enabled }
     }
 
+    suspend fun setAudioResumeEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUDIO_RESUME_ENABLED] = enabled }
+    }
+
+    suspend fun setPullToRefreshEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.PULL_TO_REFRESH_ENABLED] = enabled }
+    }
+
+    suspend fun setImageSwipeDownAction(action: ImageSwipeDownAction) {
+        dataStore.edit { it[Keys.IMAGE_SWIPE_DOWN_ACTION] = action.name }
+    }
+
+    suspend fun setImageBarSwipeUpAction(action: ImageBarSwipeUpAction) {
+        dataStore.edit { it[Keys.IMAGE_BAR_SWIPE_UP_ACTION] = action.name }
+    }
+
+    suspend fun setSelectionBarSwipeUpAction(action: SelectionBarSwipeUpAction) {
+        dataStore.edit { it[Keys.SELECTION_BAR_SWIPE_UP_ACTION] = action.name }
+    }
+
+    suspend fun setLastAudioExportDir(path: String) {
+        dataStore.edit { it[Keys.LAST_AUDIO_EXPORT_DIR] = path.trim() }
+    }
+
+    suspend fun setLastApkBackupDir(path: String) {
+        dataStore.edit { it[Keys.LAST_APK_BACKUP_DIR] = path.trim() }
+    }
+
     suspend fun setAutoEnableEmbeddedSubtitles(enabled: Boolean) {
         dataStore.edit { it[Keys.AUTO_ENABLE_EMBEDDED_SUBTITLES] = enabled }
     }
@@ -945,7 +1023,8 @@ class SettingsDataStore(
                     ?: MusicSwipePhysics.DEFAULT_VERTICAL_SENSITIVITY).coerceIn(0.1f, 1.0f),
                 horizontalSwipeSensitivity = (prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY]
                     ?: MusicSwipePhysics.DEFAULT_HORIZONTAL_SENSITIVITY).coerceIn(0.1f, 1.0f),
-                blurredCoverBackdrop = prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] ?: true
+                blurredCoverBackdrop = prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] ?: true,
+                coverFlowEnabled = prefs[Keys.MUSIC_COVER_FLOW_ENABLED] ?: false
             )
             val updated = transform(current)
             prefs[Keys.MUSIC_ART_RADIUS] = updated.albumArtCornerRadiusDp.coerceIn(0, 48)
@@ -966,6 +1045,7 @@ class SettingsDataStore(
             prefs[Keys.MUSIC_SWIPE_VERTICAL_SENSITIVITY] = updated.verticalSwipeSensitivity.coerceIn(0.1f, 1.0f)
             prefs[Keys.MUSIC_SWIPE_HORIZONTAL_SENSITIVITY] = updated.horizontalSwipeSensitivity.coerceIn(0.1f, 1.0f)
             prefs[Keys.MUSIC_BLURRED_COVER_BACKDROP] = updated.blurredCoverBackdrop
+            prefs[Keys.MUSIC_COVER_FLOW_ENABLED] = updated.coverFlowEnabled
         }
     }
 }
