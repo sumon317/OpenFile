@@ -238,7 +238,13 @@ class MediaPlaybackForegroundService : Service() {
                         if (!MediaPlaybackStateHolder.isSameTrackLoaded(fileRef) ||
                             !MediaPlaybackStateHolder.wasRecentlyStartedByController(fileRef)
                         ) {
-                            MediaPlaybackStateHolder.loadAndPlayTrack(this, currentFile!!, pl, resolvedIndex)
+                            MediaPlaybackStateHolder.loadAndPlayTrack(
+                                context = this,
+                                file = currentFile!!,
+                                playlist = pl,
+                                index = resolvedIndex,
+                                restoreResumePosition = true
+                            )
                         } else {
                             MediaPlaybackStateHolder.syncActivePlayerRepeatMode()
                             exoPlayer?.let { p ->
@@ -314,6 +320,7 @@ class MediaPlaybackForegroundService : Service() {
                 ACTION_STOP -> {
                     stoppedExplicitly = true
                     sleepTimerJob?.cancel()
+                    MediaPlaybackStateHolder.persistCurrentAudioProgressIfActive()
                     exoPlayer?.stop()
                     stopForegroundAndRemove()
                     stopSelf()
@@ -703,6 +710,7 @@ class MediaPlaybackForegroundService : Service() {
         super.onTaskRemoved(rootIntent)
         val isPlaying = exoPlayer?.isPlaying == true
         if (!isPlaying) {
+            MediaPlaybackStateHolder.persistCurrentAudioProgressIfActive()
             stopForegroundAndRemove()
             stopSelf()
         }

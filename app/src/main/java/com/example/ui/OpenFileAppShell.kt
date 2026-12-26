@@ -94,7 +94,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.model.FileCategory
+import com.example.core.model.FileReference
+import com.example.core.model.ConflictResolution
 import com.example.core.model.ProviderType
+import com.example.core.model.formatPlural
 import com.example.ui.components.ConflictResolutionDialog
 import com.example.ui.components.FilePreviewDialog
 import com.example.ui.components.FilePreviewScreen
@@ -146,6 +149,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     val unlockDialogState by viewModel.unlockDialogState.collectAsStateWithLifecycle()
     val batchPasswordDialogState by viewModel.batchPasswordDialogState.collectAsStateWithLifecycle()
     val batchPasswordProgressState by viewModel.batchPasswordProgressState.collectAsStateWithLifecycle()
+    val audioExtractionProgressState by viewModel.audioExtractionProgressState.collectAsStateWithLifecycle()
+    val activeLockedManifestSession by viewModel.activeLockedManifestSession.collectAsStateWithLifecycle()
+    val manifestExtractionBusy by viewModel.manifestExtractionBusy.collectAsStateWithLifecycle()
+    val manifestExtractionProgressText by viewModel.manifestExtractionProgressText.collectAsStateWithLifecycle()
     var showBatchPasswordDetailsDialog by remember { mutableStateOf(false) }
     val showAppUpdateDialog by viewModel.showAppUpdateDialog.collectAsStateWithLifecycle()
     val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
@@ -368,6 +375,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                         onCancelBatchPassword = { viewModel.cancelBatchPasswordOperation() },
                         onDismissBatchPasswordProgress = { viewModel.dismissBatchPasswordProgress() },
                         onOpenBatchPasswordDetails = { showBatchPasswordDetailsDialog = true },
+                        audioExtractionProgress = audioExtractionProgressState,
+                        onCancelAudioExtraction = { viewModel.cancelAudioExtraction() },
+                        onExpandAudioExtraction = { viewModel.expandAudioExtractionProgress() },
+                        onDismissAudioExtraction = { viewModel.dismissAudioExtractionProgress() },
                         mediaPlaybackController = viewModel.mediaPlaybackController,
                         musicPlayerSettings = settings.musicPlayerSettings,
                     animationSpeed = settings.animationSpeed,
@@ -523,6 +534,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                     onCancelBatchPassword = { viewModel.cancelBatchPasswordOperation() },
                     onDismissBatchPasswordProgress = { viewModel.dismissBatchPasswordProgress() },
                     onOpenBatchPasswordDetails = { showBatchPasswordDetailsDialog = true },
+                    audioExtractionProgress = audioExtractionProgressState,
+                    onCancelAudioExtraction = { viewModel.cancelAudioExtraction() },
+                    onExpandAudioExtraction = { viewModel.expandAudioExtractionProgress() },
+                    onDismissAudioExtraction = { viewModel.dismissAudioExtractionProgress() },
                     mediaPlaybackController = viewModel.mediaPlaybackController,
                     musicPlayerSettings = settings.musicPlayerSettings,
                     onExpandMedia = {
@@ -592,6 +607,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             val isPreviewBookmarked = remember(currentBookmarks, activePreviewFile.uriOrPath) {
                 currentBookmarks.any { it.uriOrPath == activePreviewFile.uriOrPath }
             }
+            val isBookmarkedPredicate: (FileReference) -> Boolean = remember(currentBookmarks) {
+                val paths = currentBookmarks.map { it.uriOrPath }.toSet()
+                return@remember { ref -> ref.uriOrPath in paths }
+            }
             FilePreviewScreen(
                 state = activeState,
                 musicSettings = settings.musicPlayerSettings,
@@ -608,6 +627,10 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 onSubtitlePreferenceChanged = { enabled, lang -> viewModel.recordSubtitlePreference(enabled, lang) },
                 onDismiss = { viewModel.closePreviewDialog() },
                 onOpenExternal = { viewModel.openWithExternalApp(it, forceChooser = true) },
+                onOpenAs = { viewModel.requestOpenAs(it) },
+                imageSwipeDownAction = settings.imageSwipeDownAction,
+                imageBarSwipeUpAction = settings.imageBarSwipeUpAction,
+                audioResumeEnabled = settings.audioResumeEnabled,
                 onSaveTextContent = { item, newText -> viewModel.saveEditedTextFile(item, newText) },
                 onLoadArchiveImage = { entry ->
                     activeState.archiveContext?.let { ctx ->
@@ -618,6 +641,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 onNextMedia = { viewModel.previewNextMedia() },
                 onSelectMedia = { viewModel.previewMediaAt(it) },
                 isFavorite = isPreviewBookmarked,
+                isBookmarkedPredicate = isBookmarkedPredicate,
                 onToggleFavorite = { item -> viewModel.toggleBookmark(item) },
                 onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) },
                 onNavigateToSettings = {
@@ -677,13 +701,17 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         )
     }
 
-    // Context-aware Video Tools Bottom Sheet (#38)
+    // Context-aware Video Tools Bottom Sheet (#38, #51)
     multiVideoToolsTargets?.let { videoTargets ->
         com.example.ui.components.VideoToolsBottomSheet(
             selectedVideos = videoTargets,
             outputDirectory = viewModel.resolveActiveLocalOutputDir(),
+            lastExportDirPath = settings.lastAudioExportDir,
             onPlayInSequence = { viewModel.playSelectedVideosInOrder(it) },
             onAddToQueue = { viewModel.enqueueSelectedVideos(it) },
+            onStartAudioExtraction = { videos, outputDir, conflict ->
+                viewModel.startBatchAudioExtraction(videos, outputDir, conflict)
+            },
             onAudioExtracted = { files, summary -> viewModel.onAudioExtracted(files, summary) },
             onOpenSummary = { viewModel.openSelectionSummary(it) },
             onHideWithNoMedia = { viewModel.hideContainingFoldersWithNoMedia(it) },
@@ -691,6 +719,17 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             onPlaylistSaved = { file -> viewModel.onPlaylistSaved(file) },
             onDismiss = { viewModel.dismissMultiVideoTools() }
         )
+    }
+
+    audioExtractionProgressState?.let { snap ->
+        if (!snap.isMinimized) {
+            com.example.ui.components.AudioExtractionProgressDialog(
+                snapshot = snap,
+                onCancel = { viewModel.cancelAudioExtraction() },
+                onMinimize = { viewModel.minimizeAudioExtractionProgress() },
+                onDismiss = { viewModel.dismissAudioExtractionProgress() }
+            )
+        }
     }
 
     // Aggregated Multi-Select Properties & Media Summary Sheet (#38, #39)
@@ -758,7 +797,31 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                     deleteSourceAfterSuccess = deleteSource
                 )
             },
+            onConfirmSingleContainer = { password, containerName, deleteSource ->
+                viewModel.startBatchSingleOflockContainer(
+                    password = password,
+                    containerBaseName = containerName,
+                    deleteSourceAfterSuccess = deleteSource
+                )
+            },
             onDismiss = { viewModel.dismissBatchPasswordDialog() }
+        )
+    }
+
+    activeLockedManifestSession?.let { manifestSession ->
+        com.example.ui.components.LockedContainerBrowserSheet(
+            session = manifestSession,
+            isBusy = manifestExtractionBusy,
+            progressText = manifestExtractionProgressText,
+            onPreviewEntry = { entry -> viewModel.openManifestEntry(entry) },
+            onExtractSelected = { entries, conflict, destDir ->
+                viewModel.extractManifestEntriesToContainerFolder(entries, conflict, destDir)
+            },
+            onExtractAll = { conflict, destDir ->
+                viewModel.extractManifestEntriesToContainerFolder(manifestSession.entries, conflict, destDir)
+            },
+            onManagePassword = { viewModel.openPasswordDialogForActiveManifest() },
+            onCloseAndLock = { viewModel.closeLockedManifestSession() }
         )
     }
 
@@ -886,6 +949,39 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 viewModel.setFileOpenAction(action)
             },
             onDismiss = { viewModel.dismissOpenWith() }
+        )
+    }
+
+    // "Open as" Category Picker Dialog (#50)
+    val openAsFile by viewModel.openAsFile.collectAsStateWithLifecycle()
+    if (openAsFile != null) {
+        com.example.ui.components.OpenAsCategoryDialog(
+            file = openAsFile!!,
+            onSelectCategory = { category ->
+                viewModel.openAsCategory(openAsFile!!, category)
+            },
+            onDismiss = { viewModel.dismissOpenAs() }
+        )
+    }
+    val openAsFallback by viewModel.openAsFallbackPrompt.collectAsStateWithLifecycle()
+    if (openAsFallback != null) {
+        val (fallbackItem, failedCategory) = openAsFallback!!
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { viewModel.dismissOpenAsFallbackPrompt() },
+            title = { Text("No ${failedCategory.label} app found") },
+            text = {
+                Text("No installed app handles '${failedCategory.label}' files for ${fallbackItem.displayName}. Open using the system chooser (Other / Binary) instead?")
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.openAsCategory(fallbackItem, com.example.core.model.OpenAsCategory.OTHER) }) {
+                    Text("Open as Other / Binary")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissOpenAsFallbackPrompt() }) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -1017,6 +1113,10 @@ private fun MainScaffoldContent(
     onCancelBatchPassword: () -> Unit = {},
     onDismissBatchPasswordProgress: () -> Unit = {},
     onOpenBatchPasswordDetails: () -> Unit = {},
+    audioExtractionProgress: com.example.core.media.AudioExtractionProgressSnapshot? = null,
+    onCancelAudioExtraction: () -> Unit = {},
+    onExpandAudioExtraction: () -> Unit = {},
+    onDismissAudioExtraction: () -> Unit = {},
     mediaPlaybackController: com.example.core.media.MediaPlaybackController,
     musicPlayerSettings: com.example.core.datastore.MusicPlayerCustomSettings = com.example.core.datastore.MusicPlayerCustomSettings(),
     animationSpeed: Float = 1.0f,
@@ -1154,6 +1254,14 @@ private fun MainScaffoldContent(
                         onCancel = onCancelBatchPassword,
                         onDismiss = onDismissBatchPasswordProgress,
                         onOpenDetails = onOpenBatchPasswordDetails
+                    )
+                }
+                if (audioExtractionProgress != null && audioExtractionProgress.isMinimized) {
+                    com.example.ui.components.AudioExtractionProgressBanner(
+                        snapshot = audioExtractionProgress,
+                        onExpand = onExpandAudioExtraction,
+                        onCancel = onCancelAudioExtraction,
+                        onDismiss = onDismissAudioExtraction
                     )
                 }
                 if (activeRunningJob != null) {
@@ -1368,7 +1476,7 @@ private fun DestinationRouter(
                 onCopyItems = { items, mode ->
                     viewModel.transferEngine.copyToClipboard(items, mode)
                     viewModel.clearSelection()
-                    viewModel.showStatus("${items.size} item(s) added to clipboard")
+                    viewModel.showStatus("${formatPlural(items.size, "item")} added to clipboard")
                 },
                 onPasteHere = { viewModel.pasteClipboardHere() },
                 onClearClipboard = { viewModel.transferEngine.clearClipboard() },
@@ -1381,6 +1489,9 @@ private fun DestinationRouter(
                 onClearSelection = { viewModel.clearSelection() },
                 onCompressSelected = { name, fmt -> viewModel.createArchiveFromSelection(name, fmt) },
                 onCompressSelectedWithPassword = { name, fmt, pwd -> viewModel.createArchiveFromSelection(name, fmt, pwd) },
+                onCompressSelectedWithOptions = { name, fmt, pwd, destDir, conflict ->
+                    viewModel.createArchiveFromSelection(name, fmt, pwd, destDir, conflict)
+                },
                 onExtractArchives = { archives, target -> viewModel.extractArchiveSelection(archives, target) },
                 onBatchRenameSelected = { base, start, pad, keepExt, newExt, replaceOriginal ->
                     viewModel.batchRenameSelected(base, start, pad, keepExt, newExt, replaceOriginal)
@@ -1393,6 +1504,8 @@ private fun DestinationRouter(
                 onCloseArchiveInspector = { viewModel.navigateUpInBrowser() },
                 onDownloadRemoteItem = { viewModel.downloadRemoteItemToDownloads(it) },
                 onOpenWithExternal = { viewModel.requestOpenWith(it) },
+                onOpenAs = { viewModel.requestOpenAs(it) },
+                onOpenSelectionSummary = { items -> viewModel.openSelectionSummary(items) },
                 onQuickPreview = { viewModel.openBuiltInPreview(it) },
                 onOpenParentFolder = { viewModel.openContainingFolder(it) },
                 onOpenLocalRoot = { viewModel.navigateToDestination(OpenFileDestination.INTERNAL_STORAGE) },
@@ -1402,6 +1515,7 @@ private fun DestinationRouter(
                 onClearRecentFiles = { viewModel.clearRecentFiles() },
                 onRecentFilterChange = { viewModel.setRecentFilesFilter(it) },
                 onRefreshRecentFiles = { viewModel.refreshRecentFiles() },
+                onPullToRefresh = { viewModel.pullToRefreshCurrentDirectory() },
                 onToggleCategoryFolderView = { viewModel.setCategoryFolderViewMode(it) },
                 onNavigateUpCategoryFolder = { viewModel.closeCategoryFolder() },
                 onSaveScrollPosition = { key, idx, offset -> viewModel.saveScrollPosition(key, idx, offset) },
@@ -1414,7 +1528,6 @@ private fun DestinationRouter(
                 onOpenMultiPhotoTools = { photos -> viewModel.openMultiPhotoTools(photos) },
                 onOpenMultiAudioTools = { tracks -> viewModel.openMultiAudioTools(tracks) },
                 onOpenMultiVideoTools = { videos -> viewModel.openMultiVideoTools(videos) },
-                onOpenSelectionSummary = { items -> viewModel.openSelectionSummary(items) },
                 onGridCellSizeChange = { sizeDp -> viewModel.setGridCellSizeDp(sizeDp) }
             )
         }
@@ -1456,7 +1569,7 @@ private fun DestinationRouter(
                 onRenameItem = { item, newName -> viewModel.renameItem(item, newName) },
                 onCopyItems = { items, mode ->
                     viewModel.transferEngine.copyToClipboard(items, mode)
-                    viewModel.showStatus("${items.size} item(s) added to clipboard — choose destination folder to paste")
+                    viewModel.showStatus("${formatPlural(items.size, "item")} added to clipboard — choose destination folder to paste")
                 },
                 onClearClipboard = { viewModel.transferEngine.clearClipboard() },
                 onNavigateToStorageForPaste = {
@@ -1469,6 +1582,8 @@ private fun DestinationRouter(
                 onOpenProperties = { viewModel.openPropertiesSheet(it) },
                 onOpenParentFolder = { viewModel.openContainingFolder(it) },
                 onOpenWithExternal = { viewModel.requestOpenWith(it) },
+                onOpenAs = { viewModel.requestOpenAs(it) },
+                onOpenSelectionSummary = { items -> viewModel.openSelectionSummary(items) },
                 onQuickPreview = { viewModel.openBuiltInPreview(it) },
                 onCompressItems = { items, name, fmt ->
                     viewModel.createArchiveFromItems(items, name, fmt)
@@ -1498,9 +1613,11 @@ private fun DestinationRouter(
                     viewModel.appManager.shareApkOrFile(apkFile)
                         .onFailure { viewModel.showStatus("Cannot share APK: ${it.message}") }
                 },
-                onExportApks = { appsToExport, folder -> viewModel.exportAppApks(appsToExport, folder) },
+                onExportApks = { appsToExport, folder, conflict -> viewModel.exportAppApks(appsToExport, folder, conflict) },
+                lastBackupDirPath = settings.lastApkBackupDir,
                 exportProgress = appApkExportProgress,
-                onCancelExport = { viewModel.cancelAppApkExport() }
+                onCancelExport = { viewModel.cancelAppApkExport() },
+                pullToRefreshEnabled = settings.pullToRefreshEnabled
             )
         }
 
@@ -1521,6 +1638,54 @@ private fun DestinationRouter(
                 onOpenBookmarkParentFolder = { bm -> viewModel.openBookmarkParentFolder(bm) },
                 onDeleteBookmarksFromDisk = { items, useTrash -> viewModel.deleteBookmarksFromStorage(items, useTrash) },
                 onRenameBookmarkOnDisk = { bm, newName -> viewModel.renameBookmarkOnStorage(bm, newName) },
+                onOpenWithBookmark = { bm ->
+                    viewModel.requestOpenWith(
+                        FileReference(
+                            providerType = runCatching { ProviderType.valueOf(bm.providerType) }.getOrDefault(ProviderType.LOCAL),
+                            uriOrPath = bm.uriOrPath,
+                            displayName = bm.title,
+                            parentUriOrPath = File(bm.uriOrPath).parent,
+                            isDirectory = bm.isDirectory,
+                            sizeBytes = if (!bm.isDirectory) File(bm.uriOrPath).length() else 0L,
+                            lastModifiedEpochMs = File(bm.uriOrPath).lastModified(),
+                            mimeType = bm.mimeType
+                        )
+                    )
+                },
+                onOpenAsBookmark = { bm ->
+                    viewModel.requestOpenAs(
+                        FileReference(
+                            providerType = runCatching { ProviderType.valueOf(bm.providerType) }.getOrDefault(ProviderType.LOCAL),
+                            uriOrPath = bm.uriOrPath,
+                            displayName = bm.title,
+                            parentUriOrPath = File(bm.uriOrPath).parent,
+                            isDirectory = bm.isDirectory,
+                            sizeBytes = if (!bm.isDirectory) File(bm.uriOrPath).length() else 0L,
+                            lastModifiedEpochMs = File(bm.uriOrPath).lastModified(),
+                            mimeType = bm.mimeType
+                        )
+                    )
+                },
+                onOpenBookmarkSummary = { items ->
+                    viewModel.openSelectionSummary(
+                        items.map { bm ->
+                            FileReference(
+                                providerType = runCatching { ProviderType.valueOf(bm.providerType) }.getOrDefault(ProviderType.LOCAL),
+                                uriOrPath = bm.uriOrPath,
+                                displayName = bm.title,
+                                parentUriOrPath = File(bm.uriOrPath).parent,
+                                isDirectory = bm.isDirectory,
+                                sizeBytes = if (!bm.isDirectory) File(bm.uriOrPath).length() else 0L,
+                                lastModifiedEpochMs = File(bm.uriOrPath).lastModified(),
+                                mimeType = bm.mimeType
+                            )
+                        }
+                    )
+                },
+                showThumbnails = settings.showThumbnails,
+                showPdfThumbnails = settings.pdfThumbnailsEnabled,
+                preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
+                selectionBarSwipeUpAction = settings.selectionBarSwipeUpAction,
                 confirmBeforeDelete = settings.confirmBeforeDelete,
                 moveToTrashByDefault = settings.moveToTrashByDefault
             )
@@ -1675,6 +1840,11 @@ private fun DestinationRouter(
                 onAutoEnableEmbeddedSubtitlesChange = { viewModel.setAutoEnableEmbeddedSubtitles(it) },
                 onPersistSubtitleStateChange = { viewModel.setPersistSubtitleState(it) },
                 onRichVideoCardsChange = { viewModel.setRichVideoCards(it) },
+                onAudioResumeEnabledChange = { viewModel.setAudioResumeEnabled(it) },
+                onPullToRefreshEnabledChange = { viewModel.setPullToRefreshEnabled(it) },
+                onImageSwipeDownActionChange = { viewModel.setImageSwipeDownAction(it) },
+                onImageBarSwipeUpActionChange = { viewModel.setImageBarSwipeUpAction(it) },
+                onSelectionBarSwipeUpActionChange = { viewModel.setSelectionBarSwipeUpAction(it) },
                 onBiometricUnlockEnabledChange = { viewModel.setBiometricUnlockEnabled(it) },
                 onRevokeBiometricUnlocks = { viewModel.revokeAllBiometricUnlocks() },
                 onFolderCollagePreviewsChange = { viewModel.setFolderCollagePreviews(it) },

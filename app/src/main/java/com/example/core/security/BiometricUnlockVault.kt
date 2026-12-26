@@ -84,6 +84,12 @@ object BiometricUnlockVault {
 
     fun removePassword(context: Context, lockedFile: File) {
         val key = bindingKeyFor(lockedFile) ?: return
+        removeBindingKey(context, key)
+    }
+
+    /** Removes a previously captured binding key (call after rekey/delete succeeds). */
+    fun removeBindingKey(context: Context, key: String?) {
+        if (key.isNullOrBlank()) return
         runCatching {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val alias = prefs.getString(key, null)

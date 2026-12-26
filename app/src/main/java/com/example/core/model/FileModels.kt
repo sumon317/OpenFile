@@ -217,6 +217,48 @@ enum class ConflictResolution(val label: String) {
     SKIP("Skip file")
 }
 
+/**
+ * Forced category overrides for the "Open as" context menu action (#50).
+ */
+enum class OpenAsCategory(
+    val label: String,
+    val primaryMime: String,
+    val candidateMimes: List<String>,
+    val allowWildcardFallback: Boolean = false
+) {
+    TEXT("Text", "text/plain", listOf("text/plain", "text/*")),
+    AUDIO("Audio", "audio/*", listOf("audio/*")),
+    VIDEO("Video", "video/*", listOf("video/*")),
+    IMAGE("Image", "image/*", listOf("image/*")),
+    ARCHIVE(
+        "Archive",
+        "application/zip",
+        listOf(
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/x-7z-compressed",
+            "application/x-rar-compressed",
+            "application/x-tar",
+            "application/gzip"
+        )
+    ),
+    DOCUMENT(
+        "Document",
+        "application/pdf",
+        listOf(
+            "application/pdf",
+            "application/msword",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.ms-excel",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-powerpoint",
+            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "application/epub+zip"
+        )
+    ),
+    OTHER("Other / Binary", "*/*", listOf("*/*"), allowWildcardFallback = true)
+}
+
 enum class FileCategory(val title: String, val extensions: Set<String>) {
     DOWNLOADS("Downloads", emptySet()),
     IMAGES(
@@ -412,8 +454,15 @@ data class InstalledAppInfo(
     val isSystemApp: Boolean,
     val targetSdk: Int,
     val minSdk: Int,
-    val canShareApk: Boolean = apkPath.isNotEmpty()
+    val canShareApk: Boolean = apkPath.isNotEmpty(),
+    val hasSplitApks: Boolean = false
 )
+
+/**
+ * Formats a count with correct singular/plural noun wording (e.g., "1 item", "2 items").
+ */
+fun formatPlural(count: Int, singular: String, plural: String = "${singular}s"): String =
+    "$count ${if (count == 1) singular else plural}"
 
 data class ApkArchiveInfo(
     val appName: String,

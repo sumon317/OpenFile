@@ -29,7 +29,10 @@ import java.util.zip.ZipOutputStream
 data class AppApkExportProgress(
     val completed: Int,
     val total: Int,
-    val currentApp: String
+    val currentApp: String,
+    val failedCount: Int = 0,
+    val skippedCount: Int = 0,
+    val etaSeconds: Long? = null
 )
 
 /**
@@ -111,7 +114,8 @@ class AppManagerEngine(
                 isSystemApp = isSystem,
                 targetSdk = appInfo.targetSdkVersion,
                 minSdk = minSdk,
-                canShareApk = canShare
+                canShareApk = canShare,
+                hasSplitApks = !appInfo.splitSourceDirs.isNullOrEmpty()
             )
         }.sortedBy { it.appName.lowercase() }
     }
@@ -220,7 +224,8 @@ class AppManagerEngine(
      */
     suspend fun backupInstalledApp(
         packageName: String,
-        targetDir: File
+        targetDir: File,
+        conflictResolution: com.example.core.model.ConflictResolution = com.example.core.model.ConflictResolution.KEEP_BOTH
     ): Result<List<File>> = withContext(Dispatchers.IO) {
         runCatching {
             val pm = context.packageManager
@@ -239,6 +244,9 @@ class AppManagerEngine(
             if (!targetDir.exists() && !targetDir.mkdirs()) {
                 throw IllegalStateException("Cannot create backup folder: ${targetDir.absolutePath}")
             }
+            if (!targetDir.isDirectory || !targetDir.canWrite()) {
+                throw IllegalStateException("Backup folder is not writable: ${targetDir.absolutePath}")
+            }
 
             val sourceApks = buildList {
                 appInfo.sourceDir?.let { add(File(it)) }
@@ -250,25 +258,24 @@ class AppManagerEngine(
                 throw IllegalStateException("No installed APK files found for $packageName")
             }
 
-            if (sourceApks.size == 1) {
-                val out = File(targetDir, "$baseName.apk")
-                val tmp = File(targetDir, ".${baseName}_${java.util.UUID.randomUUID().toString().take(8)}.apk.tmp")
-                try {
+            val isSplit = sourceApks.size > 1
+            val ext = if (isSplit) "apks" else "apk"
+            val primary = File(targetDir, "$baseName.$ext")
+            val out = when {
+                !primary.exists() -> primary
+                conflictResolution == com.example.core.model.ConflictResolution.SKIP -> return@runCatching emptyList()
+                conflictResolution == com.example.core.model.ConflictResolution.OVERWRITE -> primary
+                else -> com.example.core.security.FilePasswordEngine.resolveNonCollidingFile(targetDir, "$baseName.$ext")
+            }
+            val tmp = File(targetDir, ".${out.name}_${java.util.UUID.randomUUID().toString().take(8)}.tmp")
+            val backup = if (out.exists() && conflictResolution == com.example.core.model.ConflictResolution.OVERWRITE) {
+                File(targetDir, ".${out.name}.bak_${java.util.UUID.randomUUID().toString().take(8)}")
+            } else null
+
+            try {
+                if (!isSplit) {
                     sourceApks.first().copyTo(tmp, overwrite = true)
-                    if (out.exists()) out.delete()
-                    if (!tmp.renameTo(out)) {
-                        tmp.copyTo(out, overwrite = true)
-                        tmp.delete()
-                    }
-                } catch (e: Throwable) {
-                    tmp.delete()
-                    throw e
-                }
-                listOf(out)
-            } else {
-                val out = File(targetDir, "$baseName.apks")
-                val tmp = File(targetDir, ".${baseName}_${java.util.UUID.randomUUID().toString().take(8)}.apks.tmp")
-                try {
+                } else {
                     ZipOutputStream(BufferedOutputStream(FileOutputStream(tmp))).use { zip ->
                         // Split APKs are already zip-compressed; avoid burning CPU re-deflating.
                         zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
@@ -278,16 +285,24 @@ class AppManagerEngine(
                             zip.closeEntry()
                         }
                     }
-                    if (out.exists()) out.delete()
-                    if (!tmp.renameTo(out)) {
+                }
+                val movedOld = if (backup != null && out.exists()) out.renameTo(backup) else false
+                if (!tmp.renameTo(out)) {
+                    try {
                         tmp.copyTo(out, overwrite = true)
                         tmp.delete()
+                        if (movedOld) backup?.delete()
+                    } catch (copyErr: Throwable) {
+                        if (movedOld && backup?.exists() == true) backup.renameTo(out)
+                        throw copyErr
                     }
-                } catch (e: Throwable) {
-                    tmp.delete()
-                    throw e
+                } else if (movedOld) {
+                    backup?.delete()
                 }
                 listOf(out)
+            } catch (e: Throwable) {
+                runCatching { tmp.delete() }
+                throw e
             }
         }
     }
@@ -645,29 +660,33 @@ class AppManagerEngine(
             mimeType: String,
             displayName: String,
             forceChooser: Boolean = true,
-            excludeSelf: Boolean = true
+            excludeSelf: Boolean = true,
+            candidateMimeTypesOverride: List<String>? = null,
+            allowWildcardAnyFallback: Boolean = true
         ): Intent {
             val pm = context.packageManager
             val normalizedMime = mimeType.ifBlank { "*/*" }
-            val candidateMimes = buildList {
-                add(normalizedMime)
-                val wildcard = when {
-                    normalizedMime.startsWith("video/", ignoreCase = true) -> "video/*"
-                    normalizedMime.startsWith("audio/", ignoreCase = true) -> "audio/*"
-                    normalizedMime.startsWith("image/", ignoreCase = true) -> "image/*"
-                    normalizedMime.startsWith("text/", ignoreCase = true) -> "text/*"
-                    else -> null
+            val candidateMimes = candidateMimeTypesOverride?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
+                ?: buildList {
+                    add(normalizedMime)
+                    val wildcard = when {
+                        normalizedMime.startsWith("video/", ignoreCase = true) -> "video/*"
+                        normalizedMime.startsWith("audio/", ignoreCase = true) -> "audio/*"
+                        normalizedMime.startsWith("image/", ignoreCase = true) -> "image/*"
+                        normalizedMime.startsWith("text/", ignoreCase = true) -> "text/*"
+                        else -> null
+                    }
+                    if (wildcard != null && !wildcard.equals(normalizedMime, ignoreCase = true)) {
+                        add(wildcard)
+                    }
+                    if (allowWildcardAnyFallback &&
+                        normalizedMime != "*/*" &&
+                        !normalizedMime.equals(APK_MIME_TYPE, ignoreCase = true) &&
+                        !normalizedMime.equals("application/epub+zip", ignoreCase = true)
+                    ) {
+                        add("*/*")
+                    }
                 }
-                if (wildcard != null && !wildcard.equals(normalizedMime, ignoreCase = true)) {
-                    add(wildcard)
-                }
-                if (normalizedMime != "*/*" &&
-                    !normalizedMime.equals(APK_MIME_TYPE, ignoreCase = true) &&
-                    !normalizedMime.equals("application/epub+zip", ignoreCase = true)
-                ) {
-                    add("*/*")
-                }
-            }
 
             var chosenMime = normalizedMime
             var externalMatches: List<android.content.pm.ResolveInfo> = emptyList()
@@ -689,8 +708,10 @@ class AppManagerEngine(
                 }
             }
 
-            if (normalizedMime.equals("application/epub+zip", ignoreCase = true) && externalMatches.isEmpty()) {
-                throw android.content.ActivityNotFoundException("No EPUB reader installed for $displayName")
+            if (externalMatches.isEmpty() &&
+                (normalizedMime.equals("application/epub+zip", ignoreCase = true) || !allowWildcardAnyFallback)
+            ) {
+                throw android.content.ActivityNotFoundException("No app installed for MIME category '$normalizedMime' ($displayName)")
             }
 
             // Rely on ClipData + FLAG_GRANT_READ_URI_PERMISSION on the launched Intent/chooser so
@@ -737,7 +758,9 @@ class AppManagerEngine(
             mimeType: String,
             displayName: String,
             forceChooser: Boolean = true,
-            excludeSelf: Boolean = true
+            excludeSelf: Boolean = true,
+            candidateMimeTypesOverride: List<String>? = null,
+            allowWildcardAnyFallback: Boolean = true
         ): Result<Unit> = runCatching {
             val intent = buildExternalOpenIntent(
                 context = context,
@@ -745,7 +768,9 @@ class AppManagerEngine(
                 mimeType = mimeType,
                 displayName = displayName,
                 forceChooser = forceChooser,
-                excludeSelf = excludeSelf
+                excludeSelf = excludeSelf,
+                candidateMimeTypesOverride = candidateMimeTypesOverride,
+                allowWildcardAnyFallback = allowWildcardAnyFallback
             )
             context.startActivity(intent)
         }

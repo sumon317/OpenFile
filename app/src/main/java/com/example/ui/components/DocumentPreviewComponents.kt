@@ -319,9 +319,14 @@ fun DocxDocumentPreview(
 @Composable
 fun PptxDocumentPreview(
     file: FileReference,
-    dictionaryEngine: DictionaryEngine? = null
+    dictionaryEngine: DictionaryEngine? = null,
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null
 ) {
-    PresentationViewer(file = file, dictionaryEngine = dictionaryEngine)
+    PresentationViewer(
+        file = file,
+        dictionaryEngine = dictionaryEngine,
+        onSelectionActiveChange = onSelectionActiveChange
+    )
 }
 
 // =============================================================================================
@@ -759,7 +764,8 @@ fun SpreadsheetPreview(file: FileReference) {
 @Composable
 fun CbzComicPreview(
     file: FileReference,
-    onToggleImmersive: (() -> Unit)? = null
+    onToggleImmersive: (() -> Unit)? = null,
+    onSwipeDownDismiss: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val cbzState by produceState<CbzDocument?>(initialValue = null, key1 = file.uriOrPath) {
@@ -821,7 +827,8 @@ fun CbzComicPreview(
                             isCurrentPageZoomed = isZoomed
                         }
                     },
-                    onSingleTap = onToggleImmersive
+                    onSingleTap = onToggleImmersive,
+                    onSwipeDownDismiss = onSwipeDownDismiss
                 )
             } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -904,11 +911,15 @@ fun CbzComicPreview(
 private fun ZoomableComicImage(
     imageFile: File,
     onZoomChanged: (Boolean) -> Unit,
-    onSingleTap: (() -> Unit)? = null
+    onSingleTap: (() -> Unit)? = null,
+    onSwipeDownDismiss: (() -> Unit)? = null
 ) {
     var scale by remember(imageFile) { mutableFloatStateOf(1f) }
     var offsetX by remember(imageFile) { mutableFloatStateOf(0f) }
     var offsetY by remember(imageFile) { mutableFloatStateOf(0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val dismissThresholdPx = with(density) { 110.dp.toPx() }
+    val latestDismiss by rememberUpdatedState(onSwipeDownDismiss)
 
     Box(
         modifier = Modifier
@@ -936,9 +947,12 @@ private fun ZoomableComicImage(
                     }
                 )
             }
-            .pointerInput(imageFile) {
+            .pointerInput(imageFile, dismissThresholdPx) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false)
+                    var swipeDy = 0f
+                    var swipeDx = 0f
+                    var dismissed = false
                     do {
                         val event = awaitPointerEvent()
                         val pointerCount = event.changes.count { it.pressed }
@@ -993,6 +1007,17 @@ private fun ZoomableComicImage(
                                         if (change.positionChanged()) change.consume()
                                     }
                                 }
+                            } else if (pointerCount == 1 && latestDismiss != null && !dismissed) {
+                                val delta = event.calculatePan()
+                                swipeDx += delta.x
+                                swipeDy += delta.y
+                                if (swipeDy > dismissThresholdPx &&
+                                    kotlin.math.abs(swipeDy) > kotlin.math.abs(swipeDx) * 1.4f
+                                ) {
+                                    dismissed = true
+                                    event.changes.forEach { it.consume() }
+                                    latestDismiss?.invoke()
+                                }
                             }
                         }
                     } while (event.changes.any { it.pressed })
@@ -1030,7 +1055,8 @@ fun MarkdownDocumentPreview(
     onEditingChange: (Boolean) -> Unit = {},
     onCanEditChange: (Boolean) -> Unit = {},
     saveTriggerNonce: Int = 0,
-    cancelTriggerNonce: Int = 0
+    cancelTriggerNonce: Int = 0,
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     var rawText by remember(file) { mutableStateOf("") }
@@ -1179,6 +1205,7 @@ fun MarkdownDocumentPreview(
                     searchQuery = q
                     onShowSearchBarChange(true)
                 },
+                onSelectionActiveChange = onSelectionActiveChange,
                 modifier = Modifier.weight(1f)
             ) {
                 SelectionContainer {
@@ -2389,13 +2416,14 @@ fun PdfDocumentViewer(
                 .border(0.5.dp, barBorderColor, CircleShape)
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = isBarsVisible,
+                visible = isBarsVisible && activePdfSelection == null,
                 enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
                 exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 16.dp)
+                    .barSwipeUpGesture(onOpenMore)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

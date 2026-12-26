@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -170,18 +172,35 @@ private fun SelectedItemsPreviewStrip(items: List<FileReference>) {
 @Composable
 private fun SavePlaylistDialog(
     defaultTitle: String,
+    defaultOutputDirectory: File? = null,
     itemCount: Int,
-    onConfirm: (String) -> Unit,
+    onConfirm: (String, File?, com.example.core.model.ConflictResolution) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var playlistName by remember { mutableStateOf(defaultTitle) }
+    var playlistName by remember(defaultTitle) { mutableStateOf(defaultTitle) }
+    var destDir by remember(defaultOutputDirectory) { mutableStateOf(defaultOutputDirectory) }
+    var conflictPolicy by remember { mutableStateOf(com.example.core.model.ConflictResolution.KEEP_BOTH) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+
+    if (showFolderPicker) {
+        LocalFolderPickerDialog(
+            title = "Playlist Destination",
+            initialDirectory = destDir,
+            onSelect = {
+                destDir = it
+                showFolderPicker = false
+            },
+            onDismiss = { showFolderPicker = false }
+        )
+    }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Save as .m3u Playlist") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Exports $itemCount selected item(s) to a standard .m3u playlist file.",
+                    text = "Exports ${com.example.core.model.formatPlural(itemCount, "selected item")} to a standard .m3u playlist file.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -192,10 +211,45 @@ private fun SavePlaylistDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Folder: ${destDir?.absolutePath ?: "Same as first file"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(onClick = { showFolderPicker = true }) { Text("Browse") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = conflictPolicy == com.example.core.model.ConflictResolution.KEEP_BOTH,
+                        onClick = { conflictPolicy = com.example.core.model.ConflictResolution.KEEP_BOTH },
+                        label = { Text("Rename") }
+                    )
+                    FilterChip(
+                        selected = conflictPolicy == com.example.core.model.ConflictResolution.SKIP,
+                        onClick = { conflictPolicy = com.example.core.model.ConflictResolution.SKIP },
+                        label = { Text("Skip") }
+                    )
+                    FilterChip(
+                        selected = conflictPolicy == com.example.core.model.ConflictResolution.OVERWRITE,
+                        onClick = { conflictPolicy = com.example.core.model.ConflictResolution.OVERWRITE },
+                        label = { Text("Overwrite") }
+                    )
+                }
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(playlistName) }) {
+            Button(
+                enabled = playlistName.isNotBlank(),
+                onClick = { onConfirm(playlistName, destDir, conflictPolicy) }
+            ) {
                 Text("Save Playlist")
             }
         },
@@ -208,26 +262,39 @@ private fun SavePlaylistDialog(
 private fun writeM3uPlaylistFile(
     outputDirectory: File?,
     items: List<FileReference>,
-    rawName: String
-): Result<File> = runCatching {
+    rawName: String,
+    conflictResolution: com.example.core.model.ConflictResolution = com.example.core.model.ConflictResolution.KEEP_BOTH
+): Result<File?> = runCatching {
     val fallbackDir = items.firstOrNull()?.parentUriOrPath?.let { File(it) }
         ?.takeIf { it.exists() && it.isDirectory && it.canWrite() }
     val targetDir = outputDirectory?.takeIf { it.exists() && it.isDirectory && it.canWrite() }
-        ?: fallbackDir
+        ?: if (outputDirectory == null) fallbackDir else null
         ?: error("No writable local folder available for playlist export.")
     val fileName = MultiMediaSummaryEngine.sanitizePlaylistFileName(rawName)
-    var candidate = File(targetDir, fileName)
-    if (candidate.exists()) {
-        val base = fileName.substringBeforeLast('.')
-        val ext = fileName.substringAfterLast('.', "m3u")
-        var idx = 1
-        while (candidate.exists() && idx < 500) {
-            candidate = File(targetDir, "${base}_$idx.$ext")
-            idx++
+    val primary = File(targetDir, fileName)
+    val candidate = when {
+        !primary.exists() -> primary
+        conflictResolution == com.example.core.model.ConflictResolution.SKIP -> return@runCatching null
+        conflictResolution == com.example.core.model.ConflictResolution.OVERWRITE -> primary
+        else -> {
+            var next = primary
+            val base = fileName.substringBeforeLast('.')
+            val ext = fileName.substringAfterLast('.', "m3u")
+            var idx = 1
+            while (next.exists() && idx < 500) {
+                next = File(targetDir, "${base}_$idx.$ext")
+                idx++
+            }
+            next
         }
     }
     val content = MultiMediaSummaryEngine.buildM3uPlaylistContent(items, rawName.substringBeforeLast('.'))
-    candidate.writeText(content, Charsets.UTF_8)
+    val tmp = File(targetDir, ".${candidate.name}.${System.nanoTime()}.tmp")
+    tmp.writeText(content, Charsets.UTF_8)
+    if (!tmp.renameTo(candidate)) {
+        tmp.copyTo(candidate, overwrite = true)
+        tmp.delete()
+    }
     candidate
 }
 
@@ -254,23 +321,47 @@ fun AudioToolsBottomSheet(
     var showBatchTagDialog by remember { mutableStateOf(false) }
 
     if (showBatchTagDialog) {
+        var tagProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
+        var tagCancelFlag by remember { mutableStateOf(false) }
+        var tagBusy by remember { mutableStateOf(false) }
+        var tagStatusText by remember { mutableStateOf<String?>(null) }
         BatchEditAudioTagsDialog(
             selectedAudio = selectedAudio,
-            onDismiss = { showBatchTagDialog = false },
+            isBusy = tagBusy,
+            progress = tagProgress,
+            activeName = tagStatusText,
+            onCancel = { tagCancelFlag = true },
+            onDismiss = {
+                if (tagBusy) tagCancelFlag = true else showBatchTagDialog = false
+            },
             onApply = { patch ->
-                showBatchTagDialog = false
+                tagBusy = true
+                tagCancelFlag = false
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
                         val localFiles = selectedAudio.mapNotNull { ref ->
                             val path = ref.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: ref.uriOrPath
                             File(path).takeIf { it.exists() && it.isFile }
                         }
-                        AudioTagEditor.applyBatchPatch(localFiles, patch)
+                        AudioTagEditor.applyBatchPatch(
+                            files = localFiles,
+                            patch = patch,
+                            onProgress = { done, total, name ->
+                                tagProgress = done to total
+                                tagStatusText = name
+                            },
+                            isCancelled = { tagCancelFlag }
+                        )
                     }
+                    tagBusy = false
+                    showBatchTagDialog = false
                     val parts = buildList {
-                        if (result.updatedCount > 0) add("Updated ${result.updatedCount} MP3 file(s)")
+                        if (tagCancelFlag) add("Cancelled")
+                        if (result.updatedCount > 0) add("Updated ${com.example.core.model.formatPlural(result.updatedCount, "MP3 file")}")
                         if (result.skippedUnsupported > 0) add("skipped ${result.skippedUnsupported} non-MP3")
-                        if (result.failedFiles.isNotEmpty()) add("failed ${result.failedFiles.size}")
+                        if (result.failedFiles.isNotEmpty()) {
+                            add("failed ${result.failedFiles.size} (${result.failedFiles.take(2).joinToString(", ")})")
+                        }
                     }
                     onDismiss()
                     onTagsUpdated(parts.joinToString(", ").ifBlank { "No tags updated" })
@@ -286,17 +377,22 @@ fun AudioToolsBottomSheet(
         }
         SavePlaylistDialog(
             defaultTitle = defaultName,
+            defaultOutputDirectory = outputDirectory,
             itemCount = selectedAudio.size,
             onDismiss = { showPlaylistDialog = false },
-            onConfirm = { name ->
+            onConfirm = { name, chosenDir, conflict ->
                 showPlaylistDialog = false
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        writeM3uPlaylistFile(outputDirectory, selectedAudio, name)
+                        writeM3uPlaylistFile(chosenDir, selectedAudio, name, conflict)
                     }
                     result.onSuccess { file ->
                         onDismiss()
-                        onPlaylistSaved(file)
+                        if (file != null) {
+                            onPlaylistSaved(file)
+                        } else {
+                            Toast.makeText(context, "Playlist already exists (skipped)", Toast.LENGTH_SHORT).show()
+                        }
                     }.onFailure { err ->
                         Toast.makeText(context, "Playlist export failed: ${err.message}", Toast.LENGTH_LONG).show()
                     }
@@ -425,6 +521,10 @@ fun AudioToolsBottomSheet(
 @Composable
 private fun BatchEditAudioTagsDialog(
     selectedAudio: List<FileReference>,
+    isBusy: Boolean = false,
+    progress: Pair<Int, Int>? = null,
+    activeName: String? = null,
+    onCancel: () -> Unit = {},
     onApply: (AudioTagPatch) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -445,9 +545,22 @@ private fun BatchEditAudioTagsDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (isBusy && progress != null) {
+                    val (done, total) = progress
+                    Text(
+                        text = "Updating $done/$total${activeName?.let { ": $it" }.orEmpty()}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { if (total > 0) done.toFloat() / total.toFloat() else 0f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Text(
                     text = if (mp3Count == selectedAudio.size) {
-                        "Updates $mp3Count MP3 file(s). Leave a field blank to keep each file's existing value. Cover art & titles are preserved."
+                        "Updates ${com.example.core.model.formatPlural(mp3Count, "MP3 file")}. Leave a field blank to keep each file's existing value. Cover art & titles are preserved."
                     } else {
                         "Supports ID3v2.3 tags on MP3 ($mp3Count of ${selectedAudio.size} selected). Non-MP3 files are skipped safely."
                     },
@@ -457,6 +570,7 @@ private fun BatchEditAudioTagsDialog(
                 OutlinedTextField(
                     value = artist,
                     onValueChange = { artist = it },
+                    enabled = !isBusy,
                     label = { Text("Artist (keep existing if blank)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("batch_tag_artist")
@@ -464,6 +578,7 @@ private fun BatchEditAudioTagsDialog(
                 OutlinedTextField(
                     value = album,
                     onValueChange = { album = it },
+                    enabled = !isBusy,
                     label = { Text("Album") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("batch_tag_album")
@@ -471,6 +586,7 @@ private fun BatchEditAudioTagsDialog(
                 OutlinedTextField(
                     value = genre,
                     onValueChange = { genre = it },
+                    enabled = !isBusy,
                     label = { Text("Genre") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("batch_tag_genre")
@@ -478,6 +594,7 @@ private fun BatchEditAudioTagsDialog(
                 OutlinedTextField(
                     value = year,
                     onValueChange = { year = it.filter { ch -> ch.isDigit() }.take(4) },
+                    enabled = !isBusy,
                     label = { Text("Year") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("batch_tag_year")
@@ -486,7 +603,7 @@ private fun BatchEditAudioTagsDialog(
         },
         confirmButton = {
             Button(
-                enabled = hasInput && mp3Count > 0,
+                enabled = hasInput && mp3Count > 0 && !isBusy,
                 onClick = {
                     onApply(
                         AudioTagPatch(
@@ -499,11 +616,13 @@ private fun BatchEditAudioTagsDialog(
                 },
                 modifier = Modifier.testTag("batch_tag_save_button")
             ) {
-                Text("Apply Tags")
+                Text(if (isBusy) "Applying…" else "Apply Tags")
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = if (isBusy) onCancel else onDismiss) {
+                Text(if (isBusy) "Stop" else "Cancel")
+            }
         }
     )
 }
@@ -516,8 +635,10 @@ private fun BatchEditAudioTagsDialog(
 fun VideoToolsBottomSheet(
     selectedVideos: List<FileReference>,
     outputDirectory: File?,
+    lastExportDirPath: String = "",
     onPlayInSequence: (List<FileReference>) -> Unit,
     onAddToQueue: (List<FileReference>) -> Unit = {},
+    onStartAudioExtraction: ((videos: List<FileReference>, outputDir: File?, conflict: com.example.core.model.ConflictResolution) -> Unit)? = null,
     onAudioExtracted: (List<File>, String) -> Unit = { _, _ -> },
     onOpenSummary: (List<FileReference>) -> Unit,
     onHideWithNoMedia: (List<FileReference>) -> Unit,
@@ -529,7 +650,117 @@ fun VideoToolsBottomSheet(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showPlaylistDialog by remember { mutableStateOf(false) }
+    var showExtractOptionsDialog by remember { mutableStateOf(false) }
     var isExtractingAudio by remember { mutableStateOf(false) }
+
+    if (showExtractOptionsDialog) {
+        var useCustomFolder by remember { mutableStateOf(false) }
+        var customPath by remember { mutableStateOf(lastExportDirPath.ifBlank { outputDirectory?.absolutePath.orEmpty() }) }
+        var conflictPolicy by remember { mutableStateOf(com.example.core.model.ConflictResolution.KEEP_BOTH) }
+        var showFolderPicker by remember { mutableStateOf(false) }
+        val customPathError = if (useCustomFolder) validateWritableDestinationDir(customPath) else null
+
+        if (showFolderPicker) {
+            LocalFolderPickerDialog(
+                title = "Audio Output Folder",
+                initialDirectory = File(customPath.trim()).takeIf { customPath.isNotBlank() } ?: outputDirectory,
+                onSelect = { dir ->
+                    customPath = dir.absolutePath
+                    useCustomFolder = true
+                    showFolderPicker = false
+                },
+                onDismiss = { showFolderPicker = false }
+            )
+        }
+
+        AlertDialog(
+            onDismissRequest = { showExtractOptionsDialog = false },
+            title = { Text("Extract Audio (${selectedVideos.size})") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Destination folder",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !useCustomFolder,
+                            onClick = { useCustomFolder = false },
+                            label = { Text("Same folder") }
+                        )
+                        FilterChip(
+                            selected = useCustomFolder,
+                            onClick = { useCustomFolder = true },
+                            label = { Text("Custom folder") }
+                        )
+                    }
+                    if (useCustomFolder) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = customPath,
+                                onValueChange = { customPath = it },
+                                label = { Text("Output folder path") },
+                                isError = customPathError != null,
+                                supportingText = customPathError?.let { { Text(it) } },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("extract_audio_custom_dir")
+                            )
+                            TextButton(onClick = { showFolderPicker = true }) {
+                                Text("Browse")
+                            }
+                        }
+                    }
+                    Text(
+                        text = "If output file exists",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = conflictPolicy == com.example.core.model.ConflictResolution.KEEP_BOTH,
+                            onClick = { conflictPolicy = com.example.core.model.ConflictResolution.KEEP_BOTH },
+                            label = { Text("Rename") }
+                        )
+                        FilterChip(
+                            selected = conflictPolicy == com.example.core.model.ConflictResolution.SKIP,
+                            onClick = { conflictPolicy = com.example.core.model.ConflictResolution.SKIP },
+                            label = { Text("Skip") }
+                        )
+                        FilterChip(
+                            selected = conflictPolicy == com.example.core.model.ConflictResolution.OVERWRITE,
+                            onClick = { conflictPolicy = com.example.core.model.ConflictResolution.OVERWRITE },
+                            label = { Text("Overwrite") }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = customPathError == null,
+                    modifier = Modifier.testTag("extract_audio_start_button"),
+                    onClick = {
+                        val targetDir = if (useCustomFolder) File(customPath.trim()) else outputDirectory
+                        showExtractOptionsDialog = false
+                        onDismiss()
+                        onStartAudioExtraction?.invoke(selectedVideos, targetDir, conflictPolicy)
+                    }
+                ) {
+                    Text("Start")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExtractOptionsDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+        return
+    }
 
     if (showPlaylistDialog) {
         val defaultName = remember {
@@ -537,17 +768,22 @@ fun VideoToolsBottomSheet(
         }
         SavePlaylistDialog(
             defaultTitle = defaultName,
+            defaultOutputDirectory = outputDirectory,
             itemCount = selectedVideos.size,
             onDismiss = { showPlaylistDialog = false },
-            onConfirm = { name ->
+            onConfirm = { name, chosenDir, conflict ->
                 showPlaylistDialog = false
                 scope.launch {
                     val result = withContext(Dispatchers.IO) {
-                        writeM3uPlaylistFile(outputDirectory, selectedVideos, name)
+                        writeM3uPlaylistFile(chosenDir, selectedVideos, name, conflict)
                     }
                     result.onSuccess { file ->
                         onDismiss()
-                        onPlaylistSaved(file)
+                        if (file != null) {
+                            onPlaylistSaved(file)
+                        } else {
+                            Toast.makeText(context, "Playlist already exists (skipped)", Toast.LENGTH_SHORT).show()
+                        }
                     }.onFailure { err ->
                         Toast.makeText(context, "Playlist export failed: ${err.message}", Toast.LENGTH_LONG).show()
                     }
@@ -628,6 +864,10 @@ fun VideoToolsBottomSheet(
                     testTag = "video_tool_extract_audio",
                     modifier = Modifier.weight(1f),
                     onClick = {
+                        if (onStartAudioExtraction != null) {
+                            showExtractOptionsDialog = true
+                            return@MediaStudioActionCard
+                        }
                         if (isExtractingAudio) return@MediaStudioActionCard
                         isExtractingAudio = true
                         scope.launch {
@@ -712,6 +952,189 @@ fun VideoToolsBottomSheet(
 }
 
 /**
+ * Live progress dialog for batch lossless Extract Audio operations (#51).
+ */
+@Composable
+fun AudioExtractionProgressDialog(
+    snapshot: com.example.core.media.AudioExtractionProgressSnapshot,
+    onCancel: () -> Unit,
+    onMinimize: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (snapshot.isRunning) onMinimize() else onDismiss() },
+        title = {
+            Text(
+                when {
+                    snapshot.isCancelled -> "Extraction Cancelled"
+                    snapshot.isFinished && snapshot.succeededCount == 0 && snapshot.failedCount > 0 ->
+                        "Extraction Failed"
+                    snapshot.isFinished && snapshot.failedCount > 0 ->
+                        "Extraction Completed with Errors"
+                    snapshot.isFinished -> "Audio Extraction Complete"
+                    else -> "Extracting ${snapshot.currentIndex.coerceAtLeast(1)} of ${snapshot.totalCount}"
+                }
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (snapshot.isRunning && snapshot.activeFileName.isNotBlank()) {
+                    Text(
+                        text = snapshot.activeFileName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (snapshot.activeOutputName.isNotBlank()) {
+                        Text(
+                            text = "→ ${snapshot.activeOutputName}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                androidx.compose.material3.LinearProgressIndicator(
+                    progress = { snapshot.overallFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().testTag("extract_audio_progress_bar")
+                )
+                val pct = (snapshot.overallFraction * 100f).toInt().coerceIn(0, 100)
+                val etaText = snapshot.etaSeconds?.let { " • ETA ${com.example.core.security.FilePasswordEngine.formatEtaDuration(it)}" }.orEmpty()
+                Text(
+                    text = "$pct% • Elapsed ${com.example.core.security.FilePasswordEngine.formatEtaDuration(snapshot.elapsedSeconds)}$etaText",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "Destination: ${snapshot.outputDirLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (snapshot.isFinished || snapshot.issues.isNotEmpty()) {
+                    Text(
+                        text = "Succeeded: ${snapshot.succeededCount} • Skipped: ${snapshot.skippedCount} • Failed: ${snapshot.failedCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (snapshot.issues.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 140.dp)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            snapshot.issues.forEach { issue ->
+                                Text(
+                                    text = "${issue.status}: ${issue.displayName} — ${issue.detail}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (issue.status == "Failed") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (snapshot.isRunning) {
+                Button(onClick = onMinimize, modifier = Modifier.testTag("extract_audio_minimize_btn")) {
+                    Text("Run in Background")
+                }
+            } else {
+                Button(onClick = onDismiss) {
+                    Text("Done")
+                }
+            }
+        },
+        dismissButton = {
+            if (snapshot.isRunning) {
+                TextButton(onClick = onCancel, modifier = Modifier.testTag("extract_audio_cancel_btn")) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+    )
+}
+
+/**
+ * Compact minimized progress banner shown in the app scaffold while Extract Audio runs in background (#51).
+ */
+@Composable
+fun AudioExtractionProgressBanner(
+    snapshot: com.example.core.media.AudioExtractionProgressSnapshot,
+    onExpand: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        tonalElevation = 4.dp,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clickable(onClick = onExpand)
+            .testTag("extract_audio_progress_banner")
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val pct = (snapshot.overallFraction * 100f).toInt().coerceIn(0, 100)
+            val etaPart = snapshot.etaSeconds?.let {
+                " • ETA ${com.example.core.security.FilePasswordEngine.formatEtaDuration(it)}"
+            }.orEmpty()
+            val headerText = when {
+                snapshot.isRunning -> "Extracting audio ${snapshot.currentIndex}/${snapshot.totalCount} ($pct%)$etaPart"
+                snapshot.isCancelled -> "Audio extraction cancelled (${snapshot.succeededCount} ok)"
+                snapshot.succeededCount == 0 && snapshot.failedCount > 0 ->
+                    "Audio extraction failed (${snapshot.failedCount} failed)"
+                snapshot.failedCount > 0 ->
+                    "Extracted ${snapshot.succeededCount} • ${snapshot.failedCount} failed"
+                else -> "Extracted ${snapshot.succeededCount}" +
+                    if (snapshot.skippedCount > 0) " • ${snapshot.skippedCount} skipped" else ""
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = headerText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (snapshot.isRunning && snapshot.activeFileName.isNotBlank()) {
+                        Text(
+                            text = snapshot.activeFileName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                if (snapshot.isRunning) {
+                    TextButton(onClick = onCancel) {
+                        Text("Cancel", color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    TextButton(onClick = onDismiss) {
+                        Text("Close")
+                    }
+                }
+            }
+            androidx.compose.material3.LinearProgressIndicator(
+                progress = { snapshot.overallFraction.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
+
+/**
  * Aggregated multi-file Properties & Media Summary sheet used for both #39 (bottom bar Properties)
  * and #38 (Audio Summary / Video Summary).
  */
@@ -778,7 +1201,7 @@ fun SelectionSummaryBottomSheet(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
             val countBreakdown = buildString {
-                append("${summary.totalCount} items")
+                append(com.example.core.model.formatPlural(summary.totalCount, "item"))
                 val parts = buildList {
                     if (summary.fileCount > 0) add("${summary.fileCount} ${if (summary.fileCount == 1) "file" else "files"}")
                     if (summary.folderCount > 0) add("${summary.folderCount} ${if (summary.folderCount == 1) "folder" else "folders"}")

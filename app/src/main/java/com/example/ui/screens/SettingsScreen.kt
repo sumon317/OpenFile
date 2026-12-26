@@ -44,6 +44,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material3.FilterChip
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import android.content.Intent
 import android.net.Uri
@@ -230,6 +232,11 @@ fun SettingsScreen(
     onAutoEnableEmbeddedSubtitlesChange: (Boolean) -> Unit = {},
     onPersistSubtitleStateChange: (Boolean) -> Unit = {},
     onRichVideoCardsChange: (Boolean) -> Unit = {},
+    onAudioResumeEnabledChange: (Boolean) -> Unit = {},
+    onPullToRefreshEnabledChange: (Boolean) -> Unit = {},
+    onImageSwipeDownActionChange: (com.example.core.datastore.ImageSwipeDownAction) -> Unit = {},
+    onImageBarSwipeUpActionChange: (com.example.core.datastore.ImageBarSwipeUpAction) -> Unit = {},
+    onSelectionBarSwipeUpActionChange: (com.example.core.datastore.SelectionBarSwipeUpAction) -> Unit = {},
     onBiometricUnlockEnabledChange: (Boolean) -> Unit = {},
     onRevokeBiometricUnlocks: () -> Unit = {},
     onFolderCollagePreviewsChange: (Boolean) -> Unit = {},
@@ -309,7 +316,9 @@ fun SettingsScreen(
     val showDisplay = (activePage == SettingsPage.DISPLAY || isSearching) &&
         matches(
             "display", "layout", "view", "list", "grid", "thumbnail", "preview",
-            "video", "card", "badge", "resolution", "folder", "collage", "scrapbook", "polaroid", "peeking", "animated"
+            "video", "audio", "resume", "card", "badge", "resolution", "folder", "collage",
+            "scrapbook", "polaroid", "peeking", "animated", "epub", "docx",
+            "gesture", "gestures", "swipe", "pull", "refresh", "dismiss", "properties", "selection"
         )
 
     val showPlayer = (activePage == SettingsPage.PLAYER || isSearching) &&
@@ -1005,8 +1014,8 @@ fun SettingsScreen(
                     SettingsSwitchTile(
                         icon = Icons.Filled.PictureAsPdf,
                         iconTint = MaterialTheme.colorScheme.tertiary,
-                        title = "PDF Page Previews",
-                        subtitle = "Render page-1 thumbnails for PDFs in list, grid, and folder collages",
+                        title = "Document Page Previews",
+                        subtitle = "Render page-1 and cover thumbnails for PDFs, EPUBs, and DOCX files in list, grid, and folder collages",
                         checked = settings.pdfThumbnailsEnabled,
                         onCheckedChange = onPdfThumbnailsEnabledChange
                     )
@@ -1020,6 +1029,17 @@ fun SettingsScreen(
                         subtitle = "Show resolution/megapixel badges, duration, resume bar, and quick menu on media grid cards",
                         checked = settings.richVideoCards,
                         onCheckedChange = onRichVideoCardsChange
+                    )
+
+                    SettingsCardDivider()
+
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.AudioFile,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Audio Playback Resume & Progress",
+                        subtitle = "Remember last playback position and show progress bar on audio cards",
+                        checked = settings.audioResumeEnabled,
+                        onCheckedChange = onAudioResumeEnabledChange
                     )
 
                     SettingsCardDivider()
@@ -1105,6 +1125,78 @@ fun SettingsScreen(
                         checked = settings.animatedVideoThumbnails,
                         onCheckedChange = onAnimatedVideoThumbnailsChange
                     )
+                }
+            }
+
+            item(key = "gestures_settings_section") {
+                SettingsSectionBlock(
+                    title = "Gestures",
+                    subtitle = "Configure pull-to-refresh and swipe shortcuts in the image viewer and selection bar"
+                ) {
+                    SettingsSwitchTile(
+                        icon = Icons.Filled.Refresh,
+                        iconTint = MaterialTheme.colorScheme.primary,
+                        title = "Pull-to-Refresh in File Browser",
+                        subtitle = "Pull down at the top of a folder list or grid to reload files",
+                        checked = settings.pullToRefreshEnabled,
+                        onCheckedChange = onPullToRefreshEnabledChange
+                    )
+
+                    SettingsCardDivider()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Image Viewer: Swipe Down",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.example.core.datastore.ImageSwipeDownAction.entries.forEach { action ->
+                                FilterChip(
+                                    selected = settings.imageSwipeDownAction == action,
+                                    onClick = { onImageSwipeDownActionChange(action) },
+                                    label = { Text(action.label) }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Image Viewer Floating Bar: Swipe Up",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.example.core.datastore.ImageBarSwipeUpAction.entries.forEach { action ->
+                                FilterChip(
+                                    selected = settings.imageBarSwipeUpAction == action,
+                                    onClick = { onImageBarSwipeUpActionChange(action) },
+                                    label = { Text(action.label) }
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Selection Bar: Swipe Up",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            com.example.core.datastore.SelectionBarSwipeUpAction.entries.forEach { action ->
+                                FilterChip(
+                                    selected = settings.selectionBarSwipeUpAction == action,
+                                    onClick = { onSelectionBarSwipeUpActionChange(action) },
+                                    label = { Text(action.label) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2856,6 +2948,31 @@ private fun MusicPlayerStudioSection(
                                         modifier = Modifier
                                             .weight(1f)
                                             .testTag("art_shape_circle_chip")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "3-Deck CoverFlow Carousel",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                        Text(
+                                            text = "Angled neighbor covers with center reflection & queue clamping",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = musicSettings.coverFlowEnabled,
+                                        onCheckedChange = { enabled ->
+                                            onUpdate { it.copy(coverFlowEnabled = enabled) }
+                                        }
                                     )
                                 }
 
