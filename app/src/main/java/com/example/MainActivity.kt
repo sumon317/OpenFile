@@ -41,6 +41,7 @@ class MainActivity : ComponentActivity() {
 
     internal val viewModel: OpenFileViewModel by viewModels()
 
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         val initialThemeMode = viewModel.settingsStore.getInitialThemeMode()
         val initialPreset = viewModel.settingsStore.getInitialAppThemePreset()
@@ -368,6 +369,8 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    // Keep legacy trim levels for API 24-33 devices alongside API 34+ TRIM_MEMORY_BACKGROUND.
+    @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||

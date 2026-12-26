@@ -194,7 +194,7 @@ fun EpubDocumentViewer(
     DisposableEffect(file.uriOrPath, currentSpineIndex) {
         onDispose {
             activeWebView?.let { wv ->
-                val maxScroll = (wv.contentHeight * wv.scale - wv.height).coerceAtLeast(1f)
+                val maxScroll = (wv.contentHeight * wv.resources.displayMetrics.density - wv.height).coerceAtLeast(1f)
                 val ratio = (wv.scrollY / maxScroll).coerceIn(0f, 1f)
                 EpubReadingPositionStore.savePosition(context, file.uriOrPath, currentSpineIndex, ratio)
             }
@@ -307,7 +307,7 @@ fun EpubDocumentViewer(
                                         if (ratio > 0.01f) {
                                             pendingRestoreScrollRatio = 0f
                                             view.postDelayed({
-                                                val maxScroll = (view.contentHeight * view.scale - view.height).coerceAtLeast(0f)
+                                                val maxScroll = (view.contentHeight * view.resources.displayMetrics.density - view.height).coerceAtLeast(0f)
                                                 view.scrollTo(0, (maxScroll * ratio).toInt())
                                             }, 120L)
                                         }

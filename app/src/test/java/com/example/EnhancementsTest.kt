@@ -192,7 +192,7 @@ class EnhancementsTest {
 
     @Test
     fun videoAudioExtractor_mapsContainersAndAvoidsCollisions() {
-        val dir = createTempDir("extract_test_")
+        val dir = kotlin.io.path.createTempDirectory("extract_test_").toFile()
         try {
             val out1 = VideoAudioExtractor.buildUniqueOutputFile(dir, "my:video.mp4", "m4a")
             assertEquals("my_video_audio.m4a", out1.name)

@@ -5476,6 +5476,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     /** Clears ephemeral preview caches now and reports the freed space. */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun clearAppCache() {
         viewModelScope.launch(Dispatchers.IO) {
             val freed = runCatching {
