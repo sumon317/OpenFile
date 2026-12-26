@@ -12,8 +12,8 @@ android {
     applicationId = "com.openfile.manager"
     minSdk = 24
     targetSdk = 36
-    versionCode = 34
-    versionName = "2.2.19"
+    versionCode = 35
+    versionName = "2.2.20"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

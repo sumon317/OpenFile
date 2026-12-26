@@ -2875,8 +2875,9 @@ fun FilePreviewScreen(
     val isImage = ext in FileCategory.IMAGES.extensions ||
         mime.startsWith("image/") ||
         state.archiveContext != null
-    val isAudio = ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/")
-    val isVideo = ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/")
+    val isPlaylist = com.example.core.media.isPlaylistFileReference(file)
+    val isAudio = !isPlaylist && (ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/"))
+    val isVideo = !isPlaylist && (ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/"))
     val isDocx = ext in setOf("docx", "doc", "odt", "odf") ||
         mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" ||
         mime == "application/msword" ||

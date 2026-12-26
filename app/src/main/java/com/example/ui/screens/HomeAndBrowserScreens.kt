@@ -620,9 +620,19 @@ fun HomeScreen(
             contentType = { "volume_card" }
         ) { vol ->
             val isCritical = !vol.isSafGrantRevoked && vol.usageFraction >= 0.95f
+            val isHighUsage = !vol.isSafGrantRevoked && !isCritical && vol.usageFraction >= 0.80f
+            val isLightBg = (0.299f * MaterialTheme.colorScheme.surface.red +
+                0.587f * MaterialTheme.colorScheme.surface.green +
+                0.114f * MaterialTheme.colorScheme.surface.blue) > 0.5f
+            val warningAccent = if (isLightBg) Color(0xFFB45309) else StorageWarningOrange
             val barColor = when {
-                isCritical || vol.usageFraction > 0.88f -> StorageDangerCrimson
-                vol.usageFraction > 0.75f -> StorageWarningOrange
+                isCritical -> StorageDangerCrimson
+                isHighUsage -> StorageWarningOrange
+                else -> MaterialTheme.colorScheme.primary
+            }
+            val accentTextColor = when {
+                isCritical -> StorageDangerCrimson
+                isHighUsage -> warningAccent
                 else -> MaterialTheme.colorScheme.primary
             }
             val storageIcon = when {
@@ -637,18 +647,18 @@ fun HomeScreen(
                     if (vol.isSafGrantRevoked) onRequestSafAccess() else onVolumeClick(vol)
                 },
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isCritical) {
-                        StorageDangerCrimson.copy(alpha = 0.06f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerLow
+                    containerColor = when {
+                        isCritical -> StorageDangerCrimson.copy(alpha = 0.06f)
+                        isHighUsage -> StorageWarningOrange.copy(alpha = 0.05f)
+                        else -> MaterialTheme.colorScheme.surfaceContainerLow
                     }
                 ),
                 border = BorderStroke(
                     width = if (isCritical) 1.5.dp else 1.dp,
-                    color = if (isCritical) {
-                        StorageDangerCrimson.copy(alpha = 0.72f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    color = when {
+                        isCritical -> StorageDangerCrimson.copy(alpha = 0.72f)
+                        isHighUsage -> StorageWarningOrange.copy(alpha = 0.45f)
+                        else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
                     }
                 ),
                 shape = VolumeCardShape,
@@ -695,7 +705,7 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = storageIcon,
                                     contentDescription = null,
-                                    tint = if (vol.isSafGrantRevoked) MaterialTheme.colorScheme.error else barColor,
+                                    tint = if (vol.isSafGrantRevoked) MaterialTheme.colorScheme.error else accentTextColor,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
@@ -719,27 +729,42 @@ fun HomeScreen(
                         }
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
-                            color = if (isCritical) StorageDangerCrimson else barColor.copy(alpha = 0.14f),
+                            color = when {
+                                isCritical -> StorageDangerCrimson
+                                isHighUsage -> StorageWarningOrange.copy(alpha = 0.16f)
+                                else -> barColor.copy(alpha = 0.14f)
+                            },
                             shape = VolumeBadgeShape,
-                            modifier = if (isCritical) Modifier.testTag("critical_storage_badge_${vol.id}") else Modifier
+                            modifier = when {
+                                isCritical -> Modifier.testTag("critical_storage_badge_${vol.id}")
+                                isHighUsage -> Modifier.testTag("high_storage_badge_${vol.id}")
+                                else -> Modifier
+                            }
                         ) {
                             Text(
-                                text = if (isCritical) "⚠ $usagePct% CRITICAL" else "$usagePct%",
-                                style = if (isCritical) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
+                                text = when {
+                                    isCritical -> "⚠ $usagePct% CRITICAL"
+                                    isHighUsage -> "$usagePct% HIGH"
+                                    else -> "$usagePct%"
+                                },
+                                style = if (isCritical || isHighUsage) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isCritical) Color.White else barColor,
+                                color = if (isCritical) Color.White else accentTextColor,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
                     LinearProgressIndicator(
-                        progress = { vol.usageFraction },
+                        progress = { vol.usageFraction.coerceIn(0f, 1f) },
                         color = barColor,
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(VolumeBarShape)
+                            .testTag("storage_usage_bar_${vol.id}")
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -757,8 +782,12 @@ fun HomeScreen(
                         Text(
                             text = "${formatByteSize(vol.availableBytes)} free",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isCritical) StorageDangerCrimson else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = if (isCritical) FontWeight.SemiBold else FontWeight.Normal,
+                            color = when {
+                                isCritical -> StorageDangerCrimson
+                                isHighUsage -> warningAccent
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = if (isCritical || isHighUsage) FontWeight.SemiBold else FontWeight.Normal,
                             maxLines = 1
                         )
                     }

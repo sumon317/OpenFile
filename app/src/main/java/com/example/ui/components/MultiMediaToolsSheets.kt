@@ -555,6 +555,8 @@ private fun BatchEditAudioTagsDialog(
                     )
                     androidx.compose.material3.LinearProgressIndicator(
                         progress = { if (total > 0) done.toFloat() / total.toFloat() else 0f },
+                        gapSize = 0.dp,
+                        drawStopIndicator = {},
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -998,6 +1000,8 @@ fun AudioExtractionProgressDialog(
                 }
                 androidx.compose.material3.LinearProgressIndicator(
                     progress = { snapshot.overallFraction.coerceIn(0f, 1f) },
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
                     modifier = Modifier.fillMaxWidth().testTag("extract_audio_progress_bar")
                 )
                 val pct = (snapshot.overallFraction * 100f).toInt().coerceIn(0, 100)
@@ -1128,6 +1132,8 @@ fun AudioExtractionProgressBanner(
             }
             androidx.compose.material3.LinearProgressIndicator(
                 progress = { snapshot.overallFraction.coerceIn(0f, 1f) },
+                gapSize = 0.dp,
+                drawStopIndicator = {},
                 modifier = Modifier.fillMaxWidth()
             )
         }
@@ -1149,11 +1155,13 @@ fun SelectionSummaryBottomSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val baseSummary = remember(selectedItems) { MultiMediaSummaryEngine.buildBaseSummary(selectedItems) }
     var summary by remember(selectedItems) { mutableStateOf(baseSummary) }
-    var isLoadingMeta by remember(selectedItems) { mutableStateOf(baseSummary.mediaKind != MediaSummaryKind.MIXED) }
+    var isLoadingMeta by remember(selectedItems) {
+        mutableStateOf(baseSummary.mediaKind != MediaSummaryKind.MIXED || baseSummary.folderCount > 0)
+    }
     var showPerFileDetails by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedItems) {
-        if (baseSummary.mediaKind != MediaSummaryKind.MIXED) {
+        if (baseSummary.mediaKind != MediaSummaryKind.MIXED || baseSummary.folderCount > 0) {
             isLoadingMeta = true
             summary = MultiMediaSummaryEngine.loadEnrichedSummary(context, selectedItems)
             isLoadingMeta = false
@@ -1223,10 +1231,63 @@ fun SelectionSummaryBottomSheet(
                 SummaryRow("Combined Duration", durText)
             }
 
-            SummaryRow(
-                label = if (summary.folderCount > 0) "Files Size (direct)" else "Total Size",
-                value = MultiMediaSummaryEngine.formatExactBytes(summary.totalBytes)
-            )
+            when {
+                summary.folderCount == 0 -> {
+                    SummaryRow(
+                        label = "Total Size",
+                        value = MultiMediaSummaryEngine.formatExactBytes(summary.totalBytes)
+                    )
+                }
+                summary.fileCount == 0 -> {
+                    val folderTotalText = when {
+                        isLoadingMeta && !summary.folderScanComplete -> "Calculating…"
+                        !summary.folderScanComplete -> "Unavailable"
+                        summary.recursiveFolderBytes > 0L || summary.recursiveFileCount > 0 ->
+                            MultiMediaSummaryEngine.formatExactBytes(summary.recursiveFolderBytes) +
+                                if (summary.folderScanTruncated) " (partial)" else ""
+                        else -> "0 B (0 bytes)"
+                    }
+                    SummaryRow("Total Size", folderTotalText)
+                    if (summary.folderScanComplete && (summary.recursiveFileCount > 0 || summary.recursiveSubfolderCount > 0)) {
+                        val contents = buildList {
+                            add(com.example.core.model.formatPlural(summary.recursiveFileCount, "file"))
+                            if (summary.recursiveSubfolderCount > 0) {
+                                add(com.example.core.model.formatPlural(summary.recursiveSubfolderCount, "subfolder"))
+                            }
+                        }.joinToString(" • ") + if (summary.folderScanTruncated) " (capped)" else ""
+                        SummaryRow("Folder Contents", contents)
+                    }
+                }
+                else -> {
+                    val combinedText = when {
+                        isLoadingMeta && !summary.folderScanComplete -> "Calculating…"
+                        !summary.folderScanComplete ->
+                            "${MultiMediaSummaryEngine.formatExactBytes(summary.totalBytes)} (files only)"
+                        else -> MultiMediaSummaryEngine.formatExactBytes(
+                            summary.totalBytes + summary.recursiveFolderBytes
+                        ) + if (summary.folderScanTruncated) " (partial)" else ""
+                    }
+                    SummaryRow("Total Size", combinedText)
+                    SummaryRow(
+                        label = "Loose Files Size",
+                        value = MultiMediaSummaryEngine.formatExactBytes(summary.totalBytes)
+                    )
+                    if (summary.folderScanComplete && (summary.recursiveFileCount > 0 || summary.recursiveSubfolderCount > 0)) {
+                        val folderDetail = buildList {
+                            add(com.example.core.model.formatPlural(summary.recursiveFileCount, "file"))
+                            if (summary.recursiveSubfolderCount > 0) {
+                                add(com.example.core.model.formatPlural(summary.recursiveSubfolderCount, "subfolder"))
+                            }
+                        }.joinToString(" • ") +
+                            " (${com.example.core.model.formatByteSize(summary.recursiveFolderBytes)})" +
+                            if (summary.folderScanTruncated) " (capped)" else ""
+                        SummaryRow(
+                            label = "Folder Contents",
+                            value = folderDetail
+                        )
+                    }
+                }
+            }
             SummaryRow("Location", summary.locationLabel)
 
             val formatText = summary.formatsDetail.ifBlank { summary.extensionsSummary }

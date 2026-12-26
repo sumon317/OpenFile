@@ -891,8 +891,8 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             ext in FileCategory.IMAGES.extensions ||
                 mime.startsWith("image/") ||
                 ps.archiveContext != null ||
-                ((ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/") ||
-                    ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/")) &&
+                ((com.example.core.media.isAudioFileReference(f) ||
+                    com.example.core.media.isVideoFileReference(f)) &&
                     !settings.followGlobalThemeInPlayers) ||
                 ext in setOf("cbz", "cbr")
         } == true

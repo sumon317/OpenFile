@@ -645,8 +645,7 @@ fun AudioPlayerPreview(
     // Filter audio files for playlist queue using full FileCategory.AUDIO.extensions
     val effectivePlaylist = remember(playlist, file) {
         val audioOnly = playlist.filter {
-            it.extension.lowercase() in FileCategory.AUDIO.extensions ||
-                it.mimeType.startsWith("audio/")
+            com.example.core.media.isAudioFileReference(it)
         }
         if (audioOnly.isNotEmpty()) {
             if (audioOnly.none { it.matchesMedia(file) }) {
@@ -5672,7 +5671,9 @@ fun VideoPlayerPreview(
                                     progress = { hudValue },
                                     modifier = Modifier.width(100.dp).height(6.dp).clip(RoundedCornerShape(3.dp)),
                                     color = Color(0xFFFFD54F),
-                                    trackColor = Color.White.copy(alpha = 0.2f)
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    gapSize = 0.dp,
+                                    drawStopIndicator = {}
                                 )
                             }
                             GestureHudType.VOLUME -> {
@@ -5697,7 +5698,9 @@ fun VideoPlayerPreview(
                                     progress = { progressFrac },
                                     modifier = Modifier.width(100.dp).height(6.dp).clip(RoundedCornerShape(3.dp)),
                                     color = volColor,
-                                    trackColor = Color.White.copy(alpha = 0.2f)
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    gapSize = 0.dp,
+                                    drawStopIndicator = {}
                                 )
                             }
                             GestureHudType.SEEK -> {
@@ -5712,7 +5715,9 @@ fun VideoPlayerPreview(
                                     progress = { prog },
                                     modifier = Modifier.width(160.dp).height(6.dp).clip(RoundedCornerShape(3.dp)),
                                     color = VideoCoral,
-                                    trackColor = Color.White.copy(alpha = 0.2f)
+                                    trackColor = Color.White.copy(alpha = 0.2f),
+                                    gapSize = 0.dp,
+                                    drawStopIndicator = {}
                                 )
                             }
                         }
@@ -6237,7 +6242,9 @@ fun VideoPlayerPreview(
                                 .height(4.dp)
                                 .clip(RoundedCornerShape(2.dp)),
                             color = Color.White.copy(alpha = 0.45f),
-                            trackColor = Color.White.copy(alpha = 0.2f)
+                            trackColor = Color.White.copy(alpha = 0.2f),
+                            gapSize = 0.dp,
+                            drawStopIndicator = {}
                         )
 
                         Slider(
