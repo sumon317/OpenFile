@@ -774,6 +774,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
 
     // Unlock Dialog for `.oflock` Protected Files/Folders and Password-Protected ZIP Archives
     unlockDialogState?.let { uState ->
+        val unlockPromptContext = androidx.compose.ui.platform.LocalContext.current
         UnlockProtectedFileDialog(
             file = uState.target,
             isFolderContainer = uState.isFolderContainer,
@@ -781,6 +782,14 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             isBusy = uState.isBusy,
             errorMessage = uState.errorMessage,
             onUnlockAndOpen = { pwd -> viewModel.unlockAndOpenProtectedTarget(pwd) },
+            onUnlockAndOpenWithRemember = { pwd, rememberBio ->
+                viewModel.unlockAndOpenProtectedTarget(pwd, rememberForBiometric = rememberBio)
+            },
+            canUseBiometricUnlock = uState.canUseBiometricUnlock,
+            hasSavedBiometricPassword = uState.hasSavedBiometricPassword,
+            onUnlockWithBiometric = if (uState.canUseBiometricUnlock && uState.hasSavedBiometricPassword) {
+                { viewModel.unlockProtectedTargetWithBiometric(unlockPromptContext) }
+            } else null,
             onRemovePasswordPermanently = if (!uState.isArchive && uState.target.providerType == ProviderType.LOCAL) {
                 { pwd -> viewModel.decryptProtectedTargetPermanently(pwd) }
             } else null,
@@ -1666,6 +1675,8 @@ private fun DestinationRouter(
                 onAutoEnableEmbeddedSubtitlesChange = { viewModel.setAutoEnableEmbeddedSubtitles(it) },
                 onPersistSubtitleStateChange = { viewModel.setPersistSubtitleState(it) },
                 onRichVideoCardsChange = { viewModel.setRichVideoCards(it) },
+                onBiometricUnlockEnabledChange = { viewModel.setBiometricUnlockEnabled(it) },
+                onRevokeBiometricUnlocks = { viewModel.revokeAllBiometricUnlocks() },
                 onFolderCollagePreviewsChange = { viewModel.setFolderCollagePreviews(it) },
                 onFolderCollageStyleChange = { viewModel.setFolderCollageStyle(it) },
                 onAnimatedVideoThumbnailsChange = { viewModel.setAnimatedVideoThumbnails(it) },

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Password
@@ -319,12 +320,17 @@ fun UnlockProtectedFileDialog(
     isBusy: Boolean,
     errorMessage: String?,
     onUnlockAndOpen: (String) -> Unit,
+    onUnlockAndOpenWithRemember: ((password: String, rememberForBiometric: Boolean) -> Unit)? = null,
+    canUseBiometricUnlock: Boolean = false,
+    hasSavedBiometricPassword: Boolean = false,
+    onUnlockWithBiometric: (() -> Unit)? = null,
     onRemovePasswordPermanently: ((String) -> Unit)? = null,
     onManagePassword: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     var password by remember(file.uriOrPath) { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var rememberForBiometric by remember(file.uriOrPath) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
@@ -376,6 +382,37 @@ fun UnlockProtectedFileDialog(
                         color = MaterialTheme.colorScheme.error
                     )
                 }
+                if (canUseBiometricUnlock && hasSavedBiometricPassword && onUnlockWithBiometric != null) {
+                    OutlinedButton(
+                        onClick = onUnlockWithBiometric,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("unlock_with_biometric_button")
+                    ) {
+                        Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Unlock with Biometrics")
+                    }
+                }
+                if (canUseBiometricUnlock && !isArchive && onUnlockAndOpenWithRemember != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { rememberForBiometric = !rememberForBiometric }
+                    ) {
+                        Checkbox(
+                            checked = rememberForBiometric,
+                            onCheckedChange = { rememberForBiometric = it }
+                        )
+                        Text(
+                            text = "Remember for biometric unlock on this device",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (onRemovePasswordPermanently != null) {
                     Spacer(Modifier.height(2.dp))
                     OutlinedButton(
@@ -401,7 +438,13 @@ fun UnlockProtectedFileDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onUnlockAndOpen(password) },
+                onClick = {
+                    if (onUnlockAndOpenWithRemember != null) {
+                        onUnlockAndOpenWithRemember(password, rememberForBiometric)
+                    } else {
+                        onUnlockAndOpen(password)
+                    }
+                },
                 enabled = password.isNotEmpty() && !isBusy,
                 modifier = Modifier.testTag("unlock_protected_file_confirm")
             ) {

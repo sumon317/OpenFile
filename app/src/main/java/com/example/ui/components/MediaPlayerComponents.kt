@@ -250,6 +250,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.datasource.DefaultDataSource
+import com.example.core.security.LockedContainerAwareDataSourceFactory
+import com.example.core.security.LockedContainerDataSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
@@ -334,6 +336,9 @@ enum class AudioRepeatMode {
 }
 
 internal fun resolveMediaUri(file: FileReference): Uri {
+    if (file.uriOrPath.startsWith("${LockedContainerDataSource.SCHEME}://", ignoreCase = true)) {
+        return Uri.parse(file.uriOrPath)
+    }
     val rawPath = file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: file.uriOrPath
     val cleanPath = if (rawPath.startsWith("file://", ignoreCase = true)) {
         Uri.parse(rawPath).path ?: rawPath.removePrefix("file://")
@@ -3992,8 +3997,9 @@ private fun buildVideoExoPlayer(
 
     // Route legacy containers (RealMedia, ASF, MPEG-PS, ...) through NextLib's FFmpeg
     // (libavformat) demuxer; everything else uses the platform extractors.
-    val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(appContext, extractorsFactory)
-    val ffmpegSourceFactory = FfmpegMediaSourceFactory(DefaultDataSource.Factory(appContext))
+    val streamAwareDataSourceFactory = LockedContainerAwareDataSourceFactory(DefaultDataSource.Factory(appContext))
+    val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(streamAwareDataSourceFactory, extractorsFactory)
+    val ffmpegSourceFactory = FfmpegMediaSourceFactory(streamAwareDataSourceFactory)
     val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
         override fun createMediaSource(mediaItem: MediaItem): MediaSource {
             val path = mediaItem.localConfiguration?.uri?.path.orEmpty()

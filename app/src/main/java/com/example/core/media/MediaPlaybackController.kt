@@ -21,6 +21,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import com.example.core.model.FileReference
+import com.example.core.security.LockedContainerAwareDataSourceFactory
+import com.example.core.security.LockedContainerDataSource
+import com.example.core.security.LockedStreamSessionRegistry
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderManager
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.DecoderMode as NextDecoderMode
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegMediaSourceFactory
@@ -483,8 +486,9 @@ object MediaPlaybackStateHolder {
                 .setConstantBitrateSeekingEnabled(true)
             // Route legacy containers (RealMedia, ASF, MPEG-PS, ...) through NextLib's FFmpeg
             // (libavformat) demuxer. Everything else keeps the platform extractor path.
-            val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(appContext, extractorsFactory)
-            val ffmpegSourceFactory = FfmpegMediaSourceFactory(DefaultDataSource.Factory(appContext))
+            val streamAwareDataSourceFactory = LockedContainerAwareDataSourceFactory(DefaultDataSource.Factory(appContext))
+            val primarySourceFactory: MediaSource.Factory = DefaultMediaSourceFactory(streamAwareDataSourceFactory, extractorsFactory)
+            val ffmpegSourceFactory = FfmpegMediaSourceFactory(streamAwareDataSourceFactory)
             val mediaSourceFactory = object : MediaSource.Factory by primarySourceFactory {
                 override fun createMediaSource(mediaItem: MediaItem): MediaSource {
                     val path = mediaItem.localConfiguration?.uri?.path.orEmpty()
@@ -555,6 +559,10 @@ object MediaPlaybackStateHolder {
             updateIsPlaying(false)
             updateCurrentPosition(0L)
             updateDuration(0L)
+            val releasedStreamId = _currentFile.value?.metadata?.get("oflockStreamSessionId")
+            if (!releasedStreamId.isNullOrBlank()) {
+                LockedStreamSessionRegistry.revoke(releasedStreamId)
+            }
             updateCurrentFile(null)
             updatePlaybackError(null)
             setSleepTimer(0)
@@ -594,6 +602,9 @@ object MediaPlaybackStateHolder {
     val sleepTimerRemainingSeconds: StateFlow<Int> = _sleepTimerRemainingSeconds.asStateFlow()
 
     fun resolvePlayableUri(file: FileReference): Uri {
+        if (file.uriOrPath.startsWith("${LockedContainerDataSource.SCHEME}://", ignoreCase = true)) {
+            return Uri.parse(file.uriOrPath)
+        }
         val rawPath = file.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: file.uriOrPath
         val cleanPath = if (rawPath.startsWith("file://", ignoreCase = true)) {
             Uri.parse(rawPath).path ?: rawPath.removePrefix("file://")

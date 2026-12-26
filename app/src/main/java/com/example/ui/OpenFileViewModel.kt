@@ -82,7 +82,10 @@ import com.example.core.security.BatchCryptoItemIssue
 import com.example.core.security.BatchCryptoMode
 import com.example.core.security.BatchCryptoProgressSnapshot
 import com.example.core.security.BatchSelectionClassification
+import com.example.core.security.BiometricUnlockVault
 import com.example.core.security.FilePasswordEngine
+import com.example.core.security.LockedContainerDataSource
+import com.example.core.security.LockedStreamSessionRegistry
 import com.example.core.security.KeystoreCredentialVault
 import com.example.core.security.WrongPasswordException
 import com.example.core.storage.StorageAnalyzerEngine
@@ -178,7 +181,9 @@ data class UnlockDialogState(
     val isFolderContainer: Boolean,
     val isArchive: Boolean,
     val isBusy: Boolean = false,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val canUseBiometricUnlock: Boolean = false,
+    val hasSavedBiometricPassword: Boolean = false
 )
 
 class OpenFileViewModel(application: Application) : AndroidViewModel(application) {
@@ -1025,13 +1030,25 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     FilePasswordEngine.inspectLockedContainer(localFile)?.isDirectory == true
                 }
             }
+            val canBio = !isArchive &&
+                settings.value.biometricUnlockEnabled &&
+                BiometricUnlockVault.isBiometricAvailable(context)
+            val hasSavedBio = if (canBio) {
+                withContext(Dispatchers.IO) {
+                    BiometricUnlockVault.hasSavedPassword(context, localFile)
+                }
+            } else {
+                false
+            }
             val resolvedRef = item.copy(
                 metadata = item.metadata + ("localBackingPath" to localFile.absolutePath)
             )
             _unlockDialogState.value = UnlockDialogState(
                 target = resolvedRef,
                 isFolderContainer = isFolderContainer,
-                isArchive = isArchive
+                isArchive = isArchive,
+                canUseBiometricUnlock = canBio,
+                hasSavedBiometricPassword = hasSavedBio
             )
         }
     }
@@ -1046,7 +1063,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         openPasswordManagementDialog(target)
     }
 
-    fun unlockAndOpenProtectedTarget(password: String) {
+    fun unlockAndOpenProtectedTarget(password: String, rememberForBiometric: Boolean = false) {
         val current = _unlockDialogState.value ?: return
         val localPath = current.target.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
             ?: current.target.uriOrPath
@@ -1092,6 +1109,58 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     }
                 )
             } else {
+                // Fast path (#22): zero-extraction streaming decryption for single-file audio/video containers
+                if (!current.isFolderContainer) {
+                    val streamAttempt = FilePasswordEngine.openStreamingSession(
+                        lockedFile = targetFile,
+                        password = password
+                    )
+                    val streamErr = streamAttempt.exceptionOrNull()
+                    if (streamErr is WrongPasswordException) {
+                        _unlockDialogState.value = current.copy(
+                            isBusy = false,
+                            errorMessage = "Incorrect password"
+                        )
+                        return@launch
+                    }
+                    val streamSession = streamAttempt.getOrNull()
+                    if (streamSession != null) {
+                        if (rememberForBiometric && settings.value.biometricUnlockEnabled) {
+                            withContext(Dispatchers.IO) {
+                                BiometricUnlockVault.savePassword(context, targetFile, password)
+                            }
+                        }
+                        val ext = streamSession.originalName.substringAfterLast('.', "").lowercase()
+                        val isStreamableMedia = ext in FileCategory.VIDEOS.extensions ||
+                            ext in FileCategory.AUDIO.extensions
+                        if (isStreamableMedia) {
+                            LockedStreamSessionRegistry.register(streamSession)
+                            val streamUri = LockedContainerDataSource.buildUri(streamSession).toString()
+                            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                                ?: if (ext in FileCategory.VIDEOS.extensions) "video/*" else "audio/*"
+                            val streamRef = FileReference(
+                                uriOrPath = streamUri,
+                                displayName = streamSession.originalName,
+                                parentUriOrPath = targetFile.parent,
+                                sizeBytes = streamSession.plaintextSize,
+                                mimeType = mime,
+                                isDirectory = false,
+                                lastModifiedEpochMs = targetFile.lastModified(),
+                                providerType = ProviderType.LOCAL,
+                                metadata = mapOf(
+                                    "oflockStreamSessionId" to streamSession.sessionId,
+                                    "oflockSourcePath" to targetFile.absolutePath
+                                )
+                            )
+                            _unlockDialogState.value = null
+                            openMediaPreview(streamRef)
+                            showStatus("Streaming '${streamSession.originalName}' directly from encrypted container")
+                            return@launch
+                        }
+                    }
+                }
+
+                // Fallback for locked folders, documents, images, and non-seekable containers
                 val unlockResult = FilePasswordEngine.unlockContainerToTemp(
                     lockedFile = targetFile,
                     password = password,
@@ -1099,6 +1168,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 )
                 unlockResult.fold(
                     onSuccess = { unlocked ->
+                        if (rememberForBiometric && settings.value.biometricUnlockEnabled) {
+                            withContext(Dispatchers.IO) {
+                                BiometricUnlockVault.savePassword(context, targetFile, password)
+                            }
+                        }
                         _unlockDialogState.value = null
                         if (unlocked.isDirectory) {
                             _currentDestination.value = OpenFileDestination.INTERNAL_STORAGE
@@ -1119,6 +1193,62 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     }
                 )
             }
+        }
+    }
+
+    fun unlockProtectedTargetWithBiometric(activityContext: android.content.Context) {
+        val current = _unlockDialogState.value ?: return
+        if (current.isArchive || current.isBusy) return
+        val localPath = current.target.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+            ?: current.target.uriOrPath
+        val targetFile = File(localPath)
+        BiometricUnlockVault.authenticate(
+            context = activityContext,
+            title = "Unlock ${current.target.displayName}",
+            subtitle = "Confirm your identity to unlock this .oflock container",
+            onSuccess = {
+                viewModelScope.launch {
+                    val savedPwd = withContext(Dispatchers.IO) {
+                        BiometricUnlockVault.loadPassword(context, targetFile)
+                    }
+                    if (savedPwd.isNullOrEmpty()) {
+                        _unlockDialogState.value = current.copy(
+                            hasSavedBiometricPassword = false,
+                            errorMessage = "Saved biometric key unavailable. Enter your password manually."
+                        )
+                    } else {
+                        unlockAndOpenProtectedTarget(savedPwd, rememberForBiometric = false)
+                    }
+                }
+            },
+            onError = { errMsg ->
+                if (errMsg.isNotBlank()) {
+                    _unlockDialogState.value = _unlockDialogState.value?.copy(errorMessage = errMsg)
+                }
+            }
+        )
+    }
+
+    fun setBiometricUnlockEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(biometricUnlockEnabled = enabled)
+        viewModelScope.launch {
+            settingsStore.setBiometricUnlockEnabled(enabled)
+            if (!enabled) {
+                val cleared = withContext(Dispatchers.IO) { BiometricUnlockVault.revokeAll(context) }
+                if (cleared > 0) {
+                    showStatus("Biometric unlock disabled and $cleared saved binding(s) revoked")
+                }
+            }
+        }
+    }
+
+    fun revokeAllBiometricUnlocks() {
+        viewModelScope.launch {
+            val cleared = withContext(Dispatchers.IO) { BiometricUnlockVault.revokeAll(context) }
+            showStatus(
+                if (cleared > 0) "Revoked $cleared saved biometric unlock binding(s)"
+                else "No saved biometric unlock bindings found"
+            )
         }
     }
 
@@ -2765,6 +2895,13 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun closePreviewDialog() {
+        val activeStreamId = _previewState.value?.currentFile?.metadata?.get("oflockStreamSessionId")
+            ?: _previewFile.value?.metadata?.get("oflockStreamSessionId")
+        val stillPlayingInService = !activeStreamId.isNullOrBlank() &&
+            mediaCurrentFile.value?.metadata?.get("oflockStreamSessionId") == activeStreamId
+        if (!activeStreamId.isNullOrBlank() && !stillPlayingInService) {
+            LockedStreamSessionRegistry.revoke(activeStreamId)
+        }
         _previewState.value = null
         _previewFile.value = null
     }
@@ -5763,6 +5900,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         runCatching { analysisJob?.cancel() }
         runCatching { updateDownloadJob?.cancel() }
         runCatching { mediaPlaybackController.release() }
+        runCatching { LockedStreamSessionRegistry.clearAll() }
         runCatching { shizukuManager.dispose() }
         categoryCache.clear()
         categoryCacheAt.clear()
