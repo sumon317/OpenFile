@@ -71,6 +71,10 @@ import com.example.core.model.StorageVolumeInfo
 import com.example.core.model.ViewMode
 import com.example.core.network.DiscoveredLanHost
 import com.example.core.media.MediaPlaybackController
+import com.example.core.media.MultiMediaSummaryEngine
+import com.example.core.media.isAudioFileReference
+import com.example.core.media.isPlaylistFileReference
+import com.example.core.media.isVideoFileReference
 import com.example.core.network.FtpServerEngine
 import com.example.core.network.FtpServerForegroundService
 import com.example.core.network.FtpServerRuntimeState
@@ -1597,8 +1601,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 val state = _previewState.value ?: return@collect
                 if (activeAudio == null) return@collect
                 val cur = state.currentFile
-                val isPreviewAudio = cur.extension.lowercase() in FileCategory.AUDIO.extensions ||
-                    cur.mimeType.startsWith("audio/")
+                val isPreviewAudio = isAudioFileReference(cur)
                 if (isPreviewAudio && !cur.matchesMedia(activeAudio)) {
                     val activeQueue = com.example.core.media.MediaPlaybackStateHolder.playlist.value
                         .takeIf { it.isNotEmpty() } ?: state.siblingMedia
@@ -1656,7 +1659,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 runCatching {
                     if (playingFile != null) {
                         val currentPreview = _previewState.value
-                        if (currentPreview != null && (currentPreview.currentFile.extension.lowercase() in FileCategory.AUDIO.extensions || currentPreview.currentFile.mimeType.startsWith("audio/"))) {
+                        if (currentPreview != null && isAudioFileReference(currentPreview.currentFile)) {
                             if (!currentPreview.currentFile.matchesMedia(playingFile)) {
                                 val list = currentPreview.siblingMedia
                                 val idx = list.indexOfFirst { it.matchesMedia(playingFile) }
@@ -2707,15 +2710,9 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         return ext in FileCategory.IMAGES.extensions || item.mimeType.startsWith("image/", ignoreCase = true)
     }
 
-    private fun isAudioItem(item: FileReference): Boolean {
-        val ext = item.extension.lowercase()
-        return ext in FileCategory.AUDIO.extensions || item.mimeType.startsWith("audio/", ignoreCase = true)
-    }
+    private fun isAudioItem(item: FileReference): Boolean = isAudioFileReference(item)
 
-    private fun isVideoItem(item: FileReference): Boolean {
-        val ext = item.extension.lowercase()
-        return ext in FileCategory.VIDEOS.extensions || item.mimeType.startsWith("video/", ignoreCase = true)
-    }
+    private fun isVideoItem(item: FileReference): Boolean = isVideoFileReference(item)
 
     /**
      * Direct entry point for external VIEW/EDIT/SEND intents (e.g. Android Print-to-PDF "View",
@@ -2896,6 +2893,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             }
             return
         }
+        if (isPlaylistFileReference(item)) {
+            openM3uPlaylist(item)
+            return
+        }
         val isAudio = isAudioItem(item)
         val isVideo = isVideoItem(item)
         if (isImageItem(item)) {
@@ -2938,6 +2939,51 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         _previewFile.value = item
     }
 
+    private fun openM3uPlaylist(item: FileReference) {
+        viewModelScope.launch {
+            val resolved = MultiMediaSummaryEngine.resolveM3uPlaylist(getApplication(), item)
+            val queue = resolved.playableItems
+            if (queue.isEmpty()) {
+                val reason = when {
+                    resolved.oversized -> "Playlist too large to auto-load — opened as text"
+                    resolved.unreadable -> "Could not read playlist — opened as text"
+                    resolved.remoteCount > 0 && resolved.missingCount == 0 ->
+                        "Remote stream playlists aren't supported in built-in queue — opened as text"
+                    resolved.missingCount > 0 ->
+                        "No playable local files found (${formatPlural(resolved.missingCount, "missing")}) — opened as text"
+                    else -> "Playlist is empty — opened as text"
+                }
+                showStatus(reason)
+                _previewState.value = FilePreviewState(currentFile = item)
+                _previewFile.value = item
+                return@launch
+            }
+            if (resolved.missingCount > 0 || resolved.remoteCount > 0) {
+                val skipped = buildList {
+                    if (resolved.missingCount > 0) add("${resolved.missingCount} missing")
+                    if (resolved.remoteCount > 0) add("${resolved.remoteCount} remote skipped")
+                }.joinToString(", ")
+                showStatus("Loaded ${formatPlural(queue.size, "item")} from ${item.displayName} ($skipped)")
+            }
+            val first = queue.first()
+            if (resolved.isPrimaryVideo) {
+                if (mediaPlaybackController.isPlaying.value) {
+                    mediaPlaybackController.pause()
+                }
+                _previewState.value = FilePreviewState(
+                    currentFile = first,
+                    siblingMedia = queue,
+                    initialMediaIndex = 0
+                )
+                _previewFile.value = first
+            } else {
+                val audioQueue = queue.filter { isAudioFileReference(it) }.ifEmpty { queue }
+                val audioFirst = audioQueue.first()
+                mediaPlaybackController.play(audioFirst, audioQueue, 0)
+            }
+        }
+    }
+
     private fun resolveSiblingMediaPlaylist(
         item: FileReference,
         targetCategory: FileCategory,
@@ -2945,7 +2991,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     ): Pair<List<FileReference>, Int> {
         val currentItems = _browserState.value.items
         var mediaList = currentItems.filter {
-            it.extension.lowercase() in targetCategory.extensions || it.mimeType.startsWith(mimePrefix)
+            !isPlaylistFileReference(it) &&
+                (it.extension.lowercase() in targetCategory.extensions || it.mimeType.startsWith(mimePrefix))
         }
         if (mediaList.size <= 1 || mediaList.none { it.matchesMedia(item) }) {
             val localBacking = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
@@ -2979,7 +3026,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openMediaPreview(file: FileReference) {
-        val isAudio = file.extension.lowercase() in FileCategory.AUDIO.extensions || file.mimeType.startsWith("audio/")
+        val isAudio = isAudioFileReference(file)
         val targetCategory = if (isAudio) FileCategory.AUDIO else FileCategory.VIDEOS
         val mimePrefix = if (isAudio) "audio/" else "video/"
         val activeServicePlaylist = if (isAudio) com.example.core.media.MediaPlaybackStateHolder.playlist.value else emptyList()
@@ -3015,7 +3062,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 initialMediaIndex = currentIdx + 1
             )
             _previewFile.value = nextFile
-            if (nextFile.extension.lowercase() in FileCategory.AUDIO.extensions || nextFile.mimeType.startsWith("audio/")) {
+            if (isAudioFileReference(nextFile)) {
                 mediaPlaybackController.play(nextFile, list, currentIdx + 1)
             }
         }
@@ -3036,7 +3083,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 initialMediaIndex = currentIdx - 1
             )
             _previewFile.value = prevFile
-            if (prevFile.extension.lowercase() in FileCategory.AUDIO.extensions || prevFile.mimeType.startsWith("audio/")) {
+            if (isAudioFileReference(prevFile)) {
                 mediaPlaybackController.play(prevFile, list, currentIdx - 1)
             }
         }
@@ -3051,7 +3098,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             initialMediaIndex = if (idx >= 0) idx else 0
         )
         _previewFile.value = targetFile
-        if (targetFile.extension.lowercase() in FileCategory.AUDIO.extensions || targetFile.mimeType.startsWith("audio/")) {
+        if (isAudioFileReference(targetFile)) {
             mediaPlaybackController.play(targetFile, list, if (idx >= 0) idx else 0)
         }
     }

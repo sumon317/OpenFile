@@ -645,8 +645,7 @@ fun AudioPlayerPreview(
     // Filter audio files for playlist queue using full FileCategory.AUDIO.extensions
     val effectivePlaylist = remember(playlist, file) {
         val audioOnly = playlist.filter {
-            it.extension.lowercase() in FileCategory.AUDIO.extensions ||
-                it.mimeType.startsWith("audio/")
+            com.example.core.media.isAudioFileReference(it)
         }
         if (audioOnly.isNotEmpty()) {
             if (audioOnly.none { it.matchesMedia(file) }) {

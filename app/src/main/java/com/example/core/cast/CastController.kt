@@ -225,6 +225,7 @@ object CastController {
 
     /** Resolves whether [fileRef] should be cast with music or movie metadata. */
     fun isAudioMedia(fileRef: FileReference): Boolean {
+        if (com.example.core.media.isPlaylistFileReference(fileRef)) return false
         val mime = fileRef.mimeType.lowercase()
         if (mime.startsWith("audio/")) return true
         if (mime.startsWith("video/")) return false

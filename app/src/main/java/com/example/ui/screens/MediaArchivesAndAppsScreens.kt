@@ -2049,7 +2049,8 @@ private enum class FavoriteMediaFolder(
                 .lowercase()
             val mime = bm.mimeType.lowercase()
             return when {
-                ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/") -> AUDIO
+                !com.example.core.media.isPlaylistFile(ext, mime) &&
+                    (ext in FileCategory.AUDIO.extensions || mime.startsWith("audio/")) -> AUDIO
                 ext in FileCategory.IMAGES.extensions || mime.startsWith("image/") -> PHOTOS
                 ext in FileCategory.VIDEOS.extensions || mime.startsWith("video/") -> VIDEOS
                 ext in FileCategory.DOCUMENTS.extensions ||
