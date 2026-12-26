@@ -23,6 +23,7 @@ import com.example.core.media.VideoResumeStore
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
 import dev.chrisbanes.haze.materials.HazeMaterials
 import kotlinx.coroutines.delay
 import androidx.compose.animation.expandVertically
@@ -3737,6 +3738,7 @@ private fun ImagePagerPreview(
  * Favorite / Share / Delete pill and a detached filled Edit orb, synced with the viewer chrome
  * (hidden in immersive mode). Uses Haze backdrop blur when a [HazeState] is provided.
  */
+@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 private fun ImageViewerFloatingBar(
     modifier: Modifier = Modifier,
