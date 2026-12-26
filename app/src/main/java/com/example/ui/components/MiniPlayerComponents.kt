@@ -263,7 +263,9 @@ fun MiniPlayer(
                         .align(Alignment.TopCenter)
                         .height(3.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)
+                    trackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f),
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
                 )
 
                 Row(

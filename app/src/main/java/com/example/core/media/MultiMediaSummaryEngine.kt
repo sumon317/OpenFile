@@ -10,10 +10,12 @@ import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
 import com.example.core.model.formatByteSize
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.coroutines.coroutineContext
 
 enum class MediaSummaryKind {
     MIXED,
@@ -32,7 +34,19 @@ data class MultiItemSummary(
     val mediaKind: MediaSummaryKind,
     val combinedDurationMs: Long = 0L,
     val unreadableMediaCount: Int = 0,
-    val formatsDetail: String = ""
+    val formatsDetail: String = "",
+    val recursiveFolderBytes: Long = 0L,
+    val recursiveFileCount: Int = 0,
+    val recursiveSubfolderCount: Int = 0,
+    val folderScanTruncated: Boolean = false,
+    val folderScanComplete: Boolean = false
+)
+
+data class RecursiveFolderStats(
+    val totalBytes: Long,
+    val fileCount: Int,
+    val subfolderCount: Int,
+    val truncated: Boolean
 )
 
 fun isAudioFileReference(item: FileReference): Boolean {
@@ -164,10 +178,80 @@ object MultiMediaSummaryEngine {
         return valid.take(3).joinToString(" / ") { "$it kbps" }
     }
 
+    /**
+     * Walks one or more local directories iteratively (symlink-safe, bounded, cancellable)
+     * to compute combined recursive size and item counts for Selection Summary (#53).
+     */
+    suspend fun computeRecursiveFolderStats(
+        directories: List<File>,
+        maxFiles: Int = 100_000
+    ): RecursiveFolderStats {
+        var totalBytes = 0L
+        var fileCount = 0
+        var subfolderCount = 0
+        var truncated = false
+        val visitedDirs = HashSet<String>()
+        val stack = ArrayDeque<File>()
+        directories.forEach { dir ->
+            if (dir.exists() && dir.isDirectory) {
+                val canon = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+                if (visitedDirs.add(canon)) {
+                    stack.add(dir)
+                }
+            }
+        }
+        while (stack.isNotEmpty()) {
+            coroutineContext.ensureActive()
+            val dir = stack.removeLast()
+            val children = dir.listFiles() ?: continue
+            for (child in children) {
+                val isLink = runCatching {
+                    java.nio.file.Files.isSymbolicLink(child.toPath())
+                }.getOrDefault(false)
+                if (isLink) continue
+                if (child.isDirectory) {
+                    val canon = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
+                    if (visitedDirs.add(canon)) {
+                        subfolderCount++
+                        stack.add(child)
+                    }
+                } else if (child.isFile) {
+                    totalBytes += child.length().coerceAtLeast(0L)
+                    fileCount++
+                    if (fileCount >= maxFiles) {
+                        truncated = true
+                        return RecursiveFolderStats(totalBytes, fileCount, subfolderCount, truncated)
+                    }
+                }
+            }
+        }
+        return RecursiveFolderStats(totalBytes, fileCount, subfolderCount, truncated)
+    }
+
     suspend fun loadEnrichedSummary(context: Context, items: List<FileReference>): MultiItemSummary =
         withContext(Dispatchers.IO) {
             val base = buildBaseSummary(items)
-            if (base.mediaKind == MediaSummaryKind.MIXED) return@withContext base
+            val folderStats = if (base.folderCount > 0) {
+                val localDirs = items.filter { it.isDirectory }.mapNotNull { item ->
+                    val rawPath = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() }
+                        ?: if (item.providerType == ProviderType.LOCAL && !item.uriOrPath.startsWith("content://")) {
+                            item.uriOrPath
+                        } else null
+                    rawPath?.let { File(it) }?.takeIf { it.exists() && it.isDirectory }
+                }
+                if (localDirs.isNotEmpty()) computeRecursiveFolderStats(localDirs) else null
+            } else null
+            val baseWithFolders = if (folderStats != null) {
+                base.copy(
+                    recursiveFolderBytes = folderStats.totalBytes,
+                    recursiveFileCount = folderStats.fileCount,
+                    recursiveSubfolderCount = folderStats.subfolderCount,
+                    folderScanTruncated = folderStats.truncated,
+                    folderScanComplete = true
+                )
+            } else base
+
+            if (base.mediaKind == MediaSummaryKind.MIXED) return@withContext baseWithFolders
 
             var totalDurationMs = 0L
             var unreadableCount = 0
@@ -271,7 +355,7 @@ object MultiMediaSummaryEngine {
                 if (channelsLabel != null) add(channelsLabel)
             }
 
-            base.copy(
+            baseWithFolders.copy(
                 combinedDurationMs = totalDurationMs,
                 unreadableMediaCount = unreadableCount,
                 formatsDetail = detailParts.joinToString(" • ")

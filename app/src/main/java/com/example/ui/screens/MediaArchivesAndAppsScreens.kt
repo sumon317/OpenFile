@@ -1352,6 +1352,8 @@ private fun StorageOverviewTab(
                 LinearProgressIndicator(
                     progress = { bucket.fractionOfTotal },
                     color = Color(bucket.colorHex),
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -1907,6 +1909,8 @@ fun ApplicationsScreen(
                         if (exportProgress.total <= 0) 0f
                         else exportProgress.completed.toFloat() / exportProgress.total
                     },
+                    gapSize = 0.dp,
+                    drawStopIndicator = {},
                     modifier = Modifier.fillMaxWidth()
                 )
             }
