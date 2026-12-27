@@ -85,6 +85,13 @@ object MediaThumbnailCache {
         noThumbnailSet.clear()
     }
 
+    fun invalidateContaining(uriOrPath: String) {
+        memoryCache.snapshot().keys
+            .filter { it.contains(uriOrPath) }
+            .forEach { memoryCache.remove(it) }
+        noThumbnailSet.removeIf { it.contains(uriOrPath) }
+    }
+
         fun getCacheKey(file: FileReference): String =
         "media_thumb:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
 

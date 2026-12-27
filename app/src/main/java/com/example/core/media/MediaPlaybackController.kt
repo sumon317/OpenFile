@@ -55,6 +55,7 @@ class MediaPlaybackController(
     val playbackErrorState: StateFlow<String?> = MediaPlaybackStateHolder.playbackError
     val sleepTimerMinutesState: StateFlow<Int> = MediaPlaybackStateHolder.sleepTimerMinutes
     val sleepTimerRemainingSecondsState: StateFlow<Int> = MediaPlaybackStateHolder.sleepTimerRemainingSeconds
+    val metadataRevisionState: StateFlow<Int> = MediaPlaybackStateHolder.metadataRevision
 
     val isPlaying: StateFlow<Boolean> get() = isPlayingState
     val currentPosition: StateFlow<Long> get() = currentPositionState
@@ -608,6 +609,7 @@ object MediaPlaybackStateHolder {
     private val _playbackError = MutableStateFlow<String?>(null)
     private val _sleepTimerMinutes = MutableStateFlow(0)
     private val _sleepTimerRemainingSeconds = MutableStateFlow(0)
+    private val _metadataRevision = MutableStateFlow(0)
 
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
     val currentPosition: StateFlow<Long> = _currentPosition.asStateFlow()
@@ -623,6 +625,11 @@ object MediaPlaybackStateHolder {
     val playbackError: StateFlow<String?> = _playbackError.asStateFlow()
     val sleepTimerMinutes: StateFlow<Int> = _sleepTimerMinutes.asStateFlow()
     val sleepTimerRemainingSeconds: StateFlow<Int> = _sleepTimerRemainingSeconds.asStateFlow()
+    val metadataRevision: StateFlow<Int> = _metadataRevision.asStateFlow()
+
+    fun notifyMetadataChanged() {
+        _metadataRevision.value += 1
+    }
 
     fun resolvePlayableUri(file: FileReference): Uri {
         if (file.uriOrPath.startsWith("${LockedContainerDataSource.SCHEME}://", ignoreCase = true)) {

@@ -12,10 +12,11 @@ data class AudioTagPatch(
     val artist: String? = null,
     val album: String? = null,
     val genre: String? = null,
-    val year: String? = null
+    val year: String? = null,
+    val title: String? = null
 ) {
     val hasAnyUpdate: Boolean
-        get() = listOf(artist, album, genre, year).any { !it.isNullOrBlank() }
+        get() = listOf(artist, album, genre, year, title).any { !it.isNullOrBlank() }
 }
 
 data class AudioTagReadResult(
@@ -23,7 +24,18 @@ data class AudioTagReadResult(
     val album: String? = null,
     val genre: String? = null,
     val year: String? = null,
-    val title: String? = null
+    val title: String? = null,
+    val coverArtBytes: ByteArray? = null,
+    val coverArtMimeType: String? = null
+)
+
+data class SingleAudioTagEdit(
+    val title: String,
+    val artist: String,
+    val album: String,
+    val newCoverArtBytes: ByteArray? = null,
+    val newCoverArtMimeType: String = "image/png",
+    val removeCoverArt: Boolean = false
 )
 
 data class BatchTagEditResult(
@@ -41,6 +53,7 @@ data class BatchTagEditResult(
 object AudioTagEditor {
 
     private val PATCH_FRAME_IDS = mapOf(
+        "TIT2" to { p: AudioTagPatch -> p.title?.trim()?.takeIf { it.isNotEmpty() } },
         "TPE1" to { p: AudioTagPatch -> p.artist?.trim()?.takeIf { it.isNotEmpty() } },
         "TALB" to { p: AudioTagPatch -> p.album?.trim()?.takeIf { it.isNotEmpty() } },
         "TCON" to { p: AudioTagPatch -> p.genre?.trim()?.takeIf { it.isNotEmpty() } },
@@ -54,9 +67,16 @@ object AudioTagEditor {
         if (!isSupportedMp3(file)) return AudioTagReadResult()
         val parsed = parseId3v2(file) ?: return AudioTagReadResult()
         val values = HashMap<String, String>()
+        var coverMime: String? = null
+        var coverBytes: ByteArray? = null
         for ((id, payload) in parsed.frames) {
             if (id in setOf("TPE1", "TALB", "TCON", "TYER", "TIT2")) {
                 decodeTextFrame(payload)?.let { values[id] = it }
+            } else if (id == "APIC" && coverBytes == null) {
+                decodeApicFrame(payload)?.let { (mime, data) ->
+                    coverMime = mime
+                    coverBytes = data
+                }
             }
         }
         return AudioTagReadResult(
@@ -64,8 +84,97 @@ object AudioTagEditor {
             album = values["TALB"],
             genre = values["TCON"],
             year = values["TYER"],
-            title = values["TIT2"]
+            title = values["TIT2"],
+            coverArtBytes = coverBytes,
+            coverArtMimeType = coverMime
         )
+    }
+
+    /**
+     * Edits title, artist, album, and embedded cover art on a single `.mp3` file atomically (#59).
+     * Surfaces a descriptive failure without modifying the file for unsupported or read-only formats.
+     */
+    fun applySingleTagEdit(file: File, edit: SingleAudioTagEdit): Result<Unit> {
+        if (!file.exists() || !file.isFile) {
+            return Result.failure(IllegalArgumentException("Audio file could not be found on disk."))
+        }
+        if (!file.extension.equals("mp3", ignoreCase = true)) {
+            val fmt = file.extension.uppercase().ifBlank { "This format" }
+            return Result.failure(
+                UnsupportedOperationException(
+                    "$fmt tag writing is not supported by the built-in editor. Only MP3 (ID3v2) files can be edited safely without re-encoding."
+                )
+            )
+        }
+        if (!file.canWrite()) {
+            return Result.failure(
+                SecurityException("This file is read-only or lacks write permission.")
+            )
+        }
+        return runCatching {
+            val existing = parseId3v2(file)
+            val audioOffset = existing?.audioDataOffset ?: 0L
+            val keptFrames = existing?.frames?.toMutableList() ?: mutableListOf()
+
+            fun setOrRemoveText(frameId: String, raw: String) {
+                keptFrames.removeAll { it.first == frameId }
+                val clean = raw.trim()
+                if (clean.isNotEmpty()) {
+                    keptFrames.add(frameId to encodeUtf16TextFrame(clean))
+                }
+            }
+
+            setOrRemoveText("TIT2", edit.title)
+            setOrRemoveText("TPE1", edit.artist)
+            setOrRemoveText("TALB", edit.album)
+
+            when {
+                edit.removeCoverArt -> {
+                    keptFrames.removeAll { it.first == "APIC" }
+                }
+                edit.newCoverArtBytes != null && edit.newCoverArtBytes.isNotEmpty() -> {
+                    keptFrames.removeAll { it.first == "APIC" }
+                    keptFrames.add(
+                        "APIC" to encodeApicFrame(edit.newCoverArtBytes, edit.newCoverArtMimeType)
+                    )
+                }
+            }
+
+            val tagBytes = buildId3v23HeaderAndFrames(keptFrames)
+            writeAtomicWithAudioTail(file, tagBytes, audioOffset)
+        }
+    }
+
+    /**
+     * Exports embedded artwork bytes to `destDir` using `.png` by default for lossless images (#59).
+     */
+    fun exportCoverArt(
+        imageBytes: ByteArray,
+        mimeType: String?,
+        destDir: File,
+        baseName: String
+    ): Result<File> = runCatching {
+        if (imageBytes.isEmpty()) error("No cover artwork available to export.")
+        if (!destDir.exists() && !destDir.mkdirs()) {
+            error("Could not create export folder: ${destDir.absolutePath}")
+        }
+        val ext = when (mimeType?.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            else -> "png"
+        }
+        val safeBase = baseName
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .trim()
+            .ifBlank { "cover_art" }
+        var target = File(destDir, "${safeBase}_cover.$ext")
+        var counter = 1
+        while (target.exists()) {
+            target = File(destDir, "${safeBase}_cover_$counter.$ext")
+            counter++
+        }
+        target.writeBytes(imageBytes)
+        target
     }
 
     fun applyBatchPatch(
@@ -109,6 +218,10 @@ object AudioTagEditor {
         }
 
         val tagBytes = buildId3v23HeaderAndFrames(keptFrames)
+        writeAtomicWithAudioTail(file, tagBytes, audioOffset)
+    }
+
+    private fun writeAtomicWithAudioTail(file: File, tagBytes: ByteArray, audioOffset: Long) {
         val parent = file.parentFile ?: error("Missing parent directory for ${file.name}")
         val tmpFile = File(parent, ".${file.name}.tagtmp_${System.nanoTime()}")
         try {
@@ -197,6 +310,60 @@ object AudioTagEditor {
         writeSyncSafeInt(out, bodyBytes.size)
         out.write(bodyBytes)
         return out.toByteArray()
+    }
+
+    private fun encodeApicFrame(imageBytes: ByteArray, mimeType: String): ByteArray {
+        val cleanMime = mimeType.trim().lowercase().ifBlank { "image/png" }
+        val mimeBytes = cleanMime.toByteArray(StandardCharsets.ISO_8859_1)
+        val out = ByteArrayOutputStream(1 + mimeBytes.size + 1 + 1 + 1 + imageBytes.size)
+        out.write(0) // ISO-8859-1 description encoding
+        out.write(mimeBytes)
+        out.write(0) // MIME terminator
+        out.write(3) // Picture type: Front Cover
+        out.write(0) // Empty description terminator
+        out.write(imageBytes)
+        return out.toByteArray()
+    }
+
+    private fun decodeApicFrame(payload: ByteArray): Pair<String, ByteArray>? {
+        if (payload.size < 4) return null
+        val encoding = payload[0].toInt() and 0xFF
+        var idx = 1
+        val mimeEnd = payload.indexOfNull(idx) ?: return null
+        val mime = String(payload, idx, mimeEnd - idx, StandardCharsets.ISO_8859_1)
+            .trim()
+            .ifBlank { "image/jpeg" }
+        idx = mimeEnd + 1
+        if (idx >= payload.size) return null
+        // Skip picture type byte
+        idx += 1
+        if (idx >= payload.size) return null
+        // Skip null-terminated description according to encoding
+        idx = if (encoding == 1 || encoding == 2) {
+            var p = idx
+            var found = -1
+            while (p + 1 < payload.size) {
+                if (payload[p].toInt() == 0 && payload[p + 1].toInt() == 0) {
+                    found = p + 2
+                    break
+                }
+                p += 2
+            }
+            if (found < 0) return null else found
+        } else {
+            val descEnd = payload.indexOfNull(idx) ?: return null
+            descEnd + 1
+        }
+        if (idx >= payload.size) return null
+        val imageData = payload.copyOfRange(idx, payload.size)
+        return if (imageData.isEmpty()) null else mime to imageData
+    }
+
+    private fun ByteArray.indexOfNull(start: Int): Int? {
+        for (i in start until size) {
+            if (this[i].toInt() == 0) return i
+        }
+        return null
     }
 
     private fun encodeUtf16TextFrame(text: String): ByteArray {
