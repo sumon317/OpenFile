@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -2671,6 +2672,8 @@ fun FileBrowserScreen(
                                     savedDp = gridCellSize,
                                     availableWidthDp = maxWidth.value.toInt()
                                 )
+                                val currentEffectiveCellSize by rememberUpdatedState(effectiveCellSize)
+                                val currentOnGridCellSizeChange by rememberUpdatedState(onGridCellSizeChange)
                                 LazyVerticalGrid(
                                     state = gridState,
                                     columns = GridCells.Adaptive(minSize = effectiveCellSize.dp),
@@ -2679,32 +2682,50 @@ fun FileBrowserScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .pointerInput(effectiveCellSize) {
-                                            // Pinch to grow/shrink the tiles like a gallery app.
-                                            // Only two-finger gestures are consumed so scrolling stays intact.
+                                        .pointerInput(Unit) {
+                                            // Pinch to grow/shrink the tiles like a gallery app (#34, #55).
+                                            // Keep key stable (Unit) so updating gridCellSize mid-gesture never cancels
+                                            // awaitEachGesture before onGridCellSizeChange persists the new size.
+                                            // Observe on Initial pass so pull-to-refresh, scroll, and card taps cannot
+                                            // steal a two-finger pinch gesture.
                                             awaitEachGesture {
-                                                awaitFirstDown(requireUnconsumed = false)
+                                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                var pinchActive = false
                                                 var didZoom = false
-                                                var liveCellSize = effectiveCellSize
-                                                do {
-                                                    val event = awaitPointerEvent()
-                                                    if (event.changes.count { it.pressed } >= 2) {
-                                                        val zoom = event.calculateZoom()
-                                                        if (zoom != 1f) {
-                                                            didZoom = true
-                                                            // Fingers apart (zoom > 1) must enlarge the tiles from the visible size.
-                                                            liveCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
-                                                                liveCellSize * zoom
-                                                            )
-                                                            gridCellSize = liveCellSize
+                                                var liveCellSize = currentEffectiveCellSize
+                                                try {
+                                                    do {
+                                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                                        val pressedCount = event.changes.count { it.pressed }
+                                                        if (pressedCount >= 2) {
+                                                            if (!pinchActive) {
+                                                                pinchActive = true
+                                                                liveCellSize = currentEffectiveCellSize
+                                                            }
+                                                            val zoom = event.calculateZoom()
+                                                            if (zoom != 1f && !zoom.isNaN() && !zoom.isInfinite()) {
+                                                                didZoom = true
+                                                                // Fingers apart (zoom > 1) enlarges tiles from the visible size.
+                                                                liveCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
+                                                                    liveCellSize * zoom
+                                                                )
+                                                                gridCellSize = liveCellSize
+                                                            }
                                                             event.changes.forEach { ch ->
                                                                 if (ch.positionChanged()) ch.consume()
                                                             }
+                                                        } else if (didZoom) {
+                                                            // Prevent trailing finger release/drag from scrolling, pulling to refresh,
+                                                            // or accidentally clicking a card right after a pinch gesture.
+                                                            event.changes.forEach { ch ->
+                                                                if (ch.positionChanged() || !ch.pressed) ch.consume()
+                                                            }
                                                         }
+                                                    } while (event.changes.any { it.pressed })
+                                                } finally {
+                                                    if (didZoom) {
+                                                        currentOnGridCellSizeChange?.invoke(liveCellSize)
                                                     }
-                                                } while (event.changes.any { it.pressed })
-                                                if (didZoom) {
-                                                    onGridCellSizeChange?.invoke(gridCellSize)
                                                 }
                                             }
                                         }

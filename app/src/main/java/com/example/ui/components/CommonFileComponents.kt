@@ -4704,6 +4704,9 @@ private fun ZoomableImagePreview(
                                 }
                             }
                         } else if (pointerCount >= 2) {
+                            if (verticalDragActive && dismissOffsetY.value > 0f) {
+                                scope.launch { dismissOffsetY.snapTo(0f) }
+                            }
                             verticalDragActive = false
                             dragDecided = true
                             val oldScale = scale
