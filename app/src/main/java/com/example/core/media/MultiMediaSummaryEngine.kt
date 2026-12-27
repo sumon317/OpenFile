@@ -187,6 +187,56 @@ object MultiMediaSummaryEngine {
     }
 
     /**
+     * Converts a local filesystem path into an RFC 3986 `file://` URI so external players
+     * (notably libVLC/VLC opening a `.m3u` via a `content://` FD) treat entries as absolute
+     * file URIs instead of concatenating them onto `fd://124/`. Existing URI schemes are kept.
+     */
+    fun formatM3uEntryTarget(rawPath: String): String {
+        val trimmed = rawPath.trim()
+        if (trimmed.isEmpty()) return trimmed
+        if (trimmed.contains("://")) return trimmed
+        if (!trimmed.startsWith("/")) return trimmed
+        val bytes = trimmed.toByteArray(Charsets.UTF_8)
+        val out = StringBuilder("file://".length + bytes.size + 16)
+        out.append("file://")
+        for (b in bytes) {
+            val u = b.toInt() and 0xFF
+            val isSafe = (u in 'A'.code..'Z'.code) ||
+                (u in 'a'.code..'z'.code) ||
+                (u in '0'.code..'9'.code) ||
+                u == '-'.code || u == '.'.code || u == '_'.code || u == '~'.code || u == '/'.code
+            if (isSafe) {
+                out.append(u.toChar())
+            } else {
+                out.append('%')
+                out.append("0123456789ABCDEF"[u ushr 4])
+                out.append("0123456789ABCDEF"[u and 0x0F])
+            }
+        }
+        return out.toString()
+    }
+
+    /**
+     * Normalizes schemeless absolute local paths inside an existing `.m3u`/`.m3u8` file to
+     * `file://` URIs. Returns `null` if no line needed rewriting.
+     */
+    fun normalizeM3uForExternalPlayer(rawContent: String): String? {
+        var changed = false
+        val cleaned = rawContent.removePrefix("\uFEFF")
+        val sb = StringBuilder(cleaned.length + 64)
+        for (line in cleaned.lineSequence()) {
+            val trimmed = line.trim()
+            if (trimmed.isNotEmpty() && !trimmed.startsWith("#") && trimmed.startsWith("/") && !trimmed.contains("://")) {
+                sb.appendLine(formatM3uEntryTarget(trimmed))
+                changed = true
+            } else {
+                sb.appendLine(line)
+            }
+        }
+        return if (changed) sb.toString() else null
+    }
+
+    /**
      * Generates a standard UTF-8 M3U playlist containing only non-directory items.
      */
     fun buildM3uPlaylistContent(items: List<FileReference>, playlistTitle: String = ""): String {
@@ -200,7 +250,7 @@ object MultiMediaSummaryEngine {
             val safeName = item.displayName.replace('\n', ' ').replace('\r', ' ')
             val path = item.metadata["localBackingPath"]?.takeIf { it.isNotBlank() } ?: item.uriOrPath
             sb.appendLine("#EXTINF:-1,$safeName")
-            sb.appendLine(path)
+            sb.appendLine(formatM3uEntryTarget(path))
         }
         return sb.toString()
     }

@@ -2860,8 +2860,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        // 5. For audio & video, open in built-in media player
-        if (isAudioItem(item) || isVideoItem(item)) {
+        // 5. For audio, video & M3U/M3U8 playlists, open in built-in media player / playlist queue
+        if (isAudioItem(item) || isVideoItem(item) || isPlaylistFileReference(item)) {
             openBuiltInPreview(item)
             return
         }
@@ -2964,6 +2964,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                     if (resolved.remoteCount > 0) add("${resolved.remoteCount} remote skipped")
                 }.joinToString(", ")
                 showStatus("Loaded ${formatPlural(queue.size, "item")} from ${item.displayName} ($skipped)")
+            } else {
+                showStatus("Loaded ${formatPlural(queue.size, "item")} from ${item.displayName}")
             }
             val first = queue.first()
             if (resolved.isPrimaryVideo) {
@@ -3486,7 +3488,34 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                             ?: if (item.providerType == ProviderType.LOCAL) File(item.uriOrPath) else null
                         val uri = when {
                             localBacking != null && localBacking.exists() && localBacking.isFile -> {
-                                AppManagerEngine.resolveShareableUri(context, localBacking)
+                                val fileToShare = if (isPlaylistFileReference(item) && localBacking.length() <= 2L * 1024L * 1024L) {
+                                    // Rewrite legacy schemeless `/storage/...` entries to `file://` URIs in a
+                                    // cached copy so external players (libVLC/VLC) don't resolve them onto `fd://N/`.
+                                    val rewritten = runCatching {
+                                        MultiMediaSummaryEngine.normalizeM3uForExternalPlayer(
+                                            localBacking.readText(Charsets.UTF_8)
+                                        )
+                                    }.getOrNull()
+                                    if (rewritten != null) {
+                                        runCatching {
+                                            val safeDir = File(context.cacheDir, "shared_open").apply { mkdirs() }
+                                            com.example.core.storage.AppCacheManager.pruneSubdir(
+                                                subdir = safeDir,
+                                                maxBytes = 128L * 1024L * 1024L,
+                                                maxFiles = 30
+                                            )
+                                            val safeName = localBacking.name
+                                                .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                                .trimStart('.')
+                                                .take(100)
+                                                .ifBlank { "playlist.m3u" }
+                                            File(safeDir, "${System.currentTimeMillis()}_$safeName").apply {
+                                                writeText(rewritten, Charsets.UTF_8)
+                                            }
+                                        }.getOrNull() ?: localBacking
+                                    } else localBacking
+                                } else localBacking
+                                AppManagerEngine.resolveShareableUri(context, fileToShare)
                             }
                             item.providerType == ProviderType.SHIZUKU -> {
                                 val staged = shizukuProvider.stageToCacheFile(item, cacheSubDir = "shared_open")
@@ -3598,7 +3627,8 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         return isBuiltInDocumentItem(item) ||
             isImageItem(item) ||
             isAudioItem(item) ||
-            isVideoItem(item)
+            isVideoItem(item) ||
+            isPlaylistFileReference(item)
     }
 
     private fun resolveMimeType(item: FileReference): String {

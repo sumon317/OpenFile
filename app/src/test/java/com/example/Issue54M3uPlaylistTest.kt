@@ -1,8 +1,15 @@
 package com.example
 
 import android.app.Application
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
+import android.content.pm.ResolveInfo
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.apps.AppManagerEngine
 import com.example.core.cast.CastController
+import com.example.core.media.MediaPlaybackStateHolder
 import com.example.core.media.MultiMediaSummaryEngine
 import com.example.core.media.isAudioFileReference
 import com.example.core.media.isPlaylistFile
@@ -10,13 +17,16 @@ import com.example.core.media.isPlaylistFileReference
 import com.example.core.media.isVideoFileReference
 import com.example.core.model.FileReference
 import com.example.core.model.ProviderType
+import com.example.ui.OpenFileViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import java.io.File
 import kotlin.io.path.createTempDirectory
@@ -110,6 +120,19 @@ class Issue54M3uPlaylistTest {
                 items = listOf(localRef(clip1, "video/mp4"), localRef(clip2, "video/mp4")),
                 playlistTitle = "My Videos"
             )
+            // Exported local paths must use RFC 3986 file:// URIs so libVLC/VLC don't prepend fd://N/
+            assertTrue(exportedText.contains("file://"))
+            assertTrue(exportedText.contains("movie%201%20%23hd.mp4"))
+            assertTrue(exportedText.contains("sale%2520clip.mp4"))
+
+            val legacyRewritten = MultiMediaSummaryEngine.normalizeM3uForExternalPlayer(
+                "#EXTM3U\n#EXTINF:-1,clip\n${clip1.absolutePath}\n"
+            )
+            assertNotNull(legacyRewritten)
+            assertTrue(legacyRewritten!!.contains("file://"))
+            assertTrue(legacyRewritten.contains("movie%201%20%23hd.mp4"))
+            assertEquals(null, MultiMediaSummaryEngine.normalizeM3uForExternalPlayer(exportedText))
+
             val m3uFile = File(root, "videos.m3u")
             m3uFile.writeText(
                 exportedText +
@@ -173,6 +196,127 @@ class Issue54M3uPlaylistTest {
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun onFileItemClicked_routesVideoAudioAndBrokenM3uIntoBuiltInFlow() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val root = createTempDirectory("issue54_vm_").toFile()
+        val vm = OpenFileViewModel(ctx)
+        try {
+            val clip1 = File(root, "clip1.mp4").apply { writeBytes(ByteArray(64)) }
+            val clip2 = File(root, "clip2.mp4").apply { writeBytes(ByteArray(64)) }
+            val videoM3u = File(root, "videos.m3u").apply {
+                writeText(
+                    "#EXTM3U\n${clip1.absolutePath}\n${clip2.absolutePath}\n",
+                    Charsets.UTF_8
+                )
+            }
+            val song1 = File(root, "song1.mp3").apply { writeBytes(ByteArray(64)) }
+            val song2 = File(root, "song2.mp3").apply { writeBytes(ByteArray(64)) }
+            val audioM3u = File(root, "audio.m3u").apply {
+                writeText(
+                    "#EXTM3U\n${song1.absolutePath}\n${song2.absolutePath}\n",
+                    Charsets.UTF_8
+                )
+            }
+            val brokenM3u = File(root, "broken.m3u").apply {
+                writeText("#EXTM3U\n${File(root, "missing.mp4").absolutePath}\n", Charsets.UTF_8)
+            }
+
+            // 1. Video playlist tapped directly -> built-in VideoPlayerPreview queue
+            vm.onFileItemClicked(localRef(videoM3u, "audio/x-mpegurl"))
+            waitUntil { vm.previewState.value?.currentFile?.uriOrPath == clip1.absolutePath }
+            assertEquals(clip1.absolutePath, vm.previewState.value?.currentFile?.uriOrPath)
+            assertEquals(
+                listOf(clip1.absolutePath, clip2.absolutePath),
+                vm.previewState.value?.siblingMedia?.map { it.uriOrPath }
+            )
+            vm.closePreviewDialog()
+
+            // 2. Broken playlist tapped directly -> falls back to text viewer (never external error)
+            val brokenRef = localRef(brokenM3u, "audio/x-mpegurl")
+            vm.onFileItemClicked(brokenRef)
+            waitUntil { vm.previewState.value?.currentFile?.uriOrPath == brokenM3u.absolutePath }
+            assertEquals(brokenM3u.absolutePath, vm.previewState.value?.currentFile?.uriOrPath)
+            vm.closePreviewDialog()
+
+            // 3. Audio playlist tapped directly -> starts built-in audio queue
+            MediaPlaybackStateHolder.releasePlayer()
+            vm.onFileItemClicked(localRef(audioM3u, "audio/x-mpegurl"))
+            waitUntil { MediaPlaybackStateHolder.currentFile.value?.uriOrPath == song1.absolutePath }
+            assertEquals(song1.absolutePath, MediaPlaybackStateHolder.currentFile.value?.uriOrPath)
+            assertEquals(
+                listOf(song1.absolutePath, song2.absolutePath),
+                MediaPlaybackStateHolder.playlist.value.map { it.uriOrPath }
+            )
+        } finally {
+            vm.mediaPlaybackController.stop()
+            MediaPlaybackStateHolder.releasePlayer()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun buildExternalOpenIntent_excludesSelfEvenWhenForceChooserFalse() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val uri = Uri.parse("content://${ctx.packageName}.fileprovider/external_files/Download/videos.m3u")
+        val pm = Shadows.shadowOf(ctx.packageManager)
+
+        fun resolveInfo(pkg: String, cls: String) = ResolveInfo().apply {
+            activityInfo = ActivityInfo().apply {
+                packageName = pkg
+                name = cls
+                enabled = true
+                exported = true
+                applicationInfo = ApplicationInfo().apply { packageName = pkg }
+            }
+        }
+
+        val probe = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "audio/x-mpegurl")
+        @Suppress("DEPRECATION")
+        pm.addResolveInfoForIntent(probe, resolveInfo(ctx.packageName, "com.example.MainActivity"))
+        @Suppress("DEPRECATION")
+        pm.addResolveInfoForIntent(probe, resolveInfo("org.videolan.vlc", "org.videolan.vlc.StartActivity"))
+
+        // Single external match -> targets VLC directly with read grant, never OpenFile self-loop
+        val singleIntent = AppManagerEngine.buildExternalOpenIntent(
+            context = ctx,
+            uri = uri,
+            mimeType = "audio/x-mpegurl",
+            displayName = "videos.m3u",
+            forceChooser = false,
+            excludeSelf = true
+        )
+        assertEquals(Intent.ACTION_VIEW, singleIntent.action)
+        assertEquals("org.videolan.vlc", singleIntent.component?.packageName)
+        assertTrue((singleIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+        assertNotNull(singleIntent.clipData)
+
+        // Two external matches without system default -> wraps in chooser excluding OpenFile
+        @Suppress("DEPRECATION")
+        pm.addResolveInfoForIntent(probe, resolveInfo("com.example.otherplayer", "com.example.otherplayer.Play"))
+        val multiIntent = AppManagerEngine.buildExternalOpenIntent(
+            context = ctx,
+            uri = uri,
+            mimeType = "audio/x-mpegurl",
+            displayName = "videos.m3u",
+            forceChooser = false,
+            excludeSelf = true
+        )
+        assertEquals(Intent.ACTION_CHOOSER, multiIntent.action)
+        assertTrue((multiIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+    }
+
+    private fun waitUntil(timeoutMs: Long = 5_000L, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            if (condition()) return
+            Thread.sleep(20L)
+        }
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertTrue("Timed out waiting for condition", condition())
     }
 
     private fun localRef(file: File, mime: String) = FileReference(
