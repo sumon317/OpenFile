@@ -63,6 +63,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -140,8 +141,11 @@ fun ImageEditorScreen(
     var maskRevision by remember(sourceFileRef, explicitLocalFile) { mutableIntStateOf(0) }
     var maskBrushSize by remember { mutableFloatStateOf(0.06f) }
     var maskUndoStack by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<List<CompactMaskSnapshot>>(emptyList()) }
+    var preStrokeMaskUndoStack by remember(sourceFileRef, explicitLocalFile) { mutableStateOf<List<CompactMaskSnapshot>?>(null) }
+    var preStrokeMaskWasNull by remember(sourceFileRef, explicitLocalFile) { mutableStateOf(false) }
 
     var isComparingOriginal by remember { mutableStateOf(false) }
+    var resetViewportNonce by remember { mutableIntStateOf(0) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
@@ -178,6 +182,13 @@ fun ImageEditorScreen(
         } else {
             editState = history.push(finalState)
         }
+        syncHistoryFlags()
+    }
+
+    fun cancelLiveEdit() {
+        val base = pendingDragBase ?: return
+        pendingDragBase = null
+        editState = history.replaceCurrent(base)
         syncHistoryFlags()
     }
 
@@ -294,8 +305,16 @@ fun ImageEditorScreen(
 
                 IconButton(
                     onClick = {
+                        val prev = editState
                         pendingDragBase = null
-                        editState = history.undo()
+                        val next = history.undo()
+                        if (next.rotationQuarterTurns != prev.rotationQuarterTurns ||
+                            next.cropRect != prev.cropRect ||
+                            next.fineRotationDegrees != prev.fineRotationDegrees
+                        ) {
+                            resetViewportNonce++
+                        }
+                        editState = next
                         syncHistoryFlags()
                     },
                     enabled = canUndo,
@@ -310,8 +329,16 @@ fun ImageEditorScreen(
 
                 IconButton(
                     onClick = {
+                        val prev = editState
                         pendingDragBase = null
-                        editState = history.redo()
+                        val next = history.redo()
+                        if (next.rotationQuarterTurns != prev.rotationQuarterTurns ||
+                            next.cropRect != prev.cropRect ||
+                            next.fineRotationDegrees != prev.fineRotationDegrees
+                        ) {
+                            resetViewportNonce++
+                        }
+                        editState = next
                         syncHistoryFlags()
                     },
                     enabled = canRedo,
@@ -355,6 +382,7 @@ fun ImageEditorScreen(
                     IconButton(
                         onClick = {
                             selectedTextId = null
+                            resetViewportNonce++
                             commitEdit(ImageEditState())
                         },
                         modifier = Modifier.testTag("editor_reset_all_button")
@@ -424,6 +452,7 @@ fun ImageEditorScreen(
                             selectedTextId = selectedTextId,
                             onCropRectLiveChange = { rect -> liveEdit(editState.copy(cropRect = rect)) },
                             onCropRectCommit = { rect -> commitLiveEdit(editState.copy(cropRect = rect)) },
+                            onCropRectCancel = { cancelLiveEdit() },
                             onAddStroke = { stroke -> commitEdit(editState.copy(strokes = editState.strokes + stroke)) },
                             onSelectText = { id -> selectedTextId = id },
                             onMoveTextLive = { id, nx, ny ->
@@ -440,10 +469,13 @@ fun ImageEditorScreen(
                                     )
                                 )
                             },
+                            onMoveTextCancel = { cancelLiveEdit() },
                             onEditTextRequested = { item -> editingTextTarget = item },
                             maskBrushMode = maskBrushMode,
                             maskBrushRadiusFraction = maskBrushSize,
                             onMaskBrushStrokeStart = {
+                                preStrokeMaskWasNull = subjectMask == null
+                                preStrokeMaskUndoStack = maskUndoStack
                                 val current = subjectMask ?: loadedImage?.previewBitmap?.let { bmp ->
                                     val maxD = 768
                                     val scale = minOf(1f, maxD.toFloat() / maxOf(bmp.width, bmp.height).coerceAtLeast(1))
@@ -470,7 +502,18 @@ fun ImageEditorScreen(
                                     x0, y0, x1, y1, maskBrushSize, targetVal, mutateInPlace = true
                                 )
                                 maskRevision++
-                            }
+                            },
+                            onMaskBrushStrokeCancel = {
+                                val prev = maskUndoStack.lastOrNull()
+                                if (prev != null) {
+                                    maskUndoStack = preStrokeMaskUndoStack ?: maskUndoStack.dropLast(1)
+                                    subjectMask = if (preStrokeMaskWasNull) null else prev.toSubjectAlphaMask()
+                                    maskRevision++
+                                }
+                                preStrokeMaskUndoStack = null
+                                preStrokeMaskWasNull = false
+                            },
+                            resetViewportNonce = resetViewportNonce
                         )
                     }
                 }
@@ -500,16 +543,18 @@ fun ImageEditorScreen(
                                     CropToolTray(
                                         editState = editState,
                                         onRotateLeft = {
-                                            commitEdit(editState.copy(rotationQuarterTurns = (editState.rotationQuarterTurns + 3) % 4))
+                                            resetViewportNonce++
+                                            commitEdit(ImageEditorEngine.rotateQuarterTurnsCcw(editState))
                                         },
                                         onRotateRight = {
-                                            commitEdit(editState.copy(rotationQuarterTurns = (editState.rotationQuarterTurns + 1) % 4))
+                                            resetViewportNonce++
+                                            commitEdit(ImageEditorEngine.rotateQuarterTurnsCw(editState))
                                         },
                                         onFlipHorizontal = {
-                                            commitEdit(editState.copy(flipHorizontal = !editState.flipHorizontal))
+                                            commitEdit(ImageEditorEngine.flipHorizontalPreservingAnnotations(editState))
                                         },
                                         onFlipVertical = {
-                                            commitEdit(editState.copy(flipVertical = !editState.flipVertical))
+                                            commitEdit(ImageEditorEngine.flipVerticalPreservingAnnotations(editState))
                                         },
                                         onStraightenLive = { deg -> liveEdit(editState.copy(fineRotationDegrees = deg)) },
                                         onStraightenCommit = { deg -> commitLiveEdit(editState.copy(fineRotationDegrees = deg)) },
@@ -519,19 +564,12 @@ fun ImageEditorScreen(
                                                 CropAspectRatio.ORIGINAL -> NormalizedCropRect.centeredForAspect(rotAspect, rotAspect)
                                                 else -> NormalizedCropRect.centeredForAspect(rotAspect, ratio.ratio ?: rotAspect)
                                             }
+                                            resetViewportNonce++
                                             commitEdit(editState.copy(cropAspectRatio = ratio, cropRect = newRect))
                                         },
                                         onResetCropTransform = {
-                                            commitEdit(
-                                                editState.copy(
-                                                    rotationQuarterTurns = 0,
-                                                    fineRotationDegrees = 0f,
-                                                    flipHorizontal = false,
-                                                    flipVertical = false,
-                                                    cropRect = NormalizedCropRect.FULL,
-                                                    cropAspectRatio = CropAspectRatio.FREE
-                                                )
-                                            )
+                                            resetViewportNonce++
+                                            commitEdit(ImageEditorEngine.resetCropTransformPreservingAnnotations(editState))
                                         }
                                     )
                                 }
@@ -648,11 +686,16 @@ fun ImageEditorScreen(
                         HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
                         // Bottom Studio Mode Selector Bar (Crop, Cutout, Filters, Adjust, Draw, Text, Collage)
-                        Row(
+                        val tabScrollState = rememberScrollState()
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(Color(0xFF101218))
-                                .horizontalScroll(rememberScrollState())
+                        ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(tabScrollState)
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -751,6 +794,20 @@ fun ImageEditorScreen(
                                     overflow = TextOverflow.Clip
                                 )
                             }
+                        }
+                        if (tabScrollState.canScrollForward) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .width(24.dp)
+                                    .height(56.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(Color.Transparent, Color(0xFF101218))
+                                        )
+                                    )
+                            )
+                        }
                         }
                     }
                 }

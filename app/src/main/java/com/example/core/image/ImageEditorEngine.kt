@@ -504,6 +504,181 @@ object ImageEditorEngine {
         return outW to outH
     }
 
+    private fun transformEditAnnotations(
+        state: ImageEditState,
+        mapPoint: (Float, Float) -> NormalizedPoint,
+        mapCrop: (NormalizedCropRect) -> NormalizedCropRect
+    ): ImageEditState {
+        return state.copy(
+            cropRect = mapCrop(state.cropRect.clamped()).clamped(),
+            strokes = state.strokes.map { stroke ->
+                stroke.copy(points = stroke.points.map { p -> mapPoint(p.x, p.y) })
+            },
+            textItems = state.textItems.map { item ->
+                val mapped = mapPoint(item.x, item.y)
+                item.copy(x = mapped.x, y = mapped.y)
+            }
+        )
+    }
+
+    /** Rotates the image + crop + strokes + text overlays +90° clockwise so annotations stay locked to pixels. */
+    fun rotateQuarterTurnsCw(state: ImageEditState): ImageEditState {
+        val rotated = transformEditAnnotations(
+            state = state,
+            mapPoint = { x, y -> NormalizedPoint((1f - y).coerceIn(0f, 1f), x.coerceIn(0f, 1f)) },
+            mapCrop = { c -> NormalizedCropRect(1f - c.bottom, c.left, 1f - c.top, c.right) }
+        )
+        return rotated.copy(rotationQuarterTurns = (state.rotationQuarterTurns + 1) % 4)
+    }
+
+    /** Rotates the image + crop + strokes + text overlays -90° counter-clockwise so annotations stay locked to pixels. */
+    fun rotateQuarterTurnsCcw(state: ImageEditState): ImageEditState {
+        val rotated = transformEditAnnotations(
+            state = state,
+            mapPoint = { x, y -> NormalizedPoint(y.coerceIn(0f, 1f), (1f - x).coerceIn(0f, 1f)) },
+            mapCrop = { c -> NormalizedCropRect(c.top, 1f - c.right, c.bottom, 1f - c.left) }
+        )
+        return rotated.copy(rotationQuarterTurns = (state.rotationQuarterTurns + 3) % 4)
+    }
+
+    /**
+     * Flips horizontally in screen space while mirroring crop + strokes + text overlays so annotations
+     * stay locked to pixels. On 90°/270° rotated images, screen-horizontal corresponds to raw vertical.
+     * Negates [ImageEditState.fineRotationDegrees] because flips are applied before rotation in rendering.
+     */
+    fun flipHorizontalPreservingAnnotations(state: ImageEditState): ImageEditState {
+        val flipped = transformEditAnnotations(
+            state = state,
+            mapPoint = { x, y -> NormalizedPoint((1f - x).coerceIn(0f, 1f), y.coerceIn(0f, 1f)) },
+            mapCrop = { c -> NormalizedCropRect(1f - c.right, c.top, 1f - c.left, c.bottom) }
+        )
+        val swapped = ((state.rotationQuarterTurns % 2) + 2) % 2 == 1
+        val nextFine = -state.fineRotationDegrees
+        return if (swapped) {
+            flipped.copy(flipVertical = !state.flipVertical, fineRotationDegrees = nextFine)
+        } else {
+            flipped.copy(flipHorizontal = !state.flipHorizontal, fineRotationDegrees = nextFine)
+        }
+    }
+
+    /**
+     * Flips vertically in screen space while mirroring crop + strokes + text overlays so annotations
+     * stay locked to pixels. On 90°/270° rotated images, screen-vertical corresponds to raw horizontal.
+     * Negates [ImageEditState.fineRotationDegrees] because flips are applied before rotation in rendering.
+     */
+    fun flipVerticalPreservingAnnotations(state: ImageEditState): ImageEditState {
+        val flipped = transformEditAnnotations(
+            state = state,
+            mapPoint = { x, y -> NormalizedPoint(x.coerceIn(0f, 1f), (1f - y).coerceIn(0f, 1f)) },
+            mapCrop = { c -> NormalizedCropRect(c.left, 1f - c.bottom, c.right, 1f - c.top) }
+        )
+        val swapped = ((state.rotationQuarterTurns % 2) + 2) % 2 == 1
+        val nextFine = -state.fineRotationDegrees
+        return if (swapped) {
+            flipped.copy(flipHorizontal = !state.flipHorizontal, fineRotationDegrees = nextFine)
+        } else {
+            flipped.copy(flipVertical = !state.flipVertical, fineRotationDegrees = nextFine)
+        }
+    }
+
+    /** Resets rotation/flip/crop transform while projecting annotations cleanly back into full upright image space. */
+    fun resetCropTransformPreservingAnnotations(state: ImageEditState): ImageEditState {
+        var working = state
+        // Undo rotation FIRST (since renderEditedBitmap applies flip before quarter-rotation)
+        val turns = ((working.rotationQuarterTurns % 4) + 4) % 4
+        repeat((4 - turns) % 4) {
+            working = rotateQuarterTurnsCw(working)
+        }
+        working = working.copy(rotationQuarterTurns = 0)
+        if (working.flipHorizontal) working = flipHorizontalPreservingAnnotations(working)
+        if (working.flipVertical) working = flipVerticalPreservingAnnotations(working)
+        val crop = working.cropRect.clamped()
+        val projected = if (crop.isFull) {
+            working
+        } else {
+            val scale = min(crop.width, crop.height).coerceIn(0.05f, 1f)
+            working.copy(
+                strokes = working.strokes.map { stroke ->
+                    stroke.copy(
+                        strokeWidthFraction = (stroke.strokeWidthFraction * scale).coerceAtLeast(0.002f),
+                        points = stroke.points.map { p ->
+                            NormalizedPoint(
+                                x = (crop.left + p.x * crop.width).coerceIn(0f, 1f),
+                                y = (crop.top + p.y * crop.height).coerceIn(0f, 1f)
+                            )
+                        }
+                    )
+                },
+                textItems = working.textItems.map { item ->
+                    item.copy(
+                        sizeFraction = (item.sizeFraction * scale).coerceAtLeast(0.015f),
+                        x = (crop.left + item.x * crop.width).coerceIn(0f, 1f),
+                        y = (crop.top + item.y * crop.height).coerceIn(0f, 1f)
+                    )
+                }
+            )
+        }
+        return projected.copy(
+            rotationQuarterTurns = 0,
+            fineRotationDegrees = 0f,
+            flipHorizontal = false,
+            flipVertical = false,
+            cropRect = NormalizedCropRect.FULL,
+            cropAspectRatio = CropAspectRatio.FREE
+        )
+    }
+
+    /** Maps a normalized point `[0, 1]` inside the visible cropped/rotated/straightened/flipped image back to raw upright bitmap coords. */
+    fun mapDisplayPointToRawImage(
+        normX: Float,
+        normY: Float,
+        state: ImageEditState,
+        rotAspect: Float = 1f
+    ): NormalizedPoint {
+        val crop = state.cropRect.clamped()
+        var x = crop.left + normX.coerceIn(0f, 1f) * crop.width
+        var y = crop.top + normY.coerceIn(0f, 1f) * crop.height
+        if (abs(state.fineRotationDegrees) > 0.05f) {
+            val safeAspect = rotAspect.takeIf { it.isFinite() && it > 0f } ?: 1f
+            val radAbs = Math.toRadians(abs(state.fineRotationDegrees).toDouble())
+            val sx = (safeAspect * cos(radAbs) + sin(radAbs)) / safeAspect
+            val sy = (cos(radAbs) + safeAspect * sin(radAbs))
+            val autoZoom = max(sx, sy).toFloat().coerceAtLeast(1f)
+            // Inverse-rotate around (0.5, 0.5) in rotated aspect-corrected space, then inverse-scale by autoZoom
+            val rad = Math.toRadians(-state.fineRotationDegrees.toDouble())
+            val cosR = cos(rad).toFloat()
+            val sinR = sin(rad).toFloat()
+            val dx = (x - 0.5f) * safeAspect
+            val dy = y - 0.5f
+            val rx = (dx * cosR - dy * sinR) / autoZoom
+            val ry = (dx * sinR + dy * cosR) / autoZoom
+            x = rx / safeAspect + 0.5f
+            y = ry + 0.5f
+        }
+        val turns = ((state.rotationQuarterTurns % 4) + 4) % 4
+        when (turns) {
+            1 -> {
+                val tx = y
+                val ty = 1f - x
+                x = tx
+                y = ty
+            }
+            2 -> {
+                x = 1f - x
+                y = 1f - y
+            }
+            3 -> {
+                val tx = 1f - y
+                val ty = x
+                x = tx
+                y = ty
+            }
+        }
+        if (state.flipHorizontal) x = 1f - x
+        if (state.flipVertical) y = 1f - y
+        return NormalizedPoint(x.coerceIn(0f, 1f), y.coerceIn(0f, 1f))
+    }
+
     /**
      * Computes true export dimensions matching [decodeUprightBitmap] / [decodeSvgBitmap]
      * capping so the Save dialog never reports dimensions that export will silently downscale.
