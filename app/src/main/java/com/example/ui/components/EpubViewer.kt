@@ -587,6 +587,9 @@ fun EpubDocumentViewer(
             contentColor = tocFg,
             modifier = Modifier.testTag("epub_toc_sheet")
         ) {
+            com.example.ui.theme.ForceSheetLightStatusBarIcons(
+                isDarkSheet = readerTheme == EpubReaderTheme.NIGHT
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

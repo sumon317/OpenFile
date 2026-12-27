@@ -70,7 +70,9 @@ object PdfSmartDarkProcessor {
         val rows = (h + CELL_PX - 1) / CELL_PX
         val rawPhoto = BooleanArray(cols * rows)
 
-        // Pass 1: Detect chromatic/illustrated grid cells
+        // Pass 1: Detect chromatic, multi-tone photographic/illustrated grid cells.
+        // Flat solid vector blocks/badges stay chromatic in Pass 3 without triggering white-halo dilation.
+        val bucketCounts = BooleanArray(512)
         for (cy in 0 until rows) {
             val yStart = cy * CELL_PX
             val yEnd = min(h, yStart + CELL_PX)
@@ -79,6 +81,8 @@ object PdfSmartDarkProcessor {
                 val xEnd = min(w, xStart + CELL_PX)
                 var total = 0
                 var chromatic = 0
+                var distinctBuckets = 0
+                java.util.Arrays.fill(bucketCounts, false)
                 var y = yStart
                 while (y < yEnd) {
                     val rowOff = y * w
@@ -90,36 +94,55 @@ object PdfSmartDarkProcessor {
                         val b = c and 0xFF
                         val sat = max(r, max(g, b)) - min(r, min(g, b))
                         if (sat > SATURATION_THRESHOLD) chromatic++
+                        val bucket = ((r ushr 5) shl 6) or ((g ushr 5) shl 3) or (b ushr 5)
+                        if (!bucketCounts[bucket]) {
+                            bucketCounts[bucket] = true
+                            distinctBuckets++
+                        }
                         total++
                         x += 2 // 2x stride keeps classification very fast on full pages
                     }
                     y += 2
                 }
-                if (total > 0 && (chromatic.toFloat() / total.toFloat()) >= PHOTO_CELL_RATIO) {
+                if (total > 0 &&
+                    (chromatic.toFloat() / total.toFloat()) >= PHOTO_CELL_RATIO &&
+                    distinctBuckets >= 6
+                ) {
                     rawPhoto[cy * cols + cx] = true
                 }
             }
         }
 
-        // Pass 2: 1-cell dilation so white skies / dark shadows inside a photo stay protected
+        // Pass 2: Protect interior white highlights/skies enclosed by rich photo cells
+        // without creating a bright white halo around photos or flat vector diagrams.
         val protectedPhoto = BooleanArray(cols * rows)
         for (cy in 0 until rows) {
             for (cx in 0 until cols) {
-                var hit = false
+                val idx = cy * cols + cx
+                if (rawPhoto[idx]) {
+                    protectedPhoto[idx] = true
+                    continue
+                }
+                val hasLeft = cx > 0 && rawPhoto[cy * cols + (cx - 1)]
+                val hasRight = cx + 1 < cols && rawPhoto[cy * cols + (cx + 1)]
+                val hasUp = cy > 0 && rawPhoto[(cy - 1) * cols + cx]
+                val hasDown = cy + 1 < rows && rawPhoto[(cy + 1) * cols + cx]
+                val orthogonalSides = (if (hasLeft) 1 else 0) + (if (hasRight) 1 else 0) +
+                    (if (hasUp) 1 else 0) + (if (hasDown) 1 else 0)
+                var neighborHits = 0
                 for (dy in -1..1) {
                     val ny = cy + dy
                     if (ny !in 0 until rows) continue
                     for (dx in -1..1) {
+                        if (dx == 0 && dy == 0) continue
                         val nx = cx + dx
                         if (nx !in 0 until cols) continue
-                        if (rawPhoto[ny * cols + nx]) {
-                            hit = true
-                            break
-                        }
+                        if (rawPhoto[ny * cols + nx]) neighborHits++
                     }
-                    if (hit) break
                 }
-                protectedPhoto[cy * cols + cx] = hit
+                // Require at least 3 orthogonal enclosing sides + 5 total neighbors so vertical or
+                // horizontal <= 24px white gutters between adjacent photos darken smoothly to charcoal.
+                protectedPhoto[idx] = orthogonalSides >= 3 && neighborHits >= 5
             }
         }
 

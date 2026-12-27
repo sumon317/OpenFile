@@ -57,6 +57,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -429,6 +430,7 @@ private fun ReadingListRow(
                         item.totalPages > 0 -> "Page ${item.lastPage.coerceAtLeast(1)} of ${item.totalPages} • ${item.progressPercent}%"
                         else -> "Not started yet"
                     }
+                    val readingTeal = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF4DB6AC) else Color(0xFF00695C)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -437,20 +439,20 @@ private fun ReadingListRow(
                             Icon(
                                 imageVector = Icons.Filled.CheckCircle,
                                 contentDescription = null,
-                                tint = Color(0xFF00897B),
+                                tint = readingTeal,
                                 modifier = Modifier.size(14.dp)
                             )
                         }
                         Text(
                             text = progressText,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (item.isCompleted) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (item.isCompleted) readingTeal else MaterialTheme.colorScheme.onSurfaceVariant,
                             fontWeight = if (item.isCompleted) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
                     LinearProgressIndicator(
                         progress = { (item.progressPercent.coerceIn(0, 100)) / 100f },
-                        color = Color(0xFF00897B),
+                        color = readingTeal,
                         trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         gapSize = 0.dp,
                         drawStopIndicator = {},

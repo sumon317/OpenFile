@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -65,7 +66,13 @@ val MediaBadgeShape = RoundedCornerShape(10.dp)
  * and audio embedded album artwork.
  */
 object MediaThumbnailCache {
-    private val memoryCache = object : LruCache<String, ImageBitmap>(350) {}
+    private val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+    private val cacheSizeKb = (maxMemoryKb / 12).coerceIn(8 * 1024, 32 * 1024)
+    private val memoryCache = object : LruCache<String, ImageBitmap>(cacheSizeKb) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            return (value.asAndroidBitmap().allocationByteCount / 1024).coerceAtLeast(1)
+        }
+    }
     private val noThumbnailSet = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     fun get(key: String): ImageBitmap? = memoryCache.get(key)

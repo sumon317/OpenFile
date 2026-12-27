@@ -202,6 +202,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -1109,7 +1110,7 @@ fun FileItemRow(
                         }
                         if (onOpenAs != null && !file.isDirectory) {
                             DropdownMenuItem(
-                                text = { Text("Open as") },
+                                text = { Text("Open as...") },
                                 leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
@@ -1716,8 +1717,8 @@ fun FileItemGridCard(
                 if (topLeftBadgeText != null && !hidePreviewForSelection) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = if (isResolutionBadge) Color(0xCC0D2338) else badgeBg,
-                        border = if (isResolutionBadge) BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.45f)) else null,
+                        color = badgeBg,
+                        border = if (isResolutionBadge) BorderStroke(0.5.dp, Color.White.copy(alpha = 0.20f)) else null,
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(6.dp)
@@ -1726,7 +1727,7 @@ fun FileItemGridCard(
                             text = topLeftBadgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isResolutionBadge) Color(0xFF7DD3FC) else badgeFg,
+                            color = badgeFg,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -1744,7 +1745,8 @@ fun FileItemGridCard(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = if (hasFullBleedHero) Color.Black.copy(alpha = 0.62f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            color = if (hasFullBleedHero) Color.Black.copy(alpha = 0.78f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+                            border = if (hasFullBleedHero) BorderStroke(0.5.dp, Color.White.copy(alpha = 0.28f)) else null,
                             modifier = Modifier.size(28.dp)
                         ) {
                             IconButton(
@@ -1814,7 +1816,7 @@ fun FileItemGridCard(
                             }
                             if (onOpenAs != null && !file.isDirectory) {
                                 DropdownMenuItem(
-                                    text = { Text("Open as") },
+                                    text = { Text("Open as...") },
                                     leadingIcon = { Icon(Icons.Filled.Category, contentDescription = null) },
                                     onClick = {
                                         showCardOverflowMenu = false
@@ -4456,6 +4458,7 @@ private fun MediaMoreActionsSheet(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         contentColor = MaterialTheme.colorScheme.onSurface
     ) {
+        com.example.ui.theme.ForceSheetLightStatusBarIcons()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -4511,11 +4514,12 @@ private fun MediaMoreActionsSheet(
                 }
             }
 
+            val readingTeal = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xFF4DB6AC) else Color(0xFF00695C)
             if (onToggleReading != null && isReadingListEligible(file.extension, file.isDirectory)) {
                 Surface(
                     onClick = onToggleReading,
                     shape = RoundedCornerShape(12.dp),
-                    color = if (isReadingItem) Color(0xFF00897B).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = if (isReadingItem) readingTeal.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("more_sheet_toggle_reading")
@@ -4528,14 +4532,14 @@ private fun MediaMoreActionsSheet(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.MenuBook,
                             contentDescription = null,
-                            tint = if (isReadingItem) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isReadingItem) readingTeal else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = if (isReadingItem) "Remove from Reading List" else "Add to Reading",
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (isReadingItem) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurface
+                            color = if (isReadingItem) readingTeal else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -4556,7 +4560,7 @@ private fun MediaMoreActionsSheet(
             val secondaryActions = buildList {
                 add(Pair(Icons.AutoMirrored.Filled.OpenInNew, "Open With...") to onOpenWith)
                 if (onOpenAs != null) {
-                    add(Pair(Icons.Filled.Category, "Open as") to onOpenAs)
+                    add(Pair(Icons.Filled.Category, "Open as...") to onOpenAs)
                 }
                 if (onContainingFolder != null) {
                     add(Pair(Icons.Filled.Folder, "Containing Folder") to onContainingFolder)

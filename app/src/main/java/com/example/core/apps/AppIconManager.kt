@@ -31,7 +31,7 @@ enum class AppIconOption(
     MIDNIGHT_AURORA(
         label = "Midnight Aurora",
         subtitle = "Emerald & indigo crystal glass",
-        badge = null,
+        badge = "Glass",
         aliasClassName = "com.example.LauncherAurora",
         previewDrawableRes = R.drawable.app_icon_aurora,
         accentHex = 0xFF2DD4BF
@@ -55,7 +55,7 @@ enum class AppIconOption(
     SUNSET_STUDIO(
         label = "Sunset Studio",
         subtitle = "Coral & golden amber glass",
-        badge = null,
+        badge = "Warm",
         aliasClassName = "com.example.LauncherSunset",
         previewDrawableRes = R.drawable.app_icon_sunset,
         accentHex = 0xFFFF6B6B

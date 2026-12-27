@@ -2445,15 +2445,15 @@ fun PdfDocumentViewer(
 
             // Frosted-glass Floating Orbs + Pill matching the Image Viewer aesthetic
             val barBgColor = when (readingTheme) {
-                PdfReadingTheme.DAY -> Color.White.copy(alpha = 0.72f)
-                PdfReadingTheme.NIGHT -> Color(0xFF14161B).copy(alpha = 0.68f)
-                PdfReadingTheme.SMART_DARK -> Color(0xFF181B22).copy(alpha = 0.72f)
-                PdfReadingTheme.SEPIA -> Color(0xFFE6D6BA).copy(alpha = 0.76f)
+                PdfReadingTheme.DAY -> Color.White.copy(alpha = 0.88f)
+                PdfReadingTheme.NIGHT -> Color(0xFF14161B).copy(alpha = 0.88f)
+                PdfReadingTheme.SMART_DARK -> Color(0xFF181B22).copy(alpha = 0.88f)
+                PdfReadingTheme.SEPIA -> Color(0xFFE6D6BA).copy(alpha = 0.90f)
             }
             val barBorderColor = when (readingTheme) {
-                PdfReadingTheme.DAY -> Color.Black.copy(alpha = 0.10f)
-                PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color.White.copy(alpha = 0.16f)
-                PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D).copy(alpha = 0.16f)
+                PdfReadingTheme.DAY -> Color.Black.copy(alpha = 0.14f)
+                PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color.White.copy(alpha = 0.20f)
+                PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D).copy(alpha = 0.22f)
             }
             val barContentColor = when (readingTheme) {
                 PdfReadingTheme.DAY -> Color(0xFF1C1C1E)
@@ -2831,6 +2831,9 @@ fun PdfDocumentViewer(
                     contentColor = tocFg,
                     modifier = Modifier.testTag("pdf_chapters_sheet")
                 ) {
+                    com.example.ui.theme.ForceSheetLightStatusBarIcons(
+                        isDarkSheet = readingTheme == PdfReadingTheme.NIGHT || readingTheme == PdfReadingTheme.SMART_DARK
+                    )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
