@@ -17,6 +17,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
@@ -845,6 +846,31 @@ private val LocalDarkroomColorScheme = staticCompositionLocalOf<ColorScheme> {
  * dialogs, and menus follow the app's global theme instead of forcing darkroom colors (#36).
  */
 val LocalForceDarkroomTheme = staticCompositionLocalOf { true }
+
+@Composable
+fun ForceSheetLightStatusBarIcons(
+    isDarkSheet: Boolean = MaterialTheme.colorScheme.surface.luminance() < 0.5f,
+    isDarkScrim: Boolean = isDarkSheet
+) {
+    val view = LocalView.current
+    if (view.isInEditMode) return
+    DisposableEffect(view, isDarkSheet, isDarkScrim) {
+        val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+        val controller = dialogWindow?.let { WindowCompat.getInsetsController(it, view) }
+        val prevStatus = controller?.isAppearanceLightStatusBars
+        val prevNav = controller?.isAppearanceLightNavigationBars
+        if (controller != null) {
+            controller.isAppearanceLightStatusBars = !isDarkScrim
+            controller.isAppearanceLightNavigationBars = !isDarkSheet
+        }
+        onDispose {
+            if (controller != null) {
+                if (prevStatus != null) controller.isAppearanceLightStatusBars = prevStatus
+                if (prevNav != null) controller.isAppearanceLightNavigationBars = prevNav
+            }
+        }
+    }
+}
 
 @Composable
 fun OpenFileDarkroomTheme(

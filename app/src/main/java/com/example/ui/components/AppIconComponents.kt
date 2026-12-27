@@ -44,7 +44,13 @@ import java.io.File
  * and uninstalled APK package icons.
  */
 object AppIconCache {
-    private val memoryCache = object : LruCache<String, ImageBitmap>(400) {}
+    private val maxMemoryKb = (Runtime.getRuntime().maxMemory() / 1024L).toInt()
+    private val cacheSizeKb = (maxMemoryKb / 16).coerceIn(4 * 1024, 16 * 1024)
+    private val memoryCache = object : LruCache<String, ImageBitmap>(cacheSizeKb) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int {
+            return ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+        }
+    }
 
     fun get(key: String): ImageBitmap? = memoryCache.get(key)
 

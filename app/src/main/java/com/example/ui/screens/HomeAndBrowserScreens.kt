@@ -2211,7 +2211,16 @@ fun FileBrowserScreen(
                             modifier = Modifier.testTag("browser_search_subfolders_chip")
                         )
                     }
-                    listOf("pdf", "zip", "jpg", "mp4", "mp3", "txt", "json", "apk").forEach { ext ->
+                    val quickExtensions = when (browserState.activeCategoryFilter) {
+                        FileCategory.DOCUMENTS -> listOf("pdf", "docx", "doc", "txt", "epub", "pptx", "xlsx", "md", "json")
+                        FileCategory.IMAGES -> listOf("jpg", "jpeg", "png", "webp", "gif", "svg", "heic")
+                        FileCategory.VIDEOS -> listOf("mp4", "mkv", "webm", "mov", "avi")
+                        FileCategory.AUDIO -> listOf("mp3", "flac", "wav", "m4a", "ogg", "opus")
+                        FileCategory.ARCHIVES -> listOf("zip", "rar", "7z", "tar", "gz")
+                        FileCategory.APPLICATIONS -> listOf("apk", "apks", "xapk", "aab")
+                        else -> listOf("pdf", "zip", "jpg", "mp4", "mp3", "txt", "json", "apk")
+                    }
+                    quickExtensions.forEach { ext ->
                         FilterChip(
                             selected = extensionFilter == ext,
                             onClick = { extensionFilter = if (extensionFilter == ext) null else ext },
@@ -2691,7 +2700,7 @@ fun FileBrowserScreen(
                                 LazyVerticalGrid(
                                     state = gridState,
                                     columns = GridCells.Adaptive(minSize = effectiveCellSize.dp),
-                                    contentPadding = PaddingValues(12.dp),
+                                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 72.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier
@@ -2808,6 +2817,7 @@ fun FileBrowserScreen(
                             val isRemote = browserState.activeRemoteProfile != null
                             LazyColumn(
                                 state = listState,
+                                contentPadding = PaddingValues(bottom = 72.dp),
                                 modifier = Modifier.fillMaxSize().testTag("browser_list_view")
                             ) {
                                 items(

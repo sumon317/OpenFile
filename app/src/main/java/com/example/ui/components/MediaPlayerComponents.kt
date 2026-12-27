@@ -214,6 +214,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -1459,7 +1460,7 @@ fun AudioPlayerPreview(
                         )
                     }
 
-                    val apMenuBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else themeSurface).copy(alpha = apSheetAlpha)
+                    val apMenuBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else themeSurface).copy(alpha = maxOf(apSheetAlpha, 0.96f))
                     val apMenuIconMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFB0B0B0)
                     DropdownMenu(
                         expanded = showMoreMenu,
@@ -2757,6 +2758,9 @@ fun AudioPlayerPreview(
                 ) {}
             }
         ) {
+            com.example.ui.theme.ForceSheetLightStatusBarIcons(
+                isDarkSheet = queueContainerColor.luminance() < 0.5f
+            )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -3481,6 +3485,9 @@ private fun InPlayerMusicSettingsSheet(
         scrimColor = Color.Black.copy(alpha = sheetScrimAlpha),
         contentColor = sheetFg
     ) {
+        com.example.ui.theme.ForceSheetLightStatusBarIcons(
+            isDarkSheet = sheetBg.luminance() < 0.5f
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -6823,6 +6830,9 @@ private fun VideoSubtitleSheet(
         containerColor = subContainer,
         scrimColor = Color.Black.copy(alpha = subScrimAlpha)
     ) {
+        com.example.ui.theme.ForceSheetLightStatusBarIcons(
+            isDarkSheet = subContainer.luminance() < 0.5f
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -7160,6 +7170,9 @@ private fun VideoPlaylistSheet(
         containerColor = plContainer,
         scrimColor = sheetScrimColor
     ) {
+        com.example.ui.theme.ForceSheetLightStatusBarIcons(
+            isDarkSheet = plContainer.luminance() < 0.5f
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()

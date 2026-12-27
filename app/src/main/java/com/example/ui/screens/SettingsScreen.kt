@@ -467,7 +467,7 @@ fun SettingsScreen(
                                 text = currentPage.description,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -647,7 +647,9 @@ fun SettingsScreen(
             item(key = "appearance_section") {
                 SettingsSectionBlock(
                     title = "Theme & Appearance",
-                    subtitle = "Theme mode, color palettes, app icon, status bar & animation speed"
+                    subtitle = "Theme mode, color palettes, app icon, status bar & animation speed",
+                    icon = SettingsPage.APPEARANCE.icon,
+                    showHeader = isSearching
                 ) {
                     // 4 Visual Mini-Chrome Theme Mode Cards
                     Text(
@@ -905,7 +907,9 @@ fun SettingsScreen(
             item(key = "display_section") {
                 SettingsSectionBlock(
                     title = "Layout & Previews",
-                    subtitle = "Default view layout, thumbnails, video cards & folder collage styles"
+                    subtitle = "Default view layout, thumbnails, video cards & folder collage styles",
+                    icon = SettingsPage.DISPLAY.icon,
+                    showHeader = isSearching
                 ) {
                     // Default Layout Segmented Control
                     Column(
@@ -1151,7 +1155,7 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .alpha(if (settings.gesturesEnabled) 1f else 0.45f)
+                            .alpha(if (settings.gesturesEnabled) 1f else 0.58f)
                     ) {
                         SettingsSwitchTile(
                             icon = Icons.Filled.Refresh,
@@ -2336,6 +2340,7 @@ private fun SettingsSectionBlock(
     subtitle: String,
     icon: ImageVector = Icons.Filled.Tune,
     accentColor: Color = MaterialTheme.colorScheme.primary,
+    showHeader: Boolean = true,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
@@ -2343,39 +2348,41 @@ private fun SettingsSectionBlock(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = accentColor.copy(alpha = 0.14f),
-                modifier = Modifier.size(30.dp)
+        if (showHeader) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = accentColor,
-                        modifier = Modifier.size(16.dp)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = accentColor.copy(alpha = 0.14f),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+                Column {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-            Column {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
 

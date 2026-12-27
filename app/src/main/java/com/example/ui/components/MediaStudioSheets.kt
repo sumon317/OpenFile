@@ -72,6 +72,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -109,15 +110,15 @@ fun EqualizerStudioSheet(
 
     OpenFileDarkroomTheme(forceSystemBarsDark = false) {
     val followGlobal = !com.example.ui.theme.LocalForceDarkroomTheme.current
-    val eqSheetAlpha = if (followGlobal) maxOf(surfaceAlpha, 0.94f) else surfaceAlpha
+    val eqSheetAlpha = if (followGlobal) maxOf(surfaceAlpha, 0.97f) else maxOf(surfaceAlpha, 0.94f)
     val eqBg = (if (followGlobal) MaterialTheme.colorScheme.surfaceContainerHigh else Color(0xFF14161B)).copy(alpha = eqSheetAlpha)
     val eqFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
     val eqAccent = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF64B5F6)
     val eqTrackActive = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2)
     val eqMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF8E95A5)
     val eqIconMuted = if (followGlobal) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFFB0B0B0)
-    val eqDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f) else Color.Gray
-    val eqDisabledIcon = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.30f) else Color(0xFF505050)
+    val eqDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.52f) else Color(0xFFB0B5C0)
+    val eqDisabledIcon = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f) else Color(0xFF7A808D)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -125,6 +126,9 @@ fun EqualizerStudioSheet(
         scrimColor = Color.Black.copy(alpha = scrimAlpha),
         contentColor = eqFg
     ) {
+        com.example.ui.theme.ForceSheetLightStatusBarIcons(
+            isDarkSheet = eqBg.luminance() < 0.5f
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -191,32 +195,49 @@ fun EqualizerStudioSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Presets Horizontal Scroller
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(horizontal = 2.dp)
-            ) {
-                items(EqualizerUiState.BUILTIN_PRESETS) { preset ->
-                    val isSelected = eqState.enabled && eqState.selectedPreset == preset.name
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { EqualizerEngine.applyPreset(preset) },
-                        label = { Text(preset.name, fontSize = 12.sp) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF20232B),
-                            labelColor = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color(0xFFC0C0C0),
-                            selectedContainerColor = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2),
-                            selectedLabelColor = if (followGlobal) MaterialTheme.colorScheme.onPrimary else Color.White
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
+            // Presets Horizontal Scroller with subtle right-edge fade hint when scrollable
+            val presetListState = rememberLazyListState()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                LazyRow(
+                    state = presetListState,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(start = 2.dp, end = 24.dp)
+                ) {
+                    items(EqualizerUiState.BUILTIN_PRESETS) { preset ->
+                        val isSelected = eqState.enabled && eqState.selectedPreset == preset.name
+                        FilterChip(
                             selected = isSelected,
-                            borderColor = if (followGlobal) {
-                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                            } else {
-                                if (isSelected) Color(0xFF64B5F6) else Color(0xFF333842)
-                            }
+                            onClick = { EqualizerEngine.applyPreset(preset) },
+                            label = { Text(preset.name, fontSize = 12.sp) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                containerColor = if (followGlobal) MaterialTheme.colorScheme.surfaceContainer else Color(0xFF20232B),
+                                labelColor = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color(0xFFC0C0C0),
+                                selectedContainerColor = if (followGlobal) MaterialTheme.colorScheme.primary else Color(0xFF1976D2),
+                                selectedLabelColor = if (followGlobal) MaterialTheme.colorScheme.onPrimary else Color.White
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = if (followGlobal) {
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                } else {
+                                    if (isSelected) Color(0xFF64B5F6) else Color(0xFF333842)
+                                }
+                            )
                         )
+                    }
+                }
+                if (presetListState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(40.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                    listOf(Color.Transparent, eqBg)
+                                )
+                            )
                     )
                 }
             }
@@ -512,7 +533,7 @@ private fun DspEffectSliderRow(
     val dspTrackInactive = if (followGlobal) MaterialTheme.colorScheme.outlineVariant else Color(0xFF2C2F38)
     val dspThumb = if (followGlobal) MaterialTheme.colorScheme.primary else Color.White
     val dspFg = if (followGlobal) MaterialTheme.colorScheme.onSurface else Color.White
-    val dspDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f) else Color.Gray
+    val dspDisabled = if (followGlobal) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.56f) else Color(0xFFB0B5C0)
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -594,6 +615,9 @@ fun SynchronizedLyricsSheet(
         scrimColor = Color.Black.copy(alpha = scrimAlpha),
         contentColor = lyrFg
     ) {
+        com.example.ui.theme.ForceSheetLightStatusBarIcons(
+            isDarkSheet = lyrBg.luminance() < 0.5f
+        )
         Column(
             modifier = Modifier
                 .fillMaxWidth()

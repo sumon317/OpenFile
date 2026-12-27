@@ -4,18 +4,36 @@ import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FitScreen
+import androidx.compose.material.icons.filled.PanTool
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -38,9 +56,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -68,6 +89,107 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/**
+ * Pure immutable viewport transform for the Image Editor canvas (#62).
+ * Screen space relates to unzoomed canvas space via:
+ * `screen = center + pan + (canvas - center) * scale`.
+ */
+@Immutable
+internal data class ImageEditorViewport(
+    val scale: Float = MIN_SCALE,
+    val panX: Float = 0f,
+    val panY: Float = 0f
+) {
+    val isZoomed: Boolean get() = scale > 1.01f
+
+    /** Maps a point from screen/container space back to unzoomed canvas space. */
+    fun screenToCanvas(screenPoint: Offset, containerSize: Size): Offset {
+        val cx = containerSize.width * 0.5f
+        val cy = containerSize.height * 0.5f
+        val safeScale = scale.coerceAtLeast(MIN_SCALE)
+        return Offset(
+            x = cx + (screenPoint.x - cx - panX) / safeScale,
+            y = cy + (screenPoint.y - cy - panY) / safeScale
+        )
+    }
+
+    /** Anchors pinch scaling at `centroid` while applying `panDelta` and clamping pan bounds. */
+    fun transformBy(
+        centroid: Offset,
+        panDelta: Offset,
+        zoomFactor: Float,
+        containerSize: Size
+    ): ImageEditorViewport {
+        val safeZoom = if (zoomFactor.isNaN() || zoomFactor.isInfinite() || zoomFactor <= 0f) 1f else zoomFactor
+        val safePanX = if (panDelta.x.isNaN() || panDelta.x.isInfinite()) 0f else panDelta.x
+        val safePanY = if (panDelta.y.isNaN() || panDelta.y.isInfinite()) 0f else panDelta.y
+        val safeCx = if (centroid.x.isNaN() || centroid.x.isInfinite()) containerSize.width * 0.5f else centroid.x
+        val safeCy = if (centroid.y.isNaN() || centroid.y.isInfinite()) containerSize.height * 0.5f else centroid.y
+        val nextScale = (scale * safeZoom).coerceIn(MIN_SCALE, MAX_SCALE)
+        if (nextScale <= ZOOM_THRESHOLD) return IDENTITY
+
+        val effZoom = nextScale / scale.coerceAtLeast(MIN_SCALE)
+        val cx = containerSize.width * 0.5f
+        val cy = containerSize.height * 0.5f
+        val fx = safeCx - cx
+        val fy = safeCy - cy
+        val rawPanX = panX * effZoom + fx * (1f - effZoom) + safePanX
+        val rawPanY = panY * effZoom + fy * (1f - effZoom) + safePanY
+        return clampedPan(nextScale, rawPanX, rawPanY, containerSize)
+    }
+
+    /** Applies a screen-space single-finger pan delta with safe bounds clamping. */
+    fun panBy(panDelta: Offset, containerSize: Size): ImageEditorViewport {
+        if (!isZoomed) return IDENTITY
+        val dx = if (panDelta.x.isNaN() || panDelta.x.isInfinite()) 0f else panDelta.x
+        val dy = if (panDelta.y.isNaN() || panDelta.y.isInfinite()) 0f else panDelta.y
+        return clampedPan(scale, panX + dx, panY + dy, containerSize)
+    }
+
+    /** Re-clamps pan offsets after container resize, rotation, or tool-tray height changes. */
+    fun clampTo(containerSize: Size): ImageEditorViewport {
+        if (!isZoomed) return IDENTITY
+        return clampedPan(scale, panX, panY, containerSize)
+    }
+
+    /** Toggles between fit-to-screen (1x) and a 2.5x zoom anchored at `tapPoint`. */
+    fun toggleDoubleTap(tapPoint: Offset, containerSize: Size): ImageEditorViewport {
+        return if (isZoomed) {
+            IDENTITY
+        } else {
+            transformBy(
+                centroid = tapPoint,
+                panDelta = Offset.Zero,
+                zoomFactor = DOUBLE_TAP_ZOOM,
+                containerSize = containerSize
+            )
+        }
+    }
+
+    private fun clampedPan(
+        nextScale: Float,
+        rawPanX: Float,
+        rawPanY: Float,
+        containerSize: Size
+    ): ImageEditorViewport {
+        val maxPanX = ((containerSize.width * (nextScale - 1f)) * 0.5f).coerceAtLeast(0f)
+        val maxPanY = ((containerSize.height * (nextScale - 1f)) * 0.5f).coerceAtLeast(0f)
+        return ImageEditorViewport(
+            scale = nextScale,
+            panX = rawPanX.coerceIn(-maxPanX, maxPanX),
+            panY = rawPanY.coerceIn(-maxPanY, maxPanY)
+        )
+    }
+
+    companion object {
+        const val MIN_SCALE = 1f
+        const val MAX_SCALE = 10f
+        const val ZOOM_THRESHOLD = 1.01f
+        const val DOUBLE_TAP_ZOOM = 2.5f
+        val IDENTITY = ImageEditorViewport(1f, 0f, 0f)
+    }
+}
 
 enum class ImageEditorTab(val label: String) {
     CROP("Crop"),
@@ -104,15 +226,19 @@ internal fun ImageEditorCanvas(
     selectedTextId: String?,
     onCropRectLiveChange: (NormalizedCropRect) -> Unit,
     onCropRectCommit: (NormalizedCropRect) -> Unit,
+    onCropRectCancel: () -> Unit = {},
     onAddStroke: (DrawStroke) -> Unit,
     onSelectText: (String?) -> Unit,
     onMoveTextLive: (String, Float, Float) -> Unit,
     onMoveTextCommit: (String, Float, Float) -> Unit,
+    onMoveTextCancel: () -> Unit = {},
     onEditTextRequested: (TextOverlayItem) -> Unit,
     maskBrushMode: MaskBrushMode = MaskBrushMode.NONE,
     maskBrushRadiusFraction: Float = 0.06f,
     onMaskBrushStrokeStart: () -> Unit = {},
     onMaskBrushPaint: (Float, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onMaskBrushStrokeCancel: () -> Unit = {},
+    resetViewportNonce: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val activeBitmap = if (!isComparingOriginal && editState.backgroundRemoval.enabled && cutoutPreviewBitmap != null && !cutoutPreviewBitmap.isRecycled) {
@@ -122,21 +248,62 @@ internal fun ImageEditorCanvas(
     }
     val imageBitmap = remember(activeBitmap) { activeBitmap.asImageBitmap() }
     val density = LocalDensity.current
+    val cropHandleToleranceBasePx = remember(density) { with(density) { 24.dp.toPx() } }
 
-    // Keep latest values accessible inside long-lived pointerInput lambdas
+    // Keep latest values and callbacks accessible inside long-lived pointerInput(Unit) lambdas
     val latestEditState by rememberUpdatedState(editState)
     val latestActiveTab by rememberUpdatedState(activeTab)
     val latestDrawTool by rememberUpdatedState(activeDrawTool)
     val latestDrawColor by rememberUpdatedState(activeDrawColor)
     val latestBrushFraction by rememberUpdatedState(activeBrushWidthFraction)
+    val latestSelectedTextId by rememberUpdatedState(selectedTextId)
+
+    val latestOnCropRectLiveChange by rememberUpdatedState(onCropRectLiveChange)
+    val latestOnCropRectCommit by rememberUpdatedState(onCropRectCommit)
+    val latestOnCropRectCancel by rememberUpdatedState(onCropRectCancel)
+    val latestOnAddStroke by rememberUpdatedState(onAddStroke)
+    val latestOnSelectText by rememberUpdatedState(onSelectText)
+    val latestOnMoveTextLive by rememberUpdatedState(onMoveTextLive)
+    val latestOnMoveTextCommit by rememberUpdatedState(onMoveTextCommit)
+    val latestOnMoveTextCancel by rememberUpdatedState(onMoveTextCancel)
+    val latestOnEditTextRequested by rememberUpdatedState(onEditTextRequested)
 
     val latestMaskBrushMode by rememberUpdatedState(maskBrushMode)
     val latestMaskBrushRadius by rememberUpdatedState(maskBrushRadiusFraction)
     val latestOnMaskBrushStart by rememberUpdatedState(onMaskBrushStrokeStart)
     val latestOnMaskBrushPaint by rememberUpdatedState(onMaskBrushPaint)
+    val latestOnMaskBrushCancel by rememberUpdatedState(onMaskBrushStrokeCancel)
 
     var activeStroke by remember { mutableStateOf<DrawStroke?>(null) }
     var activeMaskCursor by remember { mutableStateOf<Offset?>(null) }
+    var viewport by remember { mutableStateOf(ImageEditorViewport.IDENTITY) }
+    var isPanMode by remember { mutableStateOf(false) }
+    var cancelToolGestureNonce by remember { mutableIntStateOf(0) }
+    val textBoxRects = remember { mutableStateMapOf<String, Rect>() }
+    val textBoxSizes = remember { mutableStateMapOf<String, IntSize>() }
+
+    LaunchedEffect(editState.textItems) {
+        val validIds = editState.textItems.mapTo(HashSet()) { it.id }
+        textBoxRects.keys.toList().forEach { if (it !in validIds) textBoxRects.remove(it) }
+        textBoxSizes.keys.toList().forEach { if (it !in validIds) textBoxSizes.remove(it) }
+    }
+
+    val gesturesEnabled = LocalGesturesEnabled.current
+    val latestGesturesEnabled by rememberUpdatedState(gesturesEnabled)
+    val latestViewport by rememberUpdatedState(viewport)
+    val latestIsPanMode by rememberUpdatedState(isPanMode)
+
+    LaunchedEffect(resetViewportNonce) {
+        if (resetViewportNonce > 0) {
+            viewport = ImageEditorViewport.IDENTITY
+            isPanMode = false
+        }
+    }
+    LaunchedEffect(viewport.isZoomed) {
+        if (!viewport.isZoomed && isPanMode) {
+            isPanMode = false
+        }
+    }
 
     val colorMatrixFilter = remember(editState, isComparingOriginal) {
         if (isComparingOriginal) {
@@ -164,7 +331,20 @@ internal fun ImageEditorCanvas(
         val rotAspect = rotW / rotH
 
         val showFullUncropped = activeTab == ImageEditorTab.CROP || isComparingOriginal
+        val isCropTab = activeTab == ImageEditorTab.CROP
         val activeCrop = if (showFullUncropped) NormalizedCropRect.FULL else editState.cropRect.clamped()
+
+        // Re-clamp pan offset whenever container dimensions change (rotation / tray height / split-screen)
+        LaunchedEffect(availW, availH) {
+            viewport = viewport.clampTo(Size(availW, availH))
+        }
+        // Reset zoom cleanly when switching between cropped & full-image Crop view while a crop is active
+        LaunchedEffect(isCropTab) {
+            if (!latestEditState.cropRect.isFull) {
+                viewport = ImageEditorViewport.IDENTITY
+                isPanMode = false
+            }
+        }
 
         val displayAspect = if (showFullUncropped) {
             rotAspect
@@ -190,6 +370,7 @@ internal fun ImageEditorCanvas(
 
         val latestDisplayRect by rememberUpdatedState(displayRect)
         val latestRotAspect by rememberUpdatedState(rotAspect)
+        val latestContainerSize by rememberUpdatedState(Size(availW, availH))
 
         // Compute where the full rotated image sits so that the activeCrop aligns exactly with displayRect
         val fullImageRect = remember(displayRect, activeCrop) {
@@ -211,141 +392,388 @@ internal fun ImageEditorCanvas(
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
-            // Main GPU-accelerated photo + overlays Canvas
-            Canvas(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(activeTab) {
-                        if (activeTab == ImageEditorTab.CROP) {
-                            var currentHandle = CropDragHandle.NONE
-                            var startCrop = NormalizedCropRect.FULL
-                            var dragAccum = Offset.Zero
-                            detectDragGestures(
-                                onDragStart = { pos ->
-                                    val rect = latestDisplayRect
-                                    startCrop = latestEditState.cropRect.clamped()
-                                    dragAccum = Offset.Zero
-                                    currentHandle = hitTestCropHandle(pos, rect, startCrop)
-                                },
-                                onDragEnd = {
-                                    if (currentHandle != CropDragHandle.NONE) {
-                                        onCropRectCommit(latestEditState.cropRect.clamped())
-                                    }
-                                    currentHandle = CropDragHandle.NONE
-                                },
-                                onDragCancel = {
-                                    currentHandle = CropDragHandle.NONE
-                                },
-                                onDrag = { change, dragAmount ->
-                                    if (currentHandle == CropDragHandle.NONE) return@detectDragGestures
-                                    change.consume()
-                                    dragAccum += dragAmount
-                                    val rect = latestDisplayRect
-                                    val dx = dragAccum.x / rect.width.coerceAtLeast(1f)
-                                    val dy = dragAccum.y / rect.height.coerceAtLeast(1f)
-                                    val updated = applyCropDrag(
-                                        start = startCrop,
-                                        handle = currentHandle,
-                                        dx = dx,
-                                        dy = dy,
-                                        aspectRatio = latestEditState.cropAspectRatio,
-                                        imageAspect = latestRotAspect
+        val showPanToggle = viewport.isZoomed && (
+            activeTab == ImageEditorTab.DRAW ||
+                (activeTab == ImageEditorTab.CUTOUT && maskBrushMode != MaskBrushMode.NONE) ||
+                activeTab == ImageEditorTab.TEXT
+            )
+
+        // Never leave sticky isPanMode active once the toggle pill hides (e.g., switching to CROP)
+        LaunchedEffect(showPanToggle) {
+            if (!showPanToggle && isPanMode) {
+                isPanMode = false
+            }
+        }
+
+        val latestTextFrame by rememberUpdatedState(
+            if (showFullUncropped) cropSubRect(displayRect, editState.cropRect.clamped()) else displayRect
+        )
+        val latestCropHandleToleranceBasePx by rememberUpdatedState(cropHandleToleranceBasePx)
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .pointerInput(Unit) {
+                    // Multi-touch pinch-zoom & two-finger pan intercepted on Initial pass so it always
+                    // wins over brush strokes, crop handles, text drags, and single-finger panning (#62).
+                    // Key stays stable (Unit) so viewport updates never cancel an active pinch gesture (#55).
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        if (!latestGesturesEnabled) return@awaitEachGesture
+                        var pinchActive = false
+                        var didPinch = false
+                        do {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val pressedCount = event.changes.count { it.pressed }
+                            if (pressedCount >= 2) {
+                                if (!pinchActive) {
+                                    pinchActive = true
+                                    didPinch = true
+                                    activeStroke = null
+                                    activeMaskCursor = null
+                                    cancelToolGestureNonce++
+                                }
+                                val zoom = event.calculateZoom()
+                                val pan = event.calculatePan()
+                                val centroid = event.calculateCentroid(useCurrent = true)
+                                if (centroid != Offset.Unspecified) {
+                                    viewport = latestViewport.transformBy(
+                                        centroid = centroid,
+                                        panDelta = pan,
+                                        zoomFactor = zoom,
+                                        containerSize = latestContainerSize
                                     )
-                                    onCropRectLiveChange(updated)
                                 }
-                            )
-                        } else if (activeTab == ImageEditorTab.CUTOUT && latestMaskBrushMode != MaskBrushMode.NONE) {
-                            var lastNormX = -1f
-                            var lastNormY = -1f
-                            detectDragGestures(
-                                onDragStart = { pos ->
-                                    val rect = latestDisplayRect
-                                    if (!rect.contains(pos)) return@detectDragGestures
-                                    activeMaskCursor = pos
-                                    val nx = ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                                    val ny = ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
-                                    lastNormX = nx
-                                    lastNormY = ny
+                                event.changes.forEach { ch ->
+                                    if (ch.positionChanged()) ch.consume()
+                                }
+                            } else if (didPinch) {
+                                // Prevent trailing finger movement/release from drawing a stray stroke
+                                event.changes.forEach { ch ->
+                                    if (ch.positionChanged() || !ch.pressed) ch.consume()
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                .pointerInput(Unit) {
+                    // Unified screen-space single-finger router (#62):
+                    // Keeps touchSlop in physical screen pixels regardless of zoom (1x..10x)
+                    // and maps screen points back to unzoomed canvas space via viewport.screenToCanvas.
+                    var currentCropHandle = CropDragHandle.NONE
+                    var startCrop = NormalizedCropRect.FULL
+                    var lastLiveCrop: NormalizedCropRect? = null
+                    var cropCanvasDragAccum = Offset.Zero
+                    var draggingTextId: String? = null
+                    var startTextX = 0.5f
+                    var startTextY = 0.5f
+                    var textCanvasDragAccum = Offset.Zero
+                    var lastMaskNormX = -1f
+                    var lastMaskNormY = -1f
+                    var activeMode = "" // "PAN", "CROP", "MASK", "DRAW", "TEXT"
+                    var observedCancelNonce = cancelToolGestureNonce
+
+                    fun cancelActiveModeIfLive() {
+                        when (activeMode) {
+                            "CROP" -> if (currentCropHandle != CropDragHandle.NONE) latestOnCropRectCancel()
+                            "TEXT" -> if (draggingTextId != null) latestOnMoveTextCancel()
+                            "MASK" -> if (lastMaskNormX >= 0f) latestOnMaskBrushCancel()
+                        }
+                    }
+
+                    detectDragGestures(
+                        onDragStart = { screenStart ->
+                            observedCancelNonce = cancelToolGestureNonce
+                            currentCropHandle = CropDragHandle.NONE
+                            lastLiveCrop = null
+                            draggingTextId = null
+                            textCanvasDragAccum = Offset.Zero
+                            lastMaskNormX = -1f
+                            lastMaskNormY = -1f
+                            activeMode = ""
+
+                            val vp = latestViewport
+                            val containerSize = latestContainerSize
+                            val canvasPos = vp.screenToCanvas(screenStart, containerSize)
+                            val rect = latestDisplayRect
+                            val tab = latestActiveTab
+
+                            if (latestIsPanMode) {
+                                if (latestGesturesEnabled && vp.isZoomed) activeMode = "PAN"
+                                return@detectDragGestures
+                            }
+
+                            when {
+                                tab == ImageEditorTab.CROP -> {
+                                    startCrop = latestEditState.cropRect.clamped()
+                                    cropCanvasDragAccum = Offset.Zero
+                                    currentCropHandle = hitTestCropHandle(
+                                        pos = canvasPos,
+                                        imageRect = rect,
+                                        crop = startCrop,
+                                        viewportScale = vp.scale,
+                                        baseTolerancePx = latestCropHandleToleranceBasePx
+                                    )
+                                    activeMode = when {
+                                        currentCropHandle != CropDragHandle.NONE -> "CROP"
+                                        latestGesturesEnabled && vp.isZoomed -> "PAN"
+                                        else -> ""
+                                    }
+                                }
+                                tab == ImageEditorTab.TEXT -> {
+                                    val hitItem = latestEditState.textItems.asReversed().firstOrNull { item ->
+                                        textBoxRects[item.id]?.contains(canvasPos) == true
+                                    }
+                                    if (hitItem != null) {
+                                        activeMode = "TEXT"
+                                        draggingTextId = hitItem.id
+                                        latestOnSelectText(hitItem.id)
+                                        val frame = latestTextFrame
+                                        val boxSize = textBoxSizes[hitItem.id] ?: IntSize.Zero
+                                        startTextX = ImageEditorEngine.clampTextOverlayCenter(
+                                            hitItem.x,
+                                            boxSize.width.toFloat(),
+                                            frame.width
+                                        )
+                                        startTextY = ImageEditorEngine.clampTextOverlayCenter(
+                                            hitItem.y,
+                                            boxSize.height.toFloat(),
+                                            frame.height
+                                        )
+                                        textCanvasDragAccum = Offset.Zero
+                                    } else if (latestGesturesEnabled && vp.isZoomed) {
+                                        activeMode = "PAN"
+                                    }
+                                }
+                                tab == ImageEditorTab.CUTOUT && latestMaskBrushMode != MaskBrushMode.NONE -> {
+                                    if (!rect.contains(canvasPos)) return@detectDragGestures
+                                    activeMode = "MASK"
+                                    activeMaskCursor = canvasPos
+                                    val nx = ((canvasPos.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                                    val ny = ((canvasPos.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                                    val rawPt = ImageEditorEngine.mapDisplayPointToRawImage(nx, ny, latestEditState, latestRotAspect)
+                                    lastMaskNormX = rawPt.x
+                                    lastMaskNormY = rawPt.y
                                     latestOnMaskBrushStart()
-                                    latestOnMaskBrushPaint(nx, ny, nx, ny)
-                                },
-                                onDragEnd = {
-                                    activeMaskCursor = null
-                                    lastNormX = -1f
-                                    lastNormY = -1f
-                                },
-                                onDragCancel = {
-                                    activeMaskCursor = null
-                                    lastNormX = -1f
-                                    lastNormY = -1f
-                                },
-                                onDrag = { change, _ ->
-                                    if (lastNormX < 0f) return@detectDragGestures
-                                    change.consume()
-                                    val rect = latestDisplayRect
-                                    val pos = change.position
-                                    activeMaskCursor = pos
-                                    val nx = ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                                    val ny = ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
-                                    latestOnMaskBrushPaint(lastNormX, lastNormY, nx, ny)
-                                    lastNormX = nx
-                                    lastNormY = ny
+                                    latestOnMaskBrushPaint(rawPt.x, rawPt.y, rawPt.x, rawPt.y)
                                 }
-                            )
-                        } else if (activeTab == ImageEditorTab.DRAW) {
-                            detectDragGestures(
-                                onDragStart = { pos ->
-                                    val rect = latestDisplayRect
-                                    if (!rect.contains(pos)) return@detectDragGestures
-                                    val nx = ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                                    val ny = ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                                tab == ImageEditorTab.DRAW -> {
+                                    if (!rect.contains(canvasPos)) return@detectDragGestures
+                                    activeMode = "DRAW"
+                                    val nx = ((canvasPos.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                                    val ny = ((canvasPos.y - rect.top) / rect.height).coerceIn(0f, 1f)
                                     activeStroke = DrawStroke(
                                         tool = latestDrawTool,
                                         colorArgb = latestDrawColor.toArgb(),
                                         strokeWidthFraction = latestBrushFraction,
                                         points = listOf(NormalizedPoint(nx, ny))
                                     )
-                                },
-                                onDragEnd = {
-                                    activeStroke?.let { s ->
-                                        if (s.points.isNotEmpty()) {
-                                            onAddStroke(s)
-                                        }
+                                }
+                                latestGesturesEnabled && vp.isZoomed -> {
+                                    activeMode = "PAN"
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            if (observedCancelNonce == cancelToolGestureNonce) {
+                                when (activeMode) {
+                                    "CROP" -> if (currentCropHandle != CropDragHandle.NONE) {
+                                        latestOnCropRectCommit((lastLiveCrop ?: latestEditState.cropRect).clamped())
                                     }
-                                    activeStroke = null
-                                },
-                                onDragCancel = {
-                                    activeStroke = null
-                                },
-                                onDrag = { change, _ ->
+                                    "TEXT" -> draggingTextId?.let { id ->
+                                        val frame = latestTextFrame
+                                        val boxSize = textBoxSizes[id] ?: IntSize.Zero
+                                        val finalX = ImageEditorEngine.clampTextOverlayCenter(
+                                            startTextX + textCanvasDragAccum.x / frame.width.coerceAtLeast(1f),
+                                            boxSize.width.toFloat(),
+                                            frame.width
+                                        )
+                                        val finalY = ImageEditorEngine.clampTextOverlayCenter(
+                                            startTextY + textCanvasDragAccum.y / frame.height.coerceAtLeast(1f),
+                                            boxSize.height.toFloat(),
+                                            frame.height
+                                        )
+                                        latestOnMoveTextCommit(id, finalX, finalY)
+                                    }
+                                    "DRAW" -> activeStroke?.let { s ->
+                                        if (s.points.isNotEmpty()) latestOnAddStroke(s)
+                                    }
+                                }
+                            } else {
+                                cancelActiveModeIfLive()
+                            }
+                            activeStroke = null
+                            activeMaskCursor = null
+                            currentCropHandle = CropDragHandle.NONE
+                            lastLiveCrop = null
+                            draggingTextId = null
+                            textCanvasDragAccum = Offset.Zero
+                            lastMaskNormX = -1f
+                            lastMaskNormY = -1f
+                            activeMode = ""
+                        },
+                        onDragCancel = {
+                            cancelActiveModeIfLive()
+                            activeStroke = null
+                            activeMaskCursor = null
+                            currentCropHandle = CropDragHandle.NONE
+                            lastLiveCrop = null
+                            draggingTextId = null
+                            textCanvasDragAccum = Offset.Zero
+                            lastMaskNormX = -1f
+                            lastMaskNormY = -1f
+                            activeMode = ""
+                        },
+                        onDrag = { change, screenDelta ->
+                            if (observedCancelNonce != cancelToolGestureNonce || activeMode.isEmpty()) {
+                                return@detectDragGestures
+                            }
+                            val vp = latestViewport
+                            val containerSize = latestContainerSize
+                            val rect = latestDisplayRect
+                            val canvasPos = vp.screenToCanvas(change.position, containerSize)
+
+                            when (activeMode) {
+                                "PAN" -> {
+                                    if (latestGesturesEnabled && vp.isZoomed) {
+                                        change.consume()
+                                        viewport = vp.panBy(screenDelta, containerSize)
+                                    }
+                                }
+                                "CROP" -> {
+                                    if (currentCropHandle == CropDragHandle.NONE) return@detectDragGestures
+                                    change.consume()
+                                    cropCanvasDragAccum += screenDelta / vp.scale.coerceAtLeast(1f)
+                                    val dx = cropCanvasDragAccum.x / rect.width.coerceAtLeast(1f)
+                                    val dy = cropCanvasDragAccum.y / rect.height.coerceAtLeast(1f)
+                                    val updated = applyCropDrag(
+                                        start = startCrop,
+                                        handle = currentCropHandle,
+                                        dx = dx,
+                                        dy = dy,
+                                        aspectRatio = latestEditState.cropAspectRatio,
+                                        imageAspect = latestRotAspect
+                                    )
+                                    lastLiveCrop = updated
+                                    latestOnCropRectLiveChange(updated)
+                                }
+                                "TEXT" -> {
+                                    val id = draggingTextId ?: return@detectDragGestures
+                                    change.consume()
+                                    textCanvasDragAccum += screenDelta / vp.scale.coerceAtLeast(1f)
+                                    val frame = latestTextFrame
+                                    val boxSize = textBoxSizes[id] ?: IntSize.Zero
+                                    val liveX = ImageEditorEngine.clampTextOverlayCenter(
+                                        startTextX + textCanvasDragAccum.x / frame.width.coerceAtLeast(1f),
+                                        boxSize.width.toFloat(),
+                                        frame.width
+                                    )
+                                    val liveY = ImageEditorEngine.clampTextOverlayCenter(
+                                        startTextY + textCanvasDragAccum.y / frame.height.coerceAtLeast(1f),
+                                        boxSize.height.toFloat(),
+                                        frame.height
+                                    )
+                                    latestOnMoveTextLive(id, liveX, liveY)
+                                }
+                                "MASK" -> {
+                                    if (lastMaskNormX < 0f) return@detectDragGestures
+                                    change.consume()
+                                    activeMaskCursor = canvasPos
+                                    val nx = ((canvasPos.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                                    val ny = ((canvasPos.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                                    val rawPt = ImageEditorEngine.mapDisplayPointToRawImage(nx, ny, latestEditState, latestRotAspect)
+                                    latestOnMaskBrushPaint(lastMaskNormX, lastMaskNormY, rawPt.x, rawPt.y)
+                                    lastMaskNormX = rawPt.x
+                                    lastMaskNormY = rawPt.y
+                                }
+                                "DRAW" -> {
                                     val cur = activeStroke ?: return@detectDragGestures
                                     change.consume()
-                                    val rect = latestDisplayRect
-                                    val pos = change.position
-                                    val nx = ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f)
-                                    val ny = ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
+                                    val nx = ((canvasPos.x - rect.left) / rect.width).coerceIn(0f, 1f)
+                                    val ny = ((canvasPos.y - rect.top) / rect.height).coerceIn(0f, 1f)
                                     val pt = NormalizedPoint(nx, ny)
+                                    val minStep = (0.003f / vp.scale.coerceAtLeast(1f)).coerceAtLeast(0.0005f)
                                     activeStroke = when (cur.tool) {
                                         DrawToolType.ARROW, DrawToolType.RECTANGLE, DrawToolType.OVAL -> {
                                             cur.copy(points = listOf(cur.points.first(), pt))
                                         }
                                         else -> {
                                             val last = cur.points.lastOrNull()
-                                            if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= 0.003f) {
+                                            if (last == null || hypot(pt.x - last.x, pt.y - last.y) >= minStep) {
                                                 cur.copy(points = cur.points + pt)
                                             } else cur
                                         }
                                     }
                                 }
-                            )
+                            }
                         }
-                    }
-                    .pointerInput(activeTab) {
-                        if (activeTab == ImageEditorTab.TEXT) {
-                            detectTapGestures(onTap = { onSelectText(null) })
+                    )
+                }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = { tapPos ->
+                            if (latestActiveTab == ImageEditorTab.TEXT && !latestIsPanMode) {
+                                val canvasPos = latestViewport.screenToCanvas(tapPos, latestContainerSize)
+                                val hitItem = latestEditState.textItems.asReversed().firstOrNull { item ->
+                                    textBoxRects[item.id]?.contains(canvasPos) == true
+                                }
+                                when {
+                                    hitItem == null -> latestOnSelectText(null)
+                                    hitItem.id == latestSelectedTextId -> latestOnEditTextRequested(hitItem)
+                                    else -> latestOnSelectText(hitItem.id)
+                                }
+                            }
+                        },
+                        onDoubleTap = { tapPos ->
+                            val tab = latestActiveTab
+                            if (tab == ImageEditorTab.TEXT && !latestIsPanMode) {
+                                val canvasPos = latestViewport.screenToCanvas(tapPos, latestContainerSize)
+                                val hitItem = latestEditState.textItems.asReversed().firstOrNull { item ->
+                                    textBoxRects[item.id]?.contains(canvasPos) == true
+                                }
+                                if (hitItem != null) {
+                                    latestOnSelectText(hitItem.id)
+                                    latestOnEditTextRequested(hitItem)
+                                    return@detectTapGestures
+                                }
+                            }
+                            if (!latestGesturesEnabled) return@detectTapGestures
+                            val allowDoubleTap = !latestIsPanMode && (
+                                tab == ImageEditorTab.FILTERS ||
+                                    tab == ImageEditorTab.ADJUST ||
+                                    tab == ImageEditorTab.CROP ||
+                                    (tab == ImageEditorTab.CUTOUT && latestMaskBrushMode == MaskBrushMode.NONE)
+                                )
+                            if (allowDoubleTap || latestIsPanMode) {
+                                viewport = latestViewport.toggleDoubleTap(tapPos, latestContainerSize)
+                            }
                         }
+                    )
+                }
+        ) {
+            // Unified GPU-transformed stage containing photo, crop frame, strokes, and text overlays.
+            // Temporarily display original at IDENTITY when comparing across a crop or quarter-rotation.
+            val stageViewport = if (isComparingOriginal &&
+                (!editState.cropRect.isFull || editState.rotationQuarterTurns % 4 != 0)
+            ) {
+                ImageEditorViewport.IDENTITY
+            } else {
+                viewport
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = stageViewport.scale
+                        scaleY = stageViewport.scale
+                        translationX = stageViewport.panX
+                        translationY = stageViewport.panY
                     }
+            ) {
+            // Main GPU-accelerated photo + overlays Canvas (all touch routing lives on outer Box in screen space)
+            Canvas(
+                modifier = Modifier.fillMaxSize()
             ) {
                 // Clip strictly to the active display rectangle
                 withTransform({
@@ -446,7 +874,7 @@ internal fun ImageEditorCanvas(
 
                 // Crop overlay frame & handles when on Crop tab
                 if (activeTab == ImageEditorTab.CROP && !isComparingOriginal) {
-                    drawCropOverlay(displayRect, editState.cropRect.clamped())
+                    drawCropOverlay(displayRect, editState.cropRect.clamped(), viewport.scale)
                 }
 
                 // Live brush cursor ring while painting Erase/Restore mask strokes
@@ -463,7 +891,7 @@ internal fun ImageEditorCanvas(
                         color = ringColor,
                         radius = radiusPx,
                         center = cursor,
-                        style = Stroke(width = 2.dp.toPx())
+                        style = Stroke(width = 2.dp.toPx() / viewport.scale.coerceAtLeast(1f))
                     )
                 }
             }
@@ -479,7 +907,6 @@ internal fun ImageEditorCanvas(
                 editState.textItems.forEach { item ->
                     val isSelected = activeTab == ImageEditorTab.TEXT && item.id == selectedTextId
                     val latestItem by rememberUpdatedState(item)
-                    var measuredSize by remember(item.id) { mutableStateOf(IntSize.Zero) }
                     val fontSp = with(density) { (item.sizeFraction * minDimPx).coerceAtLeast(14f).toSp() }
                     val itemColor = Color(item.colorArgb)
                     val isLightText = itemColor.luminance() > 0.45f
@@ -495,7 +922,7 @@ internal fun ImageEditorCanvas(
                                 // Measure unbounded relative to the image frame width so long captions never wrap/clip weirdly,
                                 // then place the box centered identically to ImageEditorEngine.drawTextOverlayOnCanvas (#41).
                                 val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                                measuredSize = IntSize(placeable.width, placeable.height)
+                                val measured = IntSize(placeable.width, placeable.height)
                                 val clampedX = ImageEditorEngine.clampTextOverlayCenter(
                                     latestItem.x,
                                     placeable.width.toFloat(),
@@ -508,89 +935,26 @@ internal fun ImageEditorCanvas(
                                 )
                                 val topLeftX = (textFrame.left + clampedX * textFrame.width - placeable.width * 0.5f).roundToInt()
                                 val topLeftY = (textFrame.top + clampedY * textFrame.height - placeable.height * 0.5f).roundToInt()
+                                textBoxSizes[latestItem.id] = measured
+                                textBoxRects[latestItem.id] = Rect(
+                                    left = topLeftX.toFloat(),
+                                    top = topLeftY.toFloat(),
+                                    right = (topLeftX + placeable.width).toFloat(),
+                                    bottom = (topLeftY + placeable.height).toFloat()
+                                )
                                 layout(constraints.maxWidth, constraints.maxHeight) {
                                     placeable.place(topLeftX, topLeftY)
                                 }
                             }
-                            .clipToBounds()
-                            .then(
-                                if (activeTab == ImageEditorTab.TEXT) {
-                                    Modifier
-                                        .pointerInput(item.id, textFrame) {
-                                            detectTapGestures(
-                                                onTap = {
-                                                    if (isSelected) {
-                                                        onEditTextRequested(latestItem)
-                                                    } else {
-                                                        onSelectText(latestItem.id)
-                                                    }
-                                                },
-                                                onDoubleTap = {
-                                                    onSelectText(latestItem.id)
-                                                    onEditTextRequested(latestItem)
-                                                }
-                                            )
-                                        }
-                                        .pointerInput(item.id, textFrame) {
-                                            var startX = 0.5f
-                                            var startY = 0.5f
-                                            var totalDrag = Offset.Zero
-                                            detectDragGestures(
-                                                onDragStart = {
-                                                    onSelectText(latestItem.id)
-                                                    startX = ImageEditorEngine.clampTextOverlayCenter(
-                                                        latestItem.x,
-                                                        measuredSize.width.toFloat(),
-                                                        textFrame.width
-                                                    )
-                                                    startY = ImageEditorEngine.clampTextOverlayCenter(
-                                                        latestItem.y,
-                                                        measuredSize.height.toFloat(),
-                                                        textFrame.height
-                                                    )
-                                                    totalDrag = Offset.Zero
-                                                },
-                                                onDragEnd = {
-                                                    val finalX = ImageEditorEngine.clampTextOverlayCenter(
-                                                        startX + totalDrag.x / textFrame.width.coerceAtLeast(1f),
-                                                        measuredSize.width.toFloat(),
-                                                        textFrame.width
-                                                    )
-                                                    val finalY = ImageEditorEngine.clampTextOverlayCenter(
-                                                        startY + totalDrag.y / textFrame.height.coerceAtLeast(1f),
-                                                        measuredSize.height.toFloat(),
-                                                        textFrame.height
-                                                    )
-                                                    totalDrag = Offset.Zero
-                                                    onMoveTextCommit(latestItem.id, finalX, finalY)
-                                                },
-                                                onDragCancel = { totalDrag = Offset.Zero },
-                                                onDrag = { change, amount ->
-                                                    change.consume()
-                                                    totalDrag += amount
-                                                    val liveX = ImageEditorEngine.clampTextOverlayCenter(
-                                                        startX + totalDrag.x / textFrame.width.coerceAtLeast(1f),
-                                                        measuredSize.width.toFloat(),
-                                                        textFrame.width
-                                                    )
-                                                    val liveY = ImageEditorEngine.clampTextOverlayCenter(
-                                                        startY + totalDrag.y / textFrame.height.coerceAtLeast(1f),
-                                                        measuredSize.height.toFloat(),
-                                                        textFrame.height
-                                                    )
-                                                    onMoveTextLive(latestItem.id, liveX, liveY)
-                                                }
-                                            )
-                                        }
-                                } else {
-                                    Modifier
-                                }
-                            )
                             .clip(RoundedCornerShape(8.dp))
                             .background(bgColor)
                             .then(
                                 if (isSelected) {
-                                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                                    Modifier.border(
+                                        1.5.dp / viewport.scale.coerceAtLeast(1f),
+                                        MaterialTheme.colorScheme.primary,
+                                        RoundedCornerShape(8.dp)
+                                    )
                                 } else {
                                     Modifier
                                 }
@@ -605,6 +969,97 @@ internal fun ImageEditorCanvas(
                             fontWeight = if (item.isBold) FontWeight.Bold else FontWeight.Normal,
                             textAlign = TextAlign.Center
                         )
+                    }
+                }
+            }
+            } // End unified GPU-transformed stage
+
+            // Screen-space Zoom Indicator, Fit/Reset button, and Hand/Pan toggle (#62)
+            // Outer touch boxes enforce >= 48dp touch targets and 12dp spacing to prevent accidental zoom resets.
+            if (viewport.isZoomed) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (showPanToggle) {
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { isPanMode = !isPanMode }
+                                .testTag("editor_pan_toggle_button"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (isPanMode) MaterialTheme.colorScheme.primary
+                                        else Color.Black.copy(alpha = 0.78f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isPanMode) MaterialTheme.colorScheme.primary
+                                        else Color.White.copy(alpha = 0.28f),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PanTool,
+                                    contentDescription = if (isPanMode) "Switch back to tool" else "Pan canvas",
+                                    tint = if (isPanMode) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = if (isPanMode) "Panning" else "Pan",
+                                    color = if (isPanMode) MaterialTheme.colorScheme.onPrimary else Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                viewport = ImageEditorViewport.IDENTITY
+                                isPanMode = false
+                            }
+                            .testTag("editor_zoom_reset_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FitScreen,
+                                contentDescription = "Reset zoom to fit",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = String.format(java.util.Locale.US, "%.1f×", viewport.scale),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("editor_zoom_level_label")
+                            )
+                        }
                     }
                 }
             }
@@ -793,9 +1248,10 @@ private fun DrawScope.drawComposeStroke(stroke: DrawStroke, frame: Rect) {
     }
 }
 
-private fun DrawScope.drawCropOverlay(imageRect: Rect, crop: NormalizedCropRect) {
+private fun DrawScope.drawCropOverlay(imageRect: Rect, crop: NormalizedCropRect, viewportScale: Float = 1f) {
     val sub = cropSubRect(imageRect, crop)
     val scrim = Color.Black.copy(alpha = 0.62f)
+    val invScale = (1f / viewportScale.coerceAtLeast(1f))
 
     // 4 scrim bands outside the crop box
     drawRect(scrim, topLeft = imageRect.topLeft, size = Size(imageRect.width, (sub.top - imageRect.top).coerceAtLeast(0f)))
@@ -808,8 +1264,8 @@ private fun DrawScope.drawCropOverlay(imageRect: Rect, crop: NormalizedCropRect)
     for (i in 1..2) {
         val x = sub.left + sub.width * (i / 3f)
         val y = sub.top + sub.height * (i / 3f)
-        drawLine(gridColor, Offset(x, sub.top), Offset(x, sub.bottom), strokeWidth = 1.dp.toPx())
-        drawLine(gridColor, Offset(sub.left, y), Offset(sub.right, y), strokeWidth = 1.dp.toPx())
+        drawLine(gridColor, Offset(x, sub.top), Offset(x, sub.bottom), strokeWidth = 1.dp.toPx() * invScale)
+        drawLine(gridColor, Offset(sub.left, y), Offset(sub.right, y), strokeWidth = 1.dp.toPx() * invScale)
     }
 
     // Crisp outer border
@@ -817,12 +1273,12 @@ private fun DrawScope.drawCropOverlay(imageRect: Rect, crop: NormalizedCropRect)
         color = Color.White.copy(alpha = 0.9f),
         topLeft = sub.topLeft,
         size = sub.size,
-        style = Stroke(width = 1.5.dp.toPx())
+        style = Stroke(width = 1.5.dp.toPx() * invScale)
     )
 
     // Bold corner L-brackets
-    val arm = min(22.dp.toPx(), min(sub.width, sub.height) * 0.35f)
-    val thick = 3.5.dp.toPx()
+    val arm = min(22.dp.toPx() * invScale, min(sub.width, sub.height) * 0.35f)
+    val thick = 3.5.dp.toPx() * invScale
     val cornerColor = Color.White
     // Top-left
     drawLine(cornerColor, Offset(sub.left, sub.top), Offset(sub.left + arm, sub.top), thick, StrokeCap.Square)
@@ -838,9 +1294,15 @@ private fun DrawScope.drawCropOverlay(imageRect: Rect, crop: NormalizedCropRect)
     drawLine(cornerColor, Offset(sub.right, sub.bottom), Offset(sub.right, sub.bottom - arm), thick, StrokeCap.Square)
 }
 
-private fun hitTestCropHandle(pos: Offset, imageRect: Rect, crop: NormalizedCropRect): CropDragHandle {
+private fun hitTestCropHandle(
+    pos: Offset,
+    imageRect: Rect,
+    crop: NormalizedCropRect,
+    viewportScale: Float = 1f,
+    baseTolerancePx: Float = 48f
+): CropDragHandle {
     val sub = cropSubRect(imageRect, crop)
-    val tol = 44f
+    val tol = baseTolerancePx / viewportScale.coerceAtLeast(1f)
     fun near(a: Offset, b: Offset): Boolean = hypot(a.x - b.x, a.y - b.y) <= tol
 
     return when {

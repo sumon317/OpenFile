@@ -310,9 +310,14 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                     modifier = Modifier
                         .width(88.dp)
                         .fillMaxHeight()
-                        .verticalScroll(rememberScrollState())
                         .testTag("adaptive_navigation_rail")
                 ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                     railDestinations.forEach { dest ->
                         val selected = currentDest == dest
                         NavigationRailItem(
@@ -335,6 +340,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                             },
                             modifier = Modifier.testTag(dest.testTag)
                         )
+                    }
                     }
                 }
                 Box(modifier = Modifier.weight(1f)) {
@@ -413,10 +419,13 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .verticalScroll(rememberScrollState())
-                            .testTag("navigation_drawer_sheet")
+                        modifier = Modifier.testTag("navigation_drawer_sheet")
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                        ) {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                             shape = RoundedCornerShape(18.dp),
@@ -493,6 +502,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                                     )
                                 }
                             Spacer(modifier = Modifier.height(6.dp))
+                        }
                         }
                     }
                 }

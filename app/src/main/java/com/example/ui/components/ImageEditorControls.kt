@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,6 +80,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -219,17 +221,20 @@ internal fun CropToolTray(
                 onClick = onRotateRight,
                 testTag = "editor_rotate_right"
             )
+            val quarterSwapped = ((editState.rotationQuarterTurns % 2) + 2) % 2 == 1
+            val isScreenFlipH = if (quarterSwapped) editState.flipVertical else editState.flipHorizontal
+            val isScreenFlipV = if (quarterSwapped) editState.flipHorizontal else editState.flipVertical
             CompactToolAction(
                 icon = Icons.Filled.Flip,
                 label = "Flip H",
-                active = editState.flipHorizontal,
+                active = isScreenFlipH,
                 onClick = onFlipHorizontal,
                 testTag = "editor_flip_h"
             )
             CompactToolAction(
                 icon = Icons.Filled.Flip,
                 label = "Flip V",
-                active = editState.flipVertical,
+                active = isScreenFlipV,
                 iconRotation = 90f,
                 onClick = onFlipVertical,
                 testTag = "editor_flip_v"
@@ -500,37 +505,54 @@ internal fun DrawToolTray(
             .testTag("editor_tray_draw"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // Draw tools row
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp)
-        ) {
-            items(DrawToolType.entries) { tool ->
-                val selected = tool == activeTool
-                val icon = when (tool) {
-                    DrawToolType.PEN -> Icons.Filled.Brush
-                    DrawToolType.HIGHLIGHTER -> Icons.Filled.BorderColor
-                    DrawToolType.ARROW -> Icons.AutoMirrored.Filled.TrendingFlat
-                    DrawToolType.RECTANGLE -> Icons.Filled.CropSquare
-                    DrawToolType.OVAL -> Icons.Filled.Circle
-                    DrawToolType.PIXELATE -> Icons.Filled.BlurOn
-                    DrawToolType.HEAL -> Icons.Filled.AutoFixHigh
+        // Draw tools row with subtle right-edge fade hint when scrollable
+        val drawRowState = rememberLazyListState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            LazyRow(
+                state = drawRowState,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 24.dp)
+            ) {
+                items(DrawToolType.entries) { tool ->
+                    val selected = tool == activeTool
+                    val icon = when (tool) {
+                        DrawToolType.PEN -> Icons.Filled.Brush
+                        DrawToolType.HIGHLIGHTER -> Icons.Filled.BorderColor
+                        DrawToolType.ARROW -> Icons.AutoMirrored.Filled.TrendingFlat
+                        DrawToolType.RECTANGLE -> Icons.Filled.CropSquare
+                        DrawToolType.OVAL -> Icons.Filled.Circle
+                        DrawToolType.PIXELATE -> Icons.Filled.BlurOn
+                        DrawToolType.HEAL -> Icons.Filled.AutoFixHigh
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectTool(tool) },
+                        label = { Text(tool.label, style = MaterialTheme.typography.labelMedium) },
+                        leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = Color(0xFF1F232D),
+                            labelColor = Color(0xFFD0D6E2),
+                            iconColor = Color(0xFFD0D6E2),
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        border = null,
+                        modifier = Modifier.testTag("editor_draw_${tool.name.lowercase()}")
+                    )
                 }
-                FilterChip(
-                    selected = selected,
-                    onClick = { onSelectTool(tool) },
-                    label = { Text(tool.label, style = MaterialTheme.typography.labelMedium) },
-                    leadingIcon = { Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        containerColor = Color(0xFF1F232D),
-                        labelColor = Color(0xFFD0D6E2),
-                        iconColor = Color(0xFFD0D6E2),
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    border = null,
-                    modifier = Modifier.testTag("editor_draw_${tool.name.lowercase()}")
+            }
+            if (drawRowState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(24.dp)
+                        .height(40.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color.Transparent, Color(0xFF151820))
+                            )
+                        )
                 )
             }
         }

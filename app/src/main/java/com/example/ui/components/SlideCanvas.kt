@@ -45,8 +45,12 @@ object SlideMediaCache {
 
     private val lruCache = object : LruCache<String, Bitmap>(cacheSize) {
         override fun sizeOf(key: String, bitmap: Bitmap): Int {
-            return bitmap.byteCount / 1024
+            return (bitmap.byteCount / 1024).coerceAtLeast(1)
         }
+    }
+
+    fun clear() = synchronized(this) {
+        lruCache.evictAll()
     }
 
     fun getOrDecode(zipFile: File, entryPath: String, targetWidth: Int, targetHeight: Int): Bitmap? {

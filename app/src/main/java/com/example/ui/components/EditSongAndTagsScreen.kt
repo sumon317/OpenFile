@@ -447,6 +447,9 @@ fun EditSongAndTagsScreen(
                                 }
                             }
 
+                            val canChangeCover = isWritableMp3 && !isSaving
+                            val canExportCover = effectiveCoverBytes != null && !isSaving
+                            val canDeleteCover = isWritableMp3 && effectiveCoverBytes != null && !isSaving
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -455,14 +458,24 @@ fun EditSongAndTagsScreen(
                                     onClick = {
                                         imagePicker.launch(arrayOf("image/png", "image/jpeg", "image/webp"))
                                     },
-                                    enabled = isWritableMp3 && !isSaving,
-                                    border = BorderStroke(1.dp, borderColor),
+                                    enabled = canChangeCover,
+                                    border = BorderStroke(1.dp, if (canChangeCover) borderColor else borderColor.copy(alpha = 0.4f)),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f).testTag("edit_tags_change_cover")
                                 ) {
-                                    Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
+                                    Icon(
+                                        Icons.Filled.Image,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (canChangeCover) accentColor else fgMuted.copy(alpha = 0.38f)
+                                    )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Change", color = fgPrimary, maxLines = 1, softWrap = false)
+                                    Text(
+                                        "Change",
+                                        color = if (canChangeCover) fgPrimary else fgMuted.copy(alpha = 0.42f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -486,29 +499,59 @@ fun EditSongAndTagsScreen(
                                             }
                                         }
                                     },
-                                    enabled = effectiveCoverBytes != null && !isSaving,
-                                    border = BorderStroke(1.dp, borderColor),
+                                    enabled = canExportCover,
+                                    border = BorderStroke(1.dp, if (canExportCover) borderColor else borderColor.copy(alpha = 0.4f)),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f).testTag("edit_tags_export_cover")
                                 ) {
-                                    Icon(Icons.Filled.Download, contentDescription = null, modifier = Modifier.size(16.dp), tint = accentColor)
+                                    Icon(
+                                        Icons.Filled.Download,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (canExportCover) accentColor else fgMuted.copy(alpha = 0.38f)
+                                    )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Export", color = fgPrimary, maxLines = 1, softWrap = false)
+                                    Text(
+                                        "Export",
+                                        color = if (canExportCover) fgPrimary else fgMuted.copy(alpha = 0.42f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = { showDeleteCoverConfirm = true },
-                                    enabled = isWritableMp3 && effectiveCoverBytes != null && !isSaving,
-                                    border = BorderStroke(1.dp, Color(0xFFEF5350).copy(alpha = 0.45f)),
+                                    enabled = canDeleteCover,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (canDeleteCover) Color(0xFFEF5350).copy(alpha = 0.45f)
+                                        else fgMuted.copy(alpha = 0.22f)
+                                    ),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f).testTag("edit_tags_delete_cover")
                                 ) {
-                                    Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFEF5350))
+                                    Icon(
+                                        Icons.Filled.DeleteOutline,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (canDeleteCover) Color(0xFFEF5350) else fgMuted.copy(alpha = 0.38f)
+                                    )
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Delete", color = Color(0xFFEF5350), maxLines = 1, softWrap = false)
+                                    Text(
+                                        "Delete",
+                                        color = if (canDeleteCover) Color(0xFFEF5350) else fgMuted.copy(alpha = 0.42f),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                             Text(
-                                text = "PNG preferred (JPEG/WebP supported) • Square crop applied before saving",
+                                text = if (isWritableMp3) {
+                                    "PNG preferred (JPEG/WebP supported) • Square crop applied before saving"
+                                } else if (effectiveCoverBytes != null) {
+                                    "Read-only format — you can inspect or export the embedded cover art"
+                                } else {
+                                    "Read-only format — no embedded cover art available to export"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = fgMuted,
                                 textAlign = TextAlign.Center
@@ -632,7 +675,9 @@ fun EditSongAndTagsScreen(
                         enabled = isWritableMp3 && isDirty && !isSaving,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = accentColor,
-                            contentColor = Color(0xFF1A120A)
+                            contentColor = Color(0xFF1A120A),
+                            disabledContainerColor = accentColor.copy(alpha = 0.28f),
+                            disabledContentColor = fgPrimary.copy(alpha = 0.68f)
                         ),
                         modifier = Modifier.weight(1f).height(48.dp).testTag("edit_tags_save_button")
                     ) {

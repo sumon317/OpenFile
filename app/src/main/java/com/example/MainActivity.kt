@@ -377,10 +377,14 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) {
             runCatching { Coil.imageLoader(applicationContext).memoryCache?.clear() }
+            runCatching { com.example.ui.components.PdfPageCache.clear() }
+            runCatching { com.example.ui.components.SlideMediaCache.clear() }
+            runCatching { com.example.ui.components.MediaThumbnailCache.clear() }
+            runCatching { com.example.ui.components.AppIconCache.clear() }
         }
         // TRIM_MEMORY_COMPLETE (or above) is delivered when the app is in the background
         // and about to be reclaimed - prune stale caches without wiping Coil or active sessions.

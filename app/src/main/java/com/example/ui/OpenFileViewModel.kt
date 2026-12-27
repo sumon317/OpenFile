@@ -240,6 +240,7 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     // Persistent scroll positions per directory / category / screen key
     private val scrollPositions = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
+    private val lastKnownReadingProgress = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, Int>>()
 
     fun saveScrollPosition(key: String, index: Int, offset: Int) {
         if (index >= 0) {
@@ -5974,6 +5975,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                 showStatus("Removed '${item.displayName}' from Reading List")
             } else {
                 val extLower = item.extension.ifBlank { item.displayName.substringAfterLast('.', "") }.lowercase()
+                val known = lastKnownReadingProgress[item.uriOrPath]
+                val totalPages = known?.second?.coerceAtLeast(0) ?: 0
+                val lastPage = if (totalPages > 0) (known?.first ?: 1).coerceIn(1, totalPages) else 0
+                val pct = if (totalPages > 0) ((lastPage.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100) else 0
+                val completed = totalPages > 0 && pct >= 100
                 dao.insertReadingItem(
                     ReadingItemEntity(
                         title = item.displayName,
@@ -5981,7 +5987,11 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
                         uriOrPath = item.uriOrPath,
                         extension = extLower,
                         mimeType = item.mimeType,
-                        sizeBytes = item.sizeBytes
+                        sizeBytes = item.sizeBytes,
+                        lastPage = lastPage,
+                        totalPages = totalPages,
+                        progressPercent = if (completed) 100 else pct,
+                        isCompleted = completed
                     )
                 )
                 showStatus("Added '${item.displayName}' to Reading List")
@@ -6048,9 +6058,10 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
 
     fun updateReadingProgress(uriOrPath: String, currentPage: Int, totalPages: Int) {
         if (totalPages <= 0) return
+        val clampedPage = currentPage.coerceIn(1, totalPages)
+        lastKnownReadingProgress[uriOrPath] = clampedPage to totalPages
         viewModelScope.launch(Dispatchers.IO) {
             val existing = dao.getReadingItemByPath(uriOrPath) ?: return@launch
-            val clampedPage = currentPage.coerceIn(1, totalPages)
             val pct = ((clampedPage.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100)
             val completed = existing.isCompleted || pct >= 100
             dao.updateReadingProgress(
