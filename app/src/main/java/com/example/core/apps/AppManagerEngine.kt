@@ -669,6 +669,18 @@ class AppManagerEngine(
             val candidateMimes = candidateMimeTypesOverride?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }
                 ?: buildList {
                     add(normalizedMime)
+                    if (com.example.core.media.isPlaylistFile(displayName.substringAfterLast('.', ""), normalizedMime)) {
+                        listOf(
+                            "audio/x-mpegurl",
+                            "audio/mpegurl",
+                            "application/vnd.apple.mpegurl",
+                            "application/x-mpegurl"
+                        ).forEach { playlistMime ->
+                            if (none { it.equals(playlistMime, ignoreCase = true) }) {
+                                add(playlistMime)
+                            }
+                        }
+                    }
                     val wildcard = when {
                         normalizedMime.startsWith("video/", ignoreCase = true) -> "video/*"
                         normalizedMime.startsWith("audio/", ignoreCase = true) -> "audio/*"
@@ -735,6 +747,38 @@ class AppManagerEngine(
             }
 
             if (!forceChooser) {
+                if (excludeSelf && externalMatches.size == 1) {
+                    val ai = externalMatches.first().activityInfo
+                    if (ai != null && !ai.packageName.isNullOrBlank() && !ai.name.isNullOrBlank()) {
+                        baseIntent.component = ComponentName(ai.packageName, ai.name)
+                        return baseIntent
+                    }
+                }
+                if (excludeSelf && externalMatches.size > 1) {
+                    val defaultResolved = runCatching {
+                        pm.resolveActivity(baseIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    }.getOrNull()?.activityInfo?.packageName
+                    val isExternalDefault = !defaultResolved.isNullOrBlank() &&
+                        defaultResolved != context.packageName &&
+                        defaultResolved != "android"
+                    if (isExternalDefault) {
+                        return baseIntent
+                    }
+                    // Wrap in chooser so EXTRA_EXCLUDE_COMPONENTS keeps OpenFile out of its own
+                    // disambiguation sheet (otherwise selecting OpenFile triggers self-FileProvider block).
+                    return Intent.createChooser(baseIntent, "Open $displayName").apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        if (context !is android.app.Activity) {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            putExtra(
+                                Intent.EXTRA_EXCLUDE_COMPONENTS,
+                                arrayOf(ComponentName(context.packageName, "com.example.MainActivity"))
+                            )
+                        }
+                    }
+                }
                 return baseIntent
             }
 
