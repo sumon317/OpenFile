@@ -99,6 +99,14 @@ enum class AppIconOption(
         aliasClassName = "com.example.LauncherClassic",
         previewDrawableRes = R.drawable.app_icon_classic,
         accentHex = 0xFFF59E0B
+    ),
+    BORDERLESS_CUTOUT(
+        label = "Borderless Cutout",
+        subtitle = "Transparent backdrop (launcher mask limits apply)",
+        badge = "Cutout",
+        aliasClassName = "com.example.LauncherCutout",
+        previewDrawableRes = R.drawable.app_icon_cutout,
+        accentHex = 0xFFF59E0B
     );
 
     companion object {

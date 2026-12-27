@@ -2,7 +2,9 @@ package com.example.ui
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.AudioFile
@@ -170,6 +172,14 @@ enum class OpenFileDestination(
         selectedIcon = Icons.Filled.Favorite,
         unselectedIcon = Icons.Filled.FavoriteBorder,
         testTag = "nav_bookmarks"
+    ),
+    READING(
+        route = "reading",
+        title = "Reading",
+        section = DrawerSection.OVERVIEW,
+        selectedIcon = androidx.compose.material.icons.Icons.AutoMirrored.Filled.MenuBook,
+        unselectedIcon = androidx.compose.material.icons.Icons.AutoMirrored.Outlined.MenuBook,
+        testTag = "nav_reading"
     ),
     TRASH(
         route = "trash",

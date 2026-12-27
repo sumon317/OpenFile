@@ -95,6 +95,7 @@ fun MiniPlayer(
     val duration by controller.durationState.collectAsStateWithLifecycle()
     val currentFile by controller.currentFileState.collectAsStateWithLifecycle()
     val playbackError by controller.playbackErrorState.collectAsStateWithLifecycle()
+    val metadataRevision by controller.metadataRevisionState.collectAsStateWithLifecycle()
 
     var artworkBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
     var trackTitle by remember { mutableStateOf<String?>(null) }
@@ -103,8 +104,8 @@ fun MiniPlayer(
 
     val progress = if (duration > 0) (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f) else 0f
 
-    // Load artwork, title, and artist metadata asynchronously
-    LaunchedEffect(currentFile?.uriOrPath) {
+    // Load artwork, title, and artist metadata asynchronously (refreshes when tags change #59)
+    LaunchedEffect(currentFile?.uriOrPath, metadataRevision) {
         val file = currentFile
         if (file != null) {
             val (bitmap, title, artist) = withContext(Dispatchers.IO) {

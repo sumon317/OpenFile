@@ -115,6 +115,7 @@ import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
@@ -394,6 +395,13 @@ private object AudioTrackInfoCache {
     fun get(file: FileReference): AudioTrackInfo? = synchronized(this) { cache.get(key(file)) }
 
     fun put(file: FileReference, info: AudioTrackInfo) = synchronized(this) { cache.put(key(file), info) }
+
+    fun invalidateContaining(uriOrPath: String) = synchronized(this) {
+        val prefix = "$uriOrPath|"
+        cache.snapshot().keys
+            .filter { it.startsWith(prefix) }
+            .forEach { cache.remove(it) }
+    }
 }
 
 private fun extractAudioTrackInfo(context: Context, file: FileReference): AudioTrackInfo {
@@ -710,11 +718,12 @@ fun AudioPlayerPreview(
     }
 
     val initialSameTrackLoaded = remember(file.uriOrPath) { MediaPlaybackStateHolder.isSameTrackLoaded(file) }
+    var metadataRefreshNonce by remember(file.uriOrPath) { mutableIntStateOf(0) }
     var trackInfo by remember(file.uriOrPath) { mutableStateOf<AudioTrackInfo?>(AudioTrackInfoCache.get(file)) }
 
     // Issue #15: Optional blurred cover-art backdrop & dynamic accent colors derived from artwork
-    val coverEffectKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
-        "cover_fx:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}"
+    val coverEffectKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes, metadataRefreshNonce) {
+        "cover_fx:${file.uriOrPath}:${file.lastModifiedEpochMs}:${file.sizeBytes}:$metadataRefreshNonce"
     }
     var dynamicCoverPalette by remember(coverEffectKey, musicSettings.blurredCoverBackdrop) {
         mutableStateOf<CoverArtPalette?>(null)
@@ -913,7 +922,7 @@ fun AudioPlayerPreview(
     var showVolumeDialog by remember { mutableStateOf(false) }
     var showSpeedDialog by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
-    var showAudioDetailsDialog by remember { mutableStateOf(false) }
+    var showEditTagsScreen by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
 
     // God-Level Audio Studio: Equalizer, Synchronized Lyrics & A-B Repeat Loop
@@ -1232,8 +1241,8 @@ fun AudioPlayerPreview(
         }
     }
 
-    // Load track metadata off main thread
-    LaunchedEffect(file.uriOrPath) {
+    // Load track metadata off main thread (reloads after Edit Song & Tags saves #59)
+    LaunchedEffect(file.uriOrPath, metadataRefreshNonce) {
         val info = withContext(Dispatchers.IO) {
             extractAudioTrackInfo(context, file)
         }
@@ -1414,6 +1423,17 @@ fun AudioPlayerPreview(
                         )
                     }
                 }
+                // One-tap Equalizer & DSP button directly beside Cast (#59)
+                IconButton(
+                    onClick = { showEqualizerSheet = true },
+                    modifier = Modifier.testTag("audio_header_equalizer")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GraphicEq,
+                        contentDescription = "Equalizer",
+                        tint = apFg
+                    )
+                }
                 CastToTvButton(
                     file = file,
                     tint = apFg,
@@ -1463,14 +1483,6 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Studio Equalizer & DSP", color = apOverlayFg) },
-                            leadingIcon = { Icon(Icons.Filled.GraphicEq, contentDescription = null, tint = apMenuAccent) },
-                            onClick = {
-                                showMoreMenu = false
-                                showEqualizerSheet = true
-                            }
-                        )
-                        DropdownMenuItem(
                             text = { Text("Synchronized Lyrics (.lrc)", color = apOverlayFg) },
                             leadingIcon = { Icon(Icons.Filled.Lyrics, contentDescription = null, tint = apMenuAccent) },
                             onClick = {
@@ -1506,12 +1518,13 @@ fun AudioPlayerPreview(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Audio Details & Tags", color = apOverlayFg) },
-                            leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, tint = apMenuIconMuted) },
+                            text = { Text("Edit Song & Tags", color = apOverlayFg) },
+                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null, tint = apMenuAccent) },
                             onClick = {
                                 showMoreMenu = false
-                                showAudioDetailsDialog = true
-                            }
+                                showEditTagsScreen = true
+                            },
+                            modifier = Modifier.testTag("audio_menu_edit_tags")
                         )
                         DropdownMenuItem(
                             text = { Text(if (isAbLoopActive || abPointA != null || abPointB != null) "Disable A-B Loop" else "Enable A-B Repeat Loop", color = apOverlayFg) },
@@ -1572,12 +1585,13 @@ fun AudioPlayerPreview(
                         }
                         if (onOpenProperties != null) {
                             DropdownMenuItem(
-                                text = { Text("Properties", color = apOverlayFg) },
+                                text = { Text("Details & Properties", color = apOverlayFg) },
                                 leadingIcon = { Icon(Icons.Filled.Info, contentDescription = null, tint = apMenuIconMuted) },
                                 onClick = {
                                     showMoreMenu = false
                                     onOpenProperties(file)
-                                }
+                                },
+                                modifier = Modifier.testTag("audio_menu_properties")
                             )
                         }
                         if (onOpenExternal != null) {
@@ -3073,49 +3087,25 @@ fun AudioPlayerPreview(
         )
     }
 
-    // --- Audio Details & ID3 Tag Inspector Dialog ---
-    if (showAudioDetailsDialog) {
-        AlertDialog(
-            onDismissRequest = { showAudioDetailsDialog = false },
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.Info, contentDescription = null, tint = apDialogAccent, modifier = Modifier.padding(end = 8.dp))
-                    Text("Track Information", color = apOverlayFg, fontWeight = FontWeight.Bold)
-                }
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    val details = listOfNotNull(
-                        "Title" to (trackInfo?.title ?: file.displayName),
-                        "Artist" to (trackInfo?.artist ?: "Unknown"),
-                        trackInfo?.album?.takeIf { it.isNotBlank() }?.let { "Album" to it },
-                        trackInfo?.genre?.takeIf { it.isNotBlank() }?.let { "Genre" to it },
-                        trackInfo?.year?.takeIf { it.isNotBlank() }?.let { "Year" to it },
-                        trackInfo?.composer?.takeIf { it.isNotBlank() }?.let { "Composer" to it },
-                        "Technical Specs" to (techSpecsText.ifBlank { file.extension.uppercase() }),
-                        "Duration" to formatMediaDuration(durationMs),
-                        "File Size" to file.formattedSize,
-                        "File Path" to file.uriOrPath
-                    )
-                    details.forEach { (label, value) ->
-                        Column {
-                            Text(label, style = MaterialTheme.typography.labelSmall, color = apOverlayMuted)
-                            Text(value, style = MaterialTheme.typography.bodyMedium, color = apOverlayFg)
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAudioDetailsDialog = false }) {
-                    Text("Close", color = apDialogAccent)
-                }
-            },
-            containerColor = apDialogBg
+    // --- Edit Song & Tags Screen (#59) ---
+    if (showEditTagsScreen) {
+        EditSongAndTagsScreen(
+            file = file,
+            initialTitle = trackInfo?.title?.takeIf { it.isNotBlank() } ?: file.displayName.substringBeforeLast('.'),
+            initialArtist = trackInfo?.artist?.takeIf { it != "Unknown Artist" }.orEmpty(),
+            initialAlbum = trackInfo?.album.orEmpty(),
+            accentColor = themeAccent,
+            onDismiss = { showEditTagsScreen = false },
+            onSaved = { msg ->
+                showEditTagsScreen = false
+                AudioTrackInfoCache.invalidateContaining(file.uriOrPath)
+                MediaThumbnailCache.invalidateContaining(file.uriOrPath)
+                CoverArtThemeEngine.invalidateContaining(file.uriOrPath)
+                metadataRefreshNonce++
+                MediaPlaybackStateHolder.notifyMetadataChanged()
+                sendAudioServiceCommand(context, MediaPlaybackForegroundService.ACTION_REFRESH_METADATA)
+                toastMessage = msg
+            }
         )
     }
 

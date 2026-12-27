@@ -85,6 +85,8 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.ZoomOut
+import androidx.compose.material.icons.filled.Contrast
+import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -102,6 +104,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -198,6 +203,10 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Warning
 import com.example.core.dictionary.DictionaryEngine
 import com.example.core.document.DocumentOcrAndTextEngine
+import com.example.core.document.PdfChapterItem
+import com.example.core.document.PdfOutlineExtractor
+import com.example.core.document.PdfReadingThemeStore
+import com.example.core.document.PdfSmartDarkProcessor
 import com.example.core.document.DocumentWordBox
 import com.example.core.document.PageTextContent
 import com.example.core.document.TextSearchMatch
@@ -299,7 +308,8 @@ fun DocxDocumentPreview(
     onToggleImmersive: (() -> Unit)? = null,
     showSearchBar: Boolean? = null,
     onShowSearchBarChange: ((Boolean) -> Unit)? = null,
-    onSelectionActiveChange: ((Boolean) -> Unit)? = null
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null,
+    onReadingProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null
 ) {
     DocxViewer(
         file = file,
@@ -308,7 +318,8 @@ fun DocxDocumentPreview(
         onToggleImmersive = onToggleImmersive,
         showSearchBar = showSearchBar,
         onShowSearchBarChange = onShowSearchBarChange,
-        onSelectionActiveChange = onSelectionActiveChange
+        onSelectionActiveChange = onSelectionActiveChange,
+        onReadingProgressChanged = onReadingProgressChanged
     )
 }
 
@@ -1571,7 +1582,8 @@ data class PdfPageDimension(val width: Int, val height: Int) {
 enum class PdfReadingTheme(val label: String) {
     DAY("Day"),
     NIGHT("Night"),
-    SEPIA("Warm")
+    SEPIA("Warm"),
+    SMART_DARK("Smart Dark")
 }
 
 private val NightInvertColorMatrix = ColorMatrix(floatArrayOf(
@@ -1836,7 +1848,8 @@ fun PdfDocumentViewer(
     onOpenMore: (() -> Unit)? = null,
     onOpenDictionary: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
-    onReadingThemeChanged: ((PdfReadingTheme) -> Unit)? = null
+    onReadingThemeChanged: ((PdfReadingTheme) -> Unit)? = null,
+    onReadingProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -1850,9 +1863,25 @@ fun PdfDocumentViewer(
     var submittedPassword by remember(file.uriOrPath) { mutableStateOf<String?>(null) }
     var reloadNonce by remember(file.uriOrPath) { mutableIntStateOf(0) }
     var showJumpDialog by remember { mutableStateOf(false) }
-    var readingTheme by rememberSaveable { mutableStateOf(PdfReadingTheme.DAY) }
+    var showChaptersSheet by remember(file.uriOrPath) { mutableStateOf(false) }
+    var readingTheme by remember {
+        val savedName = PdfReadingThemeStore.loadThemeName(context)
+        val initial = PdfReadingTheme.entries.firstOrNull { it.name.equals(savedName, ignoreCase = true) }
+            ?: PdfReadingTheme.DAY
+        mutableStateOf(initial)
+    }
     LaunchedEffect(readingTheme) {
+        PdfReadingThemeStore.saveThemeName(context, readingTheme.name)
         onReadingThemeChanged?.invoke(readingTheme)
+    }
+    val outlineCacheKey = remember(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes) {
+        PdfOutlineExtractor.cacheKey(file.uriOrPath, file.lastModifiedEpochMs, file.sizeBytes)
+    }
+    var chapters by remember(outlineCacheKey) {
+        mutableStateOf(PdfOutlineExtractor.getCached(outlineCacheKey).orEmpty())
+    }
+    var chaptersLoaded by remember(outlineCacheKey) {
+        mutableStateOf(PdfOutlineExtractor.getCached(outlineCacheKey) != null)
     }
 
     // Page-wise zoom (PGZ ON) vs Whole-PDF zoom (PGZ OFF)
@@ -1981,6 +2010,7 @@ fun PdfDocumentViewer(
     val viewportBg = when (readingTheme) {
         PdfReadingTheme.DAY -> MaterialTheme.colorScheme.surfaceContainerLowest
         PdfReadingTheme.NIGHT -> Color(0xFF121212)
+        PdfReadingTheme.SMART_DARK -> Color(0xFF14161A)
         PdfReadingTheme.SEPIA -> Color(0xFFECE0C8)
     }
 
@@ -2029,7 +2059,7 @@ fun PdfDocumentViewer(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
                         color = when (readingTheme) {
-                            PdfReadingTheme.NIGHT -> Color.White
+                            PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color.White
                             PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
                             PdfReadingTheme.DAY -> MaterialTheme.colorScheme.onSurface
                         }
@@ -2060,7 +2090,9 @@ fun PdfDocumentViewer(
             val docSession = session!!
             val pageCount = docSession.pageCount
             val initialSavedPage = remember(file.uriOrPath, pageCount) {
-                PdfReadingPositionMemory.get(file.uriOrPath).coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                val mem = PdfReadingPositionMemory.get(file.uriOrPath)
+                val saved = if (mem > 0) mem else PdfReadingThemeStore.loadPageIndex(context, file.uriOrPath)
+                saved.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
             }
             val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialSavedPage)
             val mostVisibleIndex by remember {
@@ -2082,8 +2114,27 @@ fun PdfDocumentViewer(
             }
             val currentPage = (mostVisibleIndex + 1).coerceIn(1, pageCount)
 
-            LaunchedEffect(mostVisibleIndex, file.uriOrPath) {
+            LaunchedEffect(mostVisibleIndex, pageCount, file.uriOrPath) {
                 PdfReadingPositionMemory.put(file.uriOrPath, mostVisibleIndex)
+                PdfReadingThemeStore.savePageIndex(context, file.uriOrPath, mostVisibleIndex)
+                if (pageCount > 0) {
+                    onReadingProgressChanged?.invoke(currentPage, pageCount)
+                }
+            }
+
+            // Extract PDF outline / chapters asynchronously off the UI thread (#60)
+            LaunchedEffect(docSession, outlineCacheKey, submittedPassword) {
+                val pdfFile = docSession.backingPdfFile
+                if (pdfFile != null) {
+                    val extracted = PdfOutlineExtractor.extractChapters(
+                        context = context,
+                        pdfFile = pdfFile,
+                        cacheKey = outlineCacheKey,
+                        password = submittedPassword
+                    )
+                    chapters = extracted
+                }
+                chaptersLoaded = true
             }
 
             // Trigger proactive lookahead prefetching whenever current visible page changes
@@ -2396,16 +2447,17 @@ fun PdfDocumentViewer(
             val barBgColor = when (readingTheme) {
                 PdfReadingTheme.DAY -> Color.White.copy(alpha = 0.72f)
                 PdfReadingTheme.NIGHT -> Color(0xFF14161B).copy(alpha = 0.68f)
+                PdfReadingTheme.SMART_DARK -> Color(0xFF181B22).copy(alpha = 0.72f)
                 PdfReadingTheme.SEPIA -> Color(0xFFE6D6BA).copy(alpha = 0.76f)
             }
             val barBorderColor = when (readingTheme) {
                 PdfReadingTheme.DAY -> Color.Black.copy(alpha = 0.10f)
-                PdfReadingTheme.NIGHT -> Color.White.copy(alpha = 0.16f)
+                PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color.White.copy(alpha = 0.16f)
                 PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D).copy(alpha = 0.16f)
             }
             val barContentColor = when (readingTheme) {
                 PdfReadingTheme.DAY -> Color(0xFF1C1C1E)
-                PdfReadingTheme.NIGHT -> Color.White
+                PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color.White
                 PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
             }
             val pdfGlassStyle = HazeMaterials.ultraThin(containerColor = barBgColor)
@@ -2445,14 +2497,38 @@ fun PdfDocumentViewer(
                         )
                     }
 
-                    // Central frosted-glass pill: Share | Page Counter | More
+                    // Central frosted-glass pill: Chapters | Share | Page Counter | More
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = pdfGlassModifier
                             .height(58.dp)
-                            .padding(horizontal = 18.dp)
+                            .padding(horizontal = 14.dp)
                     ) {
+                        val hasChapters = chapters.isNotEmpty()
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showChaptersSheet = true }
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                .testTag("pdf_bar_chapters")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = if (hasChapters) "Chapters (${chapters.size})" else "No chapters found",
+                                tint = barContentColor.copy(alpha = if (hasChapters || !chaptersLoaded) 1f else 0.42f),
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "Chapters",
+                                color = barContentColor.copy(alpha = if (hasChapters || !chaptersLoaded) 0.92f else 0.42f),
+                                fontSize = 10.sp,
+                                maxLines = 1
+                            )
+                        }
+
                         if (onShare != null) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -2520,9 +2596,10 @@ fun PdfDocumentViewer(
                         }
                     }
 
-                    // Right detached orb: Reading Theme (Day / Night / Warm)
+                    // Right detached orb: Reading Theme (Day / Smart Dark / Night / Warm)
                     val (themeIcon, themeDesc) = when (readingTheme) {
-                        PdfReadingTheme.DAY -> Icons.Filled.LightMode to "Day Mode (Switch to Night)"
+                        PdfReadingTheme.DAY -> Icons.Filled.LightMode to "Day Mode (Switch to Smart Dark)"
+                        PdfReadingTheme.SMART_DARK -> Icons.Filled.Contrast to "Smart Dark Mode (Switch to Night Invert)"
                         PdfReadingTheme.NIGHT -> Icons.Filled.DarkMode to "Night Mode (Switch to Warm)"
                         PdfReadingTheme.SEPIA -> Icons.Filled.WbTwilight to "Warm Mode (Switch to Day)"
                     }
@@ -2531,7 +2608,8 @@ fun PdfDocumentViewer(
                             .size(50.dp)
                             .clickable {
                                 readingTheme = when (readingTheme) {
-                                    PdfReadingTheme.DAY -> PdfReadingTheme.NIGHT
+                                    PdfReadingTheme.DAY -> PdfReadingTheme.SMART_DARK
+                                    PdfReadingTheme.SMART_DARK -> PdfReadingTheme.NIGHT
                                     PdfReadingTheme.NIGHT -> PdfReadingTheme.SEPIA
                                     PdfReadingTheme.SEPIA -> PdfReadingTheme.DAY
                                 }
@@ -2602,31 +2680,32 @@ fun PdfDocumentViewer(
                 val jumpBg = when (readingTheme) {
                     PdfReadingTheme.DAY -> Color(0xFFFCFDFE)
                     PdfReadingTheme.NIGHT -> Color(0xFF1C202B)
+                    PdfReadingTheme.SMART_DARK -> Color(0xFF1B1E26)
                     PdfReadingTheme.SEPIA -> Color(0xFFF3E6CE)
                 }
                 val jumpTitle = when (readingTheme) {
                     PdfReadingTheme.DAY -> Color(0xFF1F2329)
-                    PdfReadingTheme.NIGHT -> Color(0xFFE6E9F0)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFFE6E9F0)
                     PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
                 }
                 val jumpBody = when (readingTheme) {
                     PdfReadingTheme.DAY -> Color(0xFF525866)
-                    PdfReadingTheme.NIGHT -> Color(0xFFB0B7C6)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFFB0B7C6)
                     PdfReadingTheme.SEPIA -> Color(0xFF5A4530)
                 }
                 val jumpAccent = when (readingTheme) {
                     PdfReadingTheme.DAY -> Color(0xFF1F5BB0)
-                    PdfReadingTheme.NIGHT -> Color(0xFF90CAF9)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFF90CAF9)
                     PdfReadingTheme.SEPIA -> Color(0xFF8D532D)
                 }
                 val jumpChipBg = when (readingTheme) {
                     PdfReadingTheme.DAY -> Color(0xFFEDF1F7)
-                    PdfReadingTheme.NIGHT -> Color(0xFF252A38)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFF252A38)
                     PdfReadingTheme.SEPIA -> Color(0xFFE6D6BA)
                 }
                 val jumpOutline = when (readingTheme) {
                     PdfReadingTheme.DAY -> Color(0xFF8A92A6)
-                    PdfReadingTheme.NIGHT -> Color(0xFF4A5164)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFF4A5164)
                     PdfReadingTheme.SEPIA -> Color(0xFF8B735A)
                 }
                 AlertDialog(
@@ -2715,6 +2794,176 @@ fun PdfDocumentViewer(
                         }
                     }
                 )
+            }
+
+            // PDF Chapters / Table of Contents Modal Bottom Sheet (#60)
+            if (showChaptersSheet) {
+                @OptIn(ExperimentalMaterial3Api::class)
+                val tocSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                val tocBg = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFFFCFDFE)
+                    PdfReadingTheme.NIGHT -> Color(0xFF1C202B)
+                    PdfReadingTheme.SMART_DARK -> Color(0xFF1B1E26)
+                    PdfReadingTheme.SEPIA -> Color(0xFFF3E6CE)
+                }
+                val tocFg = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF1F2329)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFFE6E9F0)
+                    PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
+                }
+                val tocMuted = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF525866)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFFB0B7C6)
+                    PdfReadingTheme.SEPIA -> Color(0xFF5A4530)
+                }
+                val tocAccent = when (readingTheme) {
+                    PdfReadingTheme.DAY -> Color(0xFF1F5BB0)
+                    PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFF90CAF9)
+                    PdfReadingTheme.SEPIA -> Color(0xFF8D532D)
+                }
+                val activeChapterIdx = PdfOutlineExtractor.findActiveChapterIndex(chapters, mostVisibleIndex)
+
+                @OptIn(ExperimentalMaterial3Api::class)
+                ModalBottomSheet(
+                    onDismissRequest = { showChaptersSheet = false },
+                    sheetState = tocSheetState,
+                    containerColor = tocBg,
+                    contentColor = tocFg,
+                    modifier = Modifier.testTag("pdf_chapters_sheet")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.FormatListBulleted,
+                                contentDescription = null,
+                                tint = tocAccent,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Text(
+                                text = "Chapters",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = tocFg,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = tocAccent.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "${chapters.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tocAccent,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = tocFg.copy(alpha = 0.12f))
+
+                        if (!chaptersLoaded) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = tocAccent, modifier = Modifier.size(28.dp))
+                            }
+                        } else if (chapters.isEmpty()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                    contentDescription = null,
+                                    tint = tocMuted.copy(alpha = 0.7f),
+                                    modifier = Modifier.size(36.dp)
+                                )
+                                Text(
+                                    text = "No table of contents found",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tocFg
+                                )
+                                Text(
+                                    text = "This PDF does not include embedded chapter bookmarks. Use the page counter or Search to navigate.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tocMuted,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 420.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                itemsIndexed(chapters) { idx, chapter ->
+                                    val isCurrent = idx == activeChapterIdx
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isCurrent) tocAccent.copy(alpha = 0.14f) else Color.Transparent,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                val target = chapter.pageIndex.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                                                coroutineScope.launch { listState.scrollToItem(target) }
+                                                showChaptersSheet = false
+                                            }
+                                            .testTag("pdf_chapter_row_$idx")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(
+                                                    start = (12 + chapter.depth * 14).dp,
+                                                    end = 12.dp,
+                                                    top = 10.dp,
+                                                    bottom = 10.dp
+                                                ),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Text(
+                                                text = chapter.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else if (chapter.depth == 0) FontWeight.SemiBold else FontWeight.Normal,
+                                                color = if (isCurrent) tocAccent else tocFg,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = "p. ${chapter.pageIndex + 1}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (isCurrent) tocAccent else tocMuted,
+                                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         } else if (isLoading) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -3090,15 +3339,49 @@ private fun PdfPageItem(
         }
     }
 
+    val smartDarkCacheKey = "$cacheKey::smartdark"
+    val smartDarkBitmap by produceState<Bitmap?>(
+        initialValue = if (readingTheme == PdfReadingTheme.SMART_DARK) PdfPageCache.get(smartDarkCacheKey) else null,
+        key1 = smartDarkCacheKey,
+        key2 = pageBitmap,
+        key3 = readingTheme
+    ) {
+        if (readingTheme != PdfReadingTheme.SMART_DARK) {
+            value = null
+            return@produceState
+        }
+        val existing = PdfPageCache.get(smartDarkCacheKey)
+        if (existing != null) {
+            value = existing
+            return@produceState
+        }
+        val src = pageBitmap ?: return@produceState
+        val processed = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            runCatching { PdfSmartDarkProcessor.createSmartDarkBitmap(src) }.getOrNull()
+        }
+        if (processed != null) {
+            PdfPageCache.put(smartDarkCacheKey, processed)
+            value = processed
+        }
+    }
+
+    val displayedBitmap = if (readingTheme == PdfReadingTheme.SMART_DARK && smartDarkBitmap != null) {
+        smartDarkBitmap
+    } else {
+        pageBitmap
+    }
+
     val colorFilter = when (readingTheme) {
         PdfReadingTheme.DAY -> null
         PdfReadingTheme.NIGHT -> ColorFilter.colorMatrix(NightInvertColorMatrix)
+        PdfReadingTheme.SMART_DARK -> if (smartDarkBitmap != null) null else ColorFilter.colorMatrix(NightInvertColorMatrix)
         PdfReadingTheme.SEPIA -> ColorFilter.colorMatrix(SepiaColorMatrix)
     }
 
     val cardBg = when (readingTheme) {
         PdfReadingTheme.DAY -> Color.White
         PdfReadingTheme.NIGHT -> Color(0xFF1E1E1E)
+        PdfReadingTheme.SMART_DARK -> Color(0xFF1A1C20)
         PdfReadingTheme.SEPIA -> Color(0xFFF5E6C7)
     }
 
@@ -3244,7 +3527,7 @@ private fun PdfPageItem(
                         }
                 ) {
                     Image(
-                        bitmap = pageBitmap!!.asImageBitmap(),
+                        bitmap = displayedBitmap!!.asImageBitmap(),
                         contentDescription = "PDF Page ${pageIndex + 1}",
                         colorFilter = colorFilter,
                         modifier = Modifier.fillMaxSize(),

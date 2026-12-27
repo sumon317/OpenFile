@@ -226,6 +226,7 @@ import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import com.example.core.database.TransferJobEntity
+import com.example.core.database.isReadingListEligible
 import com.example.core.filesystem.ConflictPromptRequest
 import com.example.core.filesystem.FileChecksums
 import com.example.core.filesystem.RecursiveFileSearchEngine
@@ -754,6 +755,11 @@ internal fun buildSearchHighlightedText(
     }
 }
 
+/**
+ * Master toggle controlling swipe and pull gestures across viewers and browser lists (#61).
+ */
+val LocalGesturesEnabled = androidx.compose.runtime.compositionLocalOf { true }
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FileItemRow(
@@ -771,6 +777,8 @@ fun FileItemRow(
     onCut: () -> Unit,
     onDelete: () -> Unit,
     onToggleBookmark: () -> Unit,
+    isReadingItem: Boolean = false,
+    onToggleReading: (() -> Unit)? = null,
     onShare: () -> Unit,
     onProperties: () -> Unit,
     onDownloadRemote: (() -> Unit)? = null,
@@ -1210,6 +1218,22 @@ fun FileItemRow(
                                 onToggleBookmark()
                             }
                         )
+                        if (onToggleReading != null && isReadingListEligible(file.extension, file.isDirectory)) {
+                            DropdownMenuItem(
+                                text = { Text(if (isReadingItem) "Remove from Reading" else "Add to Reading") },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = null,
+                                        tint = if (isReadingItem) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                },
+                                onClick = {
+                                    menuExpanded = false
+                                    onToggleReading()
+                                }
+                            )
+                        }
                         if (!file.isDirectory) {
                             DropdownMenuItem(
                                 text = { Text("Share") },
@@ -1275,6 +1299,8 @@ fun FileItemGridCard(
     onCopy: (() -> Unit)? = null,
     onCut: (() -> Unit)? = null,
     onToggleBookmark: (() -> Unit)? = null,
+    isReadingItem: Boolean = false,
+    onToggleReading: (() -> Unit)? = null,
     onQuickPreview: (() -> Unit)? = null,
     onOpenParentFolder: (() -> Unit)? = null,
     onViewArchive: (() -> Unit)? = null,
@@ -2005,6 +2031,22 @@ fun FileItemGridCard(
                                             onClick = {
                                                 showCardOverflowMenu = false
                                                 onToggleBookmark()
+                                            }
+                                        )
+                                    }
+                                    if (onToggleReading != null && isReadingListEligible(file.extension, file.isDirectory)) {
+                                        DropdownMenuItem(
+                                            text = { Text(if (isReadingItem) "Remove from Reading" else "Add to Reading") },
+                                            leadingIcon = {
+                                                Icon(
+                                                    Icons.AutoMirrored.Filled.MenuBook,
+                                                    contentDescription = null,
+                                                    tint = if (isReadingItem) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            },
+                                            onClick = {
+                                                showCardOverflowMenu = false
+                                                onToggleReading()
                                             }
                                         )
                                     }
@@ -2841,6 +2883,9 @@ fun FilePreviewScreen(
     isFavorite: Boolean = false,
     isBookmarkedPredicate: ((FileReference) -> Boolean)? = null,
     onToggleFavorite: ((FileReference) -> Unit)? = null,
+    isReadingItem: Boolean = false,
+    onToggleReading: ((FileReference) -> Unit)? = null,
+    onReadingProgressChanged: ((FileReference, Int, Int) -> Unit)? = null,
     onMusicPlayerSettingsChange: (((MusicPlayerCustomSettings) -> MusicPlayerCustomSettings) -> Unit)? = null,
     onNavigateToSettings: (() -> Unit)? = null,
     pdfPageWiseZoom: Boolean = true,
@@ -2946,13 +2991,18 @@ fun FilePreviewScreen(
     var pdfSelectTextTriggerNonce by remember(file) { mutableIntStateOf(0) }
     var showDictionaryDialog by remember { mutableStateOf(false) }
     var activeEpubTheme by remember(file.uriOrPath) { mutableStateOf(com.example.core.document.EpubReaderTheme.DAY) }
-    var activePdfTheme by remember(file.uriOrPath) { mutableStateOf(PdfReadingTheme.DAY) }
+    var activePdfTheme by remember(file.uriOrPath) {
+        val savedName = com.example.core.document.PdfReadingThemeStore.loadThemeName(context)
+        val initial = PdfReadingTheme.entries.firstOrNull { it.name.equals(savedName, ignoreCase = true) }
+            ?: PdfReadingTheme.DAY
+        mutableStateOf(initial)
+    }
 
     // Keep system status/nav bar icons legible when EPUB/PDF reader theme differs from global app theme
     val isReaderThemeActive = isEpub || isPdf
     val useLightReaderBars = when {
         isEpub -> activeEpubTheme != com.example.core.document.EpubReaderTheme.NIGHT
-        isPdf -> activePdfTheme != PdfReadingTheme.NIGHT
+        isPdf -> activePdfTheme != PdfReadingTheme.NIGHT && activePdfTheme != PdfReadingTheme.SMART_DARK
         else -> true
     }
     DisposableEffect(isReaderThemeActive, useLightReaderBars) {
@@ -3044,6 +3094,7 @@ fun FilePreviewScreen(
             PdfReadingTheme.DAY -> MaterialTheme.colorScheme.surfaceContainer
             PdfReadingTheme.SEPIA -> Color(0xFFECE0C8)
             PdfReadingTheme.NIGHT -> Color(0xFF121212)
+            PdfReadingTheme.SMART_DARK -> Color(0xFF14161A)
         }
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
@@ -3057,7 +3108,7 @@ fun FilePreviewScreen(
         isPdf -> when (activePdfTheme) {
             PdfReadingTheme.DAY -> MaterialTheme.colorScheme.onSurface
             PdfReadingTheme.SEPIA -> Color(0xFF3A2B1D)
-            PdfReadingTheme.NIGHT -> Color(0xFFE6E9F0)
+            PdfReadingTheme.NIGHT, PdfReadingTheme.SMART_DARK -> Color(0xFFE6E9F0)
         }
         else -> MaterialTheme.colorScheme.onSurface
     }
@@ -3179,7 +3230,10 @@ fun FilePreviewScreen(
                             onOpenDictionary = if (dictionaryEngine != null) {
                                 { showDictionaryDialog = true }
                             } else null,
-                            onReadingThemeChanged = { activePdfTheme = it }
+                            onReadingThemeChanged = { activePdfTheme = it },
+                            onReadingProgressChanged = onReadingProgressChanged?.let { cb ->
+                                { cur, total -> cb(file, cur, total) }
+                            }
                         )
                     }
                     isEpub -> {
@@ -3189,7 +3243,10 @@ fun FilePreviewScreen(
                             onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
                             onOpenExternal = { onOpenExternal(file) },
                             onOpenMore = { showMoreSheet = true },
-                            onReaderThemeChanged = { activeEpubTheme = it }
+                            onReaderThemeChanged = { activeEpubTheme = it },
+                            onReadingProgressChanged = onReadingProgressChanged?.let { cb ->
+                                { cur, total -> cb(file, cur, total) }
+                            }
                         )
                     }
                     isDocx -> {
@@ -3200,7 +3257,10 @@ fun FilePreviewScreen(
                             onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
                             showSearchBar = showSearchBar,
                             onShowSearchBarChange = { showSearchBar = it },
-                            onSelectionActiveChange = { isTextSelectionActive = it }
+                            onSelectionActiveChange = { isTextSelectionActive = it },
+                            onReadingProgressChanged = onReadingProgressChanged?.let { cb ->
+                                { cur, total -> cb(file, cur, total) }
+                            }
                         )
                     }
                     isPptx -> {
@@ -3217,7 +3277,7 @@ fun FilePreviewScreen(
                         CbzComicPreview(
                             file = file,
                             onToggleImmersive = { isViewerImmersive = !isViewerImmersive },
-                            onSwipeDownDismiss = if (imageSwipeDownAction == com.example.core.datastore.ImageSwipeDownAction.DISMISS) {
+                            onSwipeDownDismiss = if (LocalGesturesEnabled.current && imageSwipeDownAction == com.example.core.datastore.ImageSwipeDownAction.DISMISS) {
                                 onDismiss
                             } else null
                         )
@@ -3477,8 +3537,12 @@ fun FilePreviewScreen(
         MediaMoreActionsSheet(
             file = target,
             isFavorite = isFavorite,
+            isReadingItem = isReadingItem,
             onDismiss = { showMoreSheet = false },
             onToggleFavorite = if (!isArchiveEntry) onToggleFavorite?.let { toggle -> { toggle(target) } } else null,
+            onToggleReading = if (!isArchiveEntry && isReadingListEligible(target.extension, target.isDirectory)) {
+                onToggleReading?.let { toggle -> { toggle(target) } }
+            } else null,
             onShare = if (!isArchiveEntry) onShareFile?.let { share -> { showMoreSheet = false; share(target) } } else null,
             onRename = if (!isArchiveEntry && onRenameFile != null) {
                 {
@@ -3751,7 +3815,9 @@ private fun ImagePagerPreview(
 ) {
     var isCurrentPageZoomed by remember { mutableStateOf(false) }
     val hazeState = remember { HazeState() }
-    val allowSwipeDown = swipeDownAction == com.example.core.datastore.ImageSwipeDownAction.DISMISS && onDismiss != null
+    val allowSwipeDown = LocalGesturesEnabled.current &&
+        swipeDownAction == com.example.core.datastore.ImageSwipeDownAction.DISMISS &&
+        onDismiss != null
     val resolveBarSwipeUp: ((FileReference?) -> (() -> Unit)?) = { target ->
         when (barSwipeUpAction) {
             com.example.core.datastore.ImageBarSwipeUpAction.MORE -> onMore
@@ -4138,10 +4204,11 @@ private fun LabeledMediaAction(
  */
 @Composable
 fun Modifier.barSwipeUpGesture(onSwipeUp: (() -> Unit)?): Modifier {
+    val gesturesEnabled = LocalGesturesEnabled.current
     val density = androidx.compose.ui.platform.LocalDensity.current
     val thresholdPx = with(density) { 36.dp.toPx() }
     val latestOnSwipeUp by rememberUpdatedState(onSwipeUp)
-    return if (onSwipeUp == null) {
+    return if (!gesturesEnabled || onSwipeUp == null) {
         this
     } else {
         this.pointerInput(thresholdPx) {
@@ -4359,8 +4426,10 @@ private fun ViewerFloatingPillBar(
 private fun MediaMoreActionsSheet(
     file: FileReference,
     isFavorite: Boolean,
+    isReadingItem: Boolean = false,
     onDismiss: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
+    onToggleReading: (() -> Unit)? = null,
     onShare: (() -> Unit)? = null,
     onRename: (() -> Unit)? = null,
     onCopy: (() -> Unit)? = null,
@@ -4437,6 +4506,36 @@ private fun MediaMoreActionsSheet(
                             imageVector = if (isFavorite) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
                             contentDescription = "Toggle favorite",
                             tint = if (isFavorite) FolderAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (onToggleReading != null && isReadingListEligible(file.extension, file.isDirectory)) {
+                Surface(
+                    onClick = onToggleReading,
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isReadingItem) Color(0xFF00897B).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("more_sheet_toggle_reading")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            tint = if (isReadingItem) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (isReadingItem) "Remove from Reading List" else "Add to Reading",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isReadingItem) Color(0xFF00897B) else MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -4704,6 +4803,9 @@ private fun ZoomableImagePreview(
                                 }
                             }
                         } else if (pointerCount >= 2) {
+                            if (verticalDragActive && dismissOffsetY.value > 0f) {
+                                scope.launch { dismissOffsetY.snapTo(0f) }
+                            }
                             verticalDragActive = false
                             dragDecided = true
                             val oldScale = scale

@@ -920,6 +920,15 @@ object CoverArtThemeEngine {
         blurCache.evictAll()
     }
 
+    fun invalidateContaining(uriOrPath: String) {
+        paletteCache.snapshot().keys
+            .filter { it.contains(uriOrPath) }
+            .forEach { paletteCache.remove(it) }
+        blurCache.snapshot().keys
+            .filter { it.contains(uriOrPath) }
+            .forEach { blurCache.remove(it) }
+    }
+
     fun getOrExtractPalette(cacheKey: String, image: ImageBitmap): CoverArtPalette {
         paletteCache.get(cacheKey)?.let { return it }
         val extracted = extractPalette(image.asAndroidBitmap())

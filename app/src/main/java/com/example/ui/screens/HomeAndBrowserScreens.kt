@@ -53,12 +53,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.NoteAdd
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Sort
@@ -253,7 +255,8 @@ fun HomeScreen(
     onResetHomeCategoryLayout: () -> Unit = {},
     onClearRecentFiles: () -> Unit = {},
     onSaveScrollPosition: ((key: String, index: Int, offset: Int) -> Unit)? = null,
-    onGetScrollPosition: ((key: String) -> Pair<Int, Int>)? = null
+    onGetScrollPosition: ((key: String) -> Pair<Int, Int>)? = null,
+    readingCount: Int = 0
 ) {
     val initialHomePos = remember {
         onGetScrollPosition?.invoke("HOME") ?: (0 to 0)
@@ -283,7 +286,7 @@ fun HomeScreen(
         }
     }
     var showReorderCategoriesDialog by remember { mutableStateOf(false) }
-    val allHomeTiles = remember(categoryCounts, bookmarks, remoteProfilesCount, ftpState.isRunning) {
+    val allHomeTiles = remember(categoryCounts, bookmarks, readingCount, remoteProfilesCount, ftpState.isRunning) {
         fun countLabel(cat: FileCategory, fallback: String): String {
             val c = categoryCounts[cat]
             return if (c != null) "$c ${if (c == 1) "item" else "items"}" else fallback
@@ -306,6 +309,15 @@ fun HomeScreen(
                 badgeColor = Color(0xFFE91E63),
                 testTag = "shortcut_favorites",
                 onClick = { onNavigateDestination(OpenFileDestination.BOOKMARKS) }
+            ),
+            HomeTileSpec(
+                key = "reading",
+                label = "Reading",
+                subtitle = if (readingCount > 0) "$readingCount ${if (readingCount == 1) "book" else "books"}" else "Books & PDF",
+                icon = Icons.AutoMirrored.Filled.MenuBook,
+                badgeColor = Color(0xFF00897B),
+                testTag = "shortcut_reading",
+                onClick = { onNavigateDestination(OpenFileDestination.READING) }
             ),
             HomeTileSpec(
                 key = "documents",
@@ -1323,6 +1335,8 @@ fun FileBrowserScreen(
     onClearClipboard: () -> Unit,
     onDeleteItems: (List<FileReference>, Boolean) -> Unit,
     onToggleBookmark: (FileReference) -> Unit,
+    readingPaths: Set<String> = emptySet(),
+    onToggleReading: ((FileReference) -> Unit)? = null,
     onShareItem: (FileReference) -> Unit,
     onShareItems: (List<FileReference>) -> Unit = { list -> list.firstOrNull()?.let(onShareItem) },
     onOpenProperties: (FileReference) -> Unit,
@@ -2436,7 +2450,7 @@ fun FileBrowserScreen(
                 }
             }
             Row(modifier = Modifier.fillMaxSize()) {
-                val ptrEnabled = settings.pullToRefreshEnabled && onPullToRefresh != null && isAtTopForRefresh
+                val ptrEnabled = settings.gesturesEnabled && settings.pullToRefreshEnabled && onPullToRefresh != null && isAtTopForRefresh
                 @OptIn(ExperimentalMaterial3Api::class)
                 val pullToRefreshState = rememberPullToRefreshState()
                 @OptIn(ExperimentalMaterial3Api::class)
@@ -2671,6 +2685,9 @@ fun FileBrowserScreen(
                                     savedDp = gridCellSize,
                                     availableWidthDp = maxWidth.value.toInt()
                                 )
+                                val currentEffectiveCellSize by rememberUpdatedState(effectiveCellSize)
+                                val currentOnGridCellSizeChange by rememberUpdatedState(onGridCellSizeChange)
+                                val currentGesturesEnabled by rememberUpdatedState(settings.gesturesEnabled)
                                 LazyVerticalGrid(
                                     state = gridState,
                                     columns = GridCells.Adaptive(minSize = effectiveCellSize.dp),
@@ -2679,32 +2696,51 @@ fun FileBrowserScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .pointerInput(effectiveCellSize) {
-                                            // Pinch to grow/shrink the tiles like a gallery app.
-                                            // Only two-finger gestures are consumed so scrolling stays intact.
+                                        .pointerInput(Unit) {
+                                            // Pinch to grow/shrink the tiles like a gallery app (#34, #55).
+                                            // Keep key stable (Unit) so updating gridCellSize mid-gesture never cancels
+                                            // awaitEachGesture before onGridCellSizeChange persists the new size.
+                                            // Observe on Initial pass so pull-to-refresh, scroll, and card taps cannot
+                                            // steal a two-finger pinch gesture.
                                             awaitEachGesture {
-                                                awaitFirstDown(requireUnconsumed = false)
+                                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                if (!currentGesturesEnabled) return@awaitEachGesture
+                                                var pinchActive = false
                                                 var didZoom = false
-                                                var liveCellSize = effectiveCellSize
-                                                do {
-                                                    val event = awaitPointerEvent()
-                                                    if (event.changes.count { it.pressed } >= 2) {
-                                                        val zoom = event.calculateZoom()
-                                                        if (zoom != 1f) {
-                                                            didZoom = true
-                                                            // Fingers apart (zoom > 1) must enlarge the tiles from the visible size.
-                                                            liveCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
-                                                                liveCellSize * zoom
-                                                            )
-                                                            gridCellSize = liveCellSize
+                                                var liveCellSize = currentEffectiveCellSize
+                                                try {
+                                                    do {
+                                                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                                        val pressedCount = event.changes.count { it.pressed }
+                                                        if (pressedCount >= 2) {
+                                                            if (!pinchActive) {
+                                                                pinchActive = true
+                                                                liveCellSize = currentEffectiveCellSize
+                                                            }
+                                                            val zoom = event.calculateZoom()
+                                                            if (zoom != 1f && !zoom.isNaN() && !zoom.isInfinite()) {
+                                                                didZoom = true
+                                                                // Fingers apart (zoom > 1) enlarges tiles from the visible size.
+                                                                liveCellSize = com.example.core.datastore.GridDisplayTuning.clampCellSize(
+                                                                    liveCellSize * zoom
+                                                                )
+                                                                gridCellSize = liveCellSize
+                                                            }
                                                             event.changes.forEach { ch ->
                                                                 if (ch.positionChanged()) ch.consume()
                                                             }
+                                                        } else if (didZoom) {
+                                                            // Prevent trailing finger release/drag from scrolling, pulling to refresh,
+                                                            // or accidentally clicking a card right after a pinch gesture.
+                                                            event.changes.forEach { ch ->
+                                                                if (ch.positionChanged() || !ch.pressed) ch.consume()
+                                                            }
                                                         }
+                                                    } while (event.changes.any { it.pressed })
+                                                } finally {
+                                                    if (didZoom) {
+                                                        currentOnGridCellSizeChange?.invoke(liveCellSize)
                                                     }
-                                                } while (event.changes.any { it.pressed })
-                                                if (didZoom) {
-                                                    onGridCellSizeChange?.invoke(gridCellSize)
                                                 }
                                             }
                                         }
@@ -2739,10 +2775,12 @@ fun FileBrowserScreen(
                                             }
                                         },
                                         isBookmarked = item.uriOrPath in bookmarkedPaths,
+                                        isReadingItem = item.uriOrPath in readingPaths,
                                         onRename = { renameTarget = item },
                                         onCopy = { onCopyItems(listOf(item), ClipboardMode.COPY) },
                                         onCut = { onCopyItems(listOf(item), ClipboardMode.CUT) },
                                         onToggleBookmark = { onToggleBookmark(item) },
+                                        onToggleReading = onToggleReading?.let { toggle -> { toggle(item) } },
                                         onQuickPreview = if (onQuickPreview != null) ({ onQuickPreview(item) }) else null,
                                         onOpenParentFolder = if ((browserState.currentDirectory == null || isRecursiveSearchActive) && onOpenParentFolder != null) ({ onOpenParentFolder(item) }) else null,
                                         onViewArchive = if (onViewArchive != null && (item.extension.lowercase() in setOf("zip", "tar", "gz", "xz", "7z", "jar", "apk", "tgz", "txz") || item.displayName.endsWith(".zip", ignoreCase = true) || item.displayName.endsWith(".tar", ignoreCase = true) || item.displayName.endsWith(".7z", ignoreCase = true))) ({ onViewArchive(item) }) else null,
@@ -2781,6 +2819,7 @@ fun FileBrowserScreen(
                                         file = item,
                                         isSelected = item.uriOrPath in browserState.selectedUris,
                                         isBookmarked = item.uriOrPath in bookmarkedPaths,
+                                        isReadingItem = item.uriOrPath in readingPaths,
                                         showThumbnails = settings.showThumbnails,
                                         showPdfThumbnails = settings.pdfThumbnailsEnabled,
                                         preserveThumbnailsInSelection = settings.preserveThumbnailsInSelection,
@@ -2799,6 +2838,7 @@ fun FileBrowserScreen(
                                             }
                                         },
                                         onToggleBookmark = { onToggleBookmark(item) },
+                                        onToggleReading = onToggleReading?.let { toggle -> { toggle(item) } },
                                         onShare = { onShareItem(item) },
                                         onProperties = { onOpenProperties(item) },
                                         onDownloadRemote = if (isRemote) ({ onDownloadRemoteItem(item) }) else null,

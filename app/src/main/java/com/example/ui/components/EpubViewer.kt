@@ -132,8 +132,22 @@ private object EpubReadingPositionStore {
  * - Day / Warm / Night themes, font size controls, and automatic RTL/Arabic detection
  * - Persistent `(uriHash, spineIndex, scrollRatio)` resume state
  */
+/**
+ * Pure LTR/RTL horizontal swipe-to-chapter mapping for EPUB Reader (#61).
+ * LTR: Swipe Left (deltaX < 0) = Next (+1), Swipe Right (deltaX > 0) = Previous (-1).
+ * RTL: Swipe Right (deltaX > 0) = Next (+1), Swipe Left (deltaX < 0) = Previous (-1).
+ */
+fun resolveEpubSwipeDelta(deltaX: Float, isRtl: Boolean): Int {
+    if (deltaX == 0f) return 0
+    return if (isRtl) {
+        if (deltaX > 0f) 1 else -1
+    } else {
+        if (deltaX < 0f) 1 else -1
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 fun EpubDocumentViewer(
     file: FileReference,
@@ -142,9 +156,11 @@ fun EpubDocumentViewer(
     onOpenExternal: (() -> Unit)? = null,
     onOpenMore: (() -> Unit)? = null,
     onReaderThemeChanged: ((EpubReaderTheme) -> Unit)? = null,
+    onReadingProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val gesturesEnabled = LocalGesturesEnabled.current
     val saved = remember(file.uriOrPath) { EpubReadingPositionStore.load(context, file.uriOrPath) }
 
     var book by remember(file.uriOrPath) { mutableStateOf<EpubBookMetadata?>(null) }
@@ -173,6 +189,16 @@ fun EpubDocumentViewer(
 
     val currentChapter = book?.chapters?.getOrNull(currentSpineIndex)
     val expectedTagKey = currentChapter?.let { "${it.zipPath}|${readerTheme.name}|$fontSizeSp" }
+    val latestGesturesEnabled by androidx.compose.runtime.rememberUpdatedState(gesturesEnabled)
+    val latestBook by androidx.compose.runtime.rememberUpdatedState(book)
+    val latestSpineIndex by androidx.compose.runtime.rememberUpdatedState(currentSpineIndex)
+
+    LaunchedEffect(book, currentSpineIndex) {
+        val total = book?.chapters?.size ?: 0
+        if (total > 0) {
+            onReadingProgressChanged?.invoke(currentSpineIndex + 1, total)
+        }
+    }
 
     LaunchedEffect(book, expectedTagKey) {
         val loadedBook = book ?: return@LaunchedEffect
@@ -316,6 +342,56 @@ fun EpubDocumentViewer(
                                     }
                                 }
                                 setOnClickListener { onToggleImmersive?.invoke() }
+                                val swipeThresholdPx = 88f * resources.displayMetrics.density
+                                var downX = 0f
+                                var downY = 0f
+                                var sawMultiTouch = false
+                                var trackingSwipe = false
+                                setOnTouchListener { _, ev ->
+                                    if (!latestGesturesEnabled) {
+                                        trackingSwipe = false
+                                        return@setOnTouchListener false
+                                    }
+                                    when (ev.actionMasked) {
+                                        android.view.MotionEvent.ACTION_DOWN -> {
+                                            downX = ev.x
+                                            downY = ev.y
+                                            sawMultiTouch = false
+                                            trackingSwipe = true
+                                        }
+                                        android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                                            sawMultiTouch = true
+                                            trackingSwipe = false
+                                        }
+                                        android.view.MotionEvent.ACTION_UP -> {
+                                            if (trackingSwipe && !sawMultiTouch) {
+                                                val dx = ev.x - downX
+                                                val dy = ev.y - downY
+                                                val absDx = kotlin.math.abs(dx)
+                                                val absDy = kotlin.math.abs(dy)
+                                                if (absDx >= swipeThresholdPx && absDx > absDy * 1.8f) {
+                                                    val loadedBook = latestBook
+                                                    if (loadedBook != null && loadedBook.chapters.isNotEmpty()) {
+                                                        val delta = resolveEpubSwipeDelta(dx, loadedBook.isBookRtl)
+                                                        val target = (latestSpineIndex + delta).coerceIn(0, loadedBook.chapters.lastIndex)
+                                                        if (target != latestSpineIndex) {
+                                                            pendingRestoreScrollRatio = 0f
+                                                            currentSpineIndex = target
+                                                            EpubReadingPositionStore.savePosition(context, file.uriOrPath, target, 0f)
+                                                            trackingSwipe = false
+                                                            return@setOnTouchListener true
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            trackingSwipe = false
+                                        }
+                                        android.view.MotionEvent.ACTION_CANCEL -> {
+                                            trackingSwipe = false
+                                        }
+                                    }
+                                    false
+                                }
                                 activeWebView = this
                             }
                         },
@@ -343,6 +419,7 @@ fun EpubDocumentViewer(
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
                     .padding(horizontal = 12.dp, vertical = 12.dp)
+                    .barSwipeUpGesture(if (gesturesEnabled) onOpenMore else null)
             ) {
                 Surface(
                     shape = RoundedCornerShape(28.dp),

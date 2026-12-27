@@ -53,6 +53,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.ThumbUp
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.ViewList
@@ -233,6 +235,7 @@ fun SettingsScreen(
     onPersistSubtitleStateChange: (Boolean) -> Unit = {},
     onRichVideoCardsChange: (Boolean) -> Unit = {},
     onAudioResumeEnabledChange: (Boolean) -> Unit = {},
+    onGesturesEnabledChange: (Boolean) -> Unit = {},
     onPullToRefreshEnabledChange: (Boolean) -> Unit = {},
     onImageSwipeDownActionChange: (com.example.core.datastore.ImageSwipeDownAction) -> Unit = {},
     onImageBarSwipeUpActionChange: (com.example.core.datastore.ImageBarSwipeUpAction) -> Unit = {},
@@ -1131,15 +1134,16 @@ fun SettingsScreen(
             item(key = "gestures_settings_section") {
                 SettingsSectionBlock(
                     title = "Gestures",
-                    subtitle = "Configure pull-to-refresh and swipe shortcuts in the image viewer and selection bar"
+                    subtitle = "Enable or disable swipe and pull gestures across the browser and viewers"
                 ) {
                     SettingsSwitchTile(
-                        icon = Icons.Filled.Refresh,
+                        icon = Icons.Filled.TouchApp,
                         iconTint = MaterialTheme.colorScheme.primary,
-                        title = "Pull-to-Refresh in File Browser",
-                        subtitle = "Pull down at the top of a folder list or grid to reload files",
-                        checked = settings.pullToRefreshEnabled,
-                        onCheckedChange = onPullToRefreshEnabledChange
+                        title = "Enable Gestures",
+                        subtitle = "Master switch for pull-to-refresh, pinch-to-zoom, EPUB page swipes, and bar swipe shortcuts",
+                        checked = settings.gesturesEnabled,
+                        onCheckedChange = onGesturesEnabledChange,
+                        switchTag = "toggle_enable_gestures"
                     )
 
                     SettingsCardDivider()
@@ -1147,53 +1151,74 @@ fun SettingsScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .alpha(if (settings.gesturesEnabled) 1f else 0.45f)
                     ) {
-                        Text(
-                            text = "Image Viewer: Swipe Down",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
+                        SettingsSwitchTile(
+                            icon = Icons.Filled.Refresh,
+                            iconTint = MaterialTheme.colorScheme.primary,
+                            title = "Pull-to-Refresh in File Browser",
+                            subtitle = "Pull down at the top of a folder list or grid to reload files",
+                            checked = settings.pullToRefreshEnabled,
+                            onCheckedChange = onPullToRefreshEnabledChange,
+                            enabled = settings.gesturesEnabled
                         )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            com.example.core.datastore.ImageSwipeDownAction.entries.forEach { action ->
-                                FilterChip(
-                                    selected = settings.imageSwipeDownAction == action,
-                                    onClick = { onImageSwipeDownActionChange(action) },
-                                    label = { Text(action.label) }
-                                )
-                            }
-                        }
 
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Image Viewer Floating Bar: Swipe Up",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            com.example.core.datastore.ImageBarSwipeUpAction.entries.forEach { action ->
-                                FilterChip(
-                                    selected = settings.imageBarSwipeUpAction == action,
-                                    onClick = { onImageBarSwipeUpActionChange(action) },
-                                    label = { Text(action.label) }
-                                )
-                            }
-                        }
+                        SettingsCardDivider()
 
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Selection Bar: Swipe Up",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            com.example.core.datastore.SelectionBarSwipeUpAction.entries.forEach { action ->
-                                FilterChip(
-                                    selected = settings.selectionBarSwipeUpAction == action,
-                                    onClick = { onSelectionBarSwipeUpActionChange(action) },
-                                    label = { Text(action.label) }
-                                )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Image Viewer: Swipe Down",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                com.example.core.datastore.ImageSwipeDownAction.entries.forEach { action ->
+                                    FilterChip(
+                                        enabled = settings.gesturesEnabled,
+                                        selected = settings.imageSwipeDownAction == action,
+                                        onClick = { onImageSwipeDownActionChange(action) },
+                                        label = { Text(action.label) }
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Image & EPUB Floating Bar: Swipe Up",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                com.example.core.datastore.ImageBarSwipeUpAction.entries.forEach { action ->
+                                    FilterChip(
+                                        enabled = settings.gesturesEnabled,
+                                        selected = settings.imageBarSwipeUpAction == action,
+                                        onClick = { onImageBarSwipeUpActionChange(action) },
+                                        label = { Text(action.label) }
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "Selection Bar: Swipe Up",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                com.example.core.datastore.SelectionBarSwipeUpAction.entries.forEach { action ->
+                                    FilterChip(
+                                        enabled = settings.gesturesEnabled,
+                                        selected = settings.selectionBarSwipeUpAction == action,
+                                        onClick = { onSelectionBarSwipeUpActionChange(action) },
+                                        label = { Text(action.label) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -2589,12 +2614,13 @@ private fun SettingsSwitchTile(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    switchTag: String? = null
+    switchTag: String? = null,
+    enabled: Boolean = true
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -2616,6 +2642,7 @@ private fun SettingsSwitchTile(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            enabled = enabled,
             modifier = if (switchTag != null) Modifier.testTag(switchTag) else Modifier
         )
     }

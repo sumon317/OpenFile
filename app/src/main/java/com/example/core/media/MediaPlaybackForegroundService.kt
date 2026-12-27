@@ -72,6 +72,7 @@ class MediaPlaybackForegroundService : Service() {
         const val ACTION_SET_SPEED = "com.openfile.manager.media.ACTION_SET_SPEED"
         const val ACTION_SET_SLEEP_TIMER = "com.openfile.manager.media.ACTION_SET_SLEEP_TIMER"
         const val ACTION_SYNC_STATE = "com.openfile.manager.media.ACTION_SYNC_STATE"
+        const val ACTION_REFRESH_METADATA = "com.openfile.manager.media.ACTION_REFRESH_METADATA"
         const val ACTION_STOP = "com.openfile.manager.media.ACTION_STOP"
 
         const val EXTRA_FILE_PATH = "extra_file_path"
@@ -315,6 +316,14 @@ class MediaPlaybackForegroundService : Service() {
                     } else {
                         updateMediaSessionState()
                         updateNotification()
+                    }
+                }
+                ACTION_REFRESH_METADATA -> {
+                    val active = MediaPlaybackStateHolder.currentFile.value ?: currentFile
+                    currentFile = active
+                    cachedArtworkUri = null
+                    if (active != null) {
+                        loadMetadataAndNotify(active)
                     }
                 }
                 ACTION_STOP -> {

@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle translucent drop silhouette + crisp layered OpenFile folder emblem -->
+    <group
+        android:scaleX="2.75"
+        android:scaleY="2.75"
+        android:translateX="21"
+        android:translateY="21">
+        <!-- Soft outer shadow -->
+        <path
+            android:fillColor="#40000000"
+            android:pathData="M10,4.8H4C2.9,4.8 2,5.7 2,6.8V18.8C2,19.9 2.9,20.8 4,20.8H20C21.1,20.8 22,19.9 22,18.8V8.8C22,7.7 21.1,6.8 20,6.8H12L10,4.8Z" />
+        <!-- Back folder tab (deep amber/cobalt) -->
+        <path
+            android:fillColor="#2563EB"
+            android:pathData="M10,4H4C2.9,4 2,4.9 2,6V18C2,19.1 2.9,20 4,20H20C21.1,20 22,19.1 22,18V8C22,6.9 21.1,6 20,6H12L10,4Z" />
+        <!-- Peeking inner sheet -->
+        <path
+            android:fillColor="#F8FAFC"
+            android:pathData="M4.5,7.2H19.5V16.8H4.5Z" />
+        <!-- Front folder flap (warm amber glass highlight) -->
+        <path
+            android:fillColor="#F59E0B"
+            android:pathData="M2,10.2C2,9.2 2.8,8.4 3.8,8.4H20.2C21.2,8.4 22,9.2 22,10.2V18C22,19.1 21.1,20 20,20H4C2.9,20 2,19.1 2,18V10.2Z" />
+        <!-- Subtle top specular highlight -->
+        <path
+            android:fillColor="#44FFFFFF"
+            android:pathData="M3.8,8.4H20.2C21.2,8.4 22,9.2 22,10.2V10.9H2V10.2C2,9.2 2.8,8.4 3.8,8.4Z" />
+        <!-- Crisp minimal document lines -->
+        <path
+            android:fillColor="#FFFBEB"
+            android:pathData="M6.5,12.2H14.5V13.6H6.5ZM6.5,15.2H17.5V16.6H6.5Z" />
+    </group>
+</vector>

@@ -103,6 +103,31 @@ data class SafGrantEntity(
     val isPermissionValid: Boolean = true
 )
 
+val READING_LIST_EXTENSIONS = setOf("pdf", "epub", "docx")
+
+fun isReadingListEligible(extension: String, isDirectory: Boolean): Boolean =
+    !isDirectory && extension.lowercase() in READING_LIST_EXTENSIONS
+
+@Entity(
+    tableName = "reading_items",
+    indices = [Index(value = ["uriOrPath"], unique = true)]
+)
+data class ReadingItemEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val providerType: String,
+    val uriOrPath: String,
+    val mimeType: String = "application/octet-stream",
+    val extension: String = "",
+    val sizeBytes: Long = 0L,
+    val lastPage: Int = 0,
+    val totalPages: Int = 0,
+    val progressPercent: Int = 0,
+    val isCompleted: Boolean = false,
+    val lastOpenedAt: Long = System.currentTimeMillis(),
+    val addedAt: Long = System.currentTimeMillis()
+)
+
 @Dao
 interface OpenFileDao {
     // Bookmarks
@@ -207,4 +232,37 @@ interface OpenFileDao {
 
     @Query("DELETE FROM saf_grants WHERE treeUriString = :treeUriString")
     suspend fun deleteSafGrant(treeUriString: String)
+
+    // Reading List (#57)
+    @Query("SELECT * FROM reading_items ORDER BY lastOpenedAt DESC")
+    fun observeReadingItems(): Flow<List<ReadingItemEntity>>
+
+    @Query("SELECT * FROM reading_items WHERE uriOrPath = :uriOrPath LIMIT 1")
+    suspend fun getReadingItemByPath(uriOrPath: String): ReadingItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertReadingItem(item: ReadingItemEntity): Long
+
+    @Query(
+        "UPDATE reading_items SET lastPage = :lastPage, totalPages = :totalPages, " +
+            "progressPercent = :progressPercent, isCompleted = :isCompleted, lastOpenedAt = :lastOpenedAt " +
+            "WHERE uriOrPath = :uriOrPath"
+    )
+    suspend fun updateReadingProgress(
+        uriOrPath: String,
+        lastPage: Int,
+        totalPages: Int,
+        progressPercent: Int,
+        isCompleted: Boolean,
+        lastOpenedAt: Long
+    )
+
+    @Query("UPDATE reading_items SET isCompleted = :isCompleted, progressPercent = :progressPercent WHERE uriOrPath = :uriOrPath")
+    suspend fun setReadingCompleted(uriOrPath: String, isCompleted: Boolean, progressPercent: Int)
+
+    @Query("DELETE FROM reading_items WHERE uriOrPath = :uriOrPath")
+    suspend fun deleteReadingItemByPath(uriOrPath: String)
+
+    @Query("DELETE FROM reading_items WHERE id = :id")
+    suspend fun deleteReadingItemById(id: Long)
 }
