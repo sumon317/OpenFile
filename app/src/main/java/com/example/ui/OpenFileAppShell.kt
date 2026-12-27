@@ -74,6 +74,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -102,6 +103,7 @@ import com.example.ui.components.ConflictResolutionDialog
 import com.example.ui.components.FilePreviewDialog
 import com.example.ui.components.FilePreviewScreen
 import com.example.ui.components.FilePropertiesModalSheet
+import com.example.ui.components.LocalGesturesEnabled
 import com.example.ui.components.CustomizeFolderBottomSheet
 import com.example.core.datastore.FolderCustomizationCodec
 import com.example.ui.components.MiniPlayer
@@ -121,6 +123,7 @@ import com.example.ui.screens.BookmarksScreen
 import com.example.ui.screens.FileBrowserScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NetworkScreen
+import com.example.ui.screens.ReadingListScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.StorageAnalysisScreen
 import com.example.ui.screens.TrashScreen
@@ -292,6 +295,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
     }
 
     val isExpandedTablet = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+    CompositionLocalProvider(LocalGesturesEnabled provides settings.gesturesEnabled) {
     Box(modifier = Modifier.fillMaxSize()) {
 
         if (isExpandedTablet) {
@@ -603,9 +607,13 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
         val activeState = previewState ?: lastRenderedPreviewState
         if (activeState != null) {
             val currentBookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+            val currentReadingItems by viewModel.readingItems.collectAsStateWithLifecycle()
             val activePreviewFile = activeState.currentFile
             val isPreviewBookmarked = remember(currentBookmarks, activePreviewFile.uriOrPath) {
                 currentBookmarks.any { it.uriOrPath == activePreviewFile.uriOrPath }
+            }
+            val isPreviewInReading = remember(currentReadingItems, activePreviewFile.uriOrPath) {
+                currentReadingItems.any { it.uriOrPath == activePreviewFile.uriOrPath }
             }
             val isBookmarkedPredicate: (FileReference) -> Boolean = remember(currentBookmarks) {
                 val paths = currentBookmarks.map { it.uriOrPath }.toSet()
@@ -643,6 +651,9 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
                 isFavorite = isPreviewBookmarked,
                 isBookmarkedPredicate = isBookmarkedPredicate,
                 onToggleFavorite = { item -> viewModel.toggleBookmark(item) },
+                isReadingItem = isPreviewInReading,
+                onToggleReading = { item -> viewModel.toggleReadingItem(item) },
+                onReadingProgressChanged = { item, cur, total -> viewModel.updateReadingProgress(item.uriOrPath, cur, total) },
                 onMusicPlayerSettingsChange = { transform -> viewModel.updateMusicPlayerSettings(transform) },
                 onNavigateToSettings = {
                     viewModel.closePreviewDialog()
@@ -1089,6 +1100,7 @@ fun OpenFileAppShell(viewModel: OpenFileViewModel) {
             }
         )
     }
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1396,6 +1408,7 @@ private fun DestinationRouter(
         OpenFileDestination.HOME -> {
             val volumes by viewModel.storageVolumes.collectAsStateWithLifecycle()
             val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+            val readingItems by viewModel.readingItems.collectAsStateWithLifecycle()
             val recentFiles by viewModel.recentFiles.collectAsStateWithLifecycle()
             val networkProfiles by viewModel.networkProfiles.collectAsStateWithLifecycle()
             val ftpState by viewModel.ftpServerState.collectAsStateWithLifecycle()
@@ -1435,7 +1448,8 @@ private fun DestinationRouter(
                 onResetHomeCategoryLayout = { viewModel.resetHomeCategoryLayout() },
                 onClearRecentFiles = { viewModel.clearRecentFiles() },
                 onSaveScrollPosition = { key, idx, offset -> viewModel.saveScrollPosition(key, idx, offset) },
-                onGetScrollPosition = { key -> viewModel.getScrollPosition(key) }
+                onGetScrollPosition = { key -> viewModel.getScrollPosition(key) },
+                readingCount = readingItems.size
             )
         }
 
@@ -1449,6 +1463,8 @@ private fun DestinationRouter(
         OpenFileDestination.RECENT_FILES,
         OpenFileDestination.LARGE_FILES -> {
             val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+            val readingItems by viewModel.readingItems.collectAsStateWithLifecycle()
+            val readingPaths = remember(readingItems) { readingItems.map { it.uriOrPath }.toHashSet() }
             val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
             val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle()
             val shizukuState by viewModel.shizukuState.collectAsStateWithLifecycle()
@@ -1482,6 +1498,8 @@ private fun DestinationRouter(
                 onClearClipboard = { viewModel.transferEngine.clearClipboard() },
                 onDeleteItems = { items, useTrash -> viewModel.deleteItems(items, useTrash) },
                 onToggleBookmark = { viewModel.toggleBookmark(it) },
+                readingPaths = readingPaths,
+                onToggleReading = { viewModel.toggleReadingItem(it) },
                 onShareItem = { viewModel.shareFileItem(it) },
                 onShareItems = { viewModel.shareFileItems(it) },
                 onOpenProperties = { viewModel.openPropertiesSheet(it) },
@@ -1537,6 +1555,8 @@ private fun DestinationRouter(
             val isAnalyzing by viewModel.isAnalyzingStorage.collectAsStateWithLifecycle()
             val analysisProgress by viewModel.analysisProgressText.collectAsStateWithLifecycle()
             val bookmarks by viewModel.bookmarks.collectAsStateWithLifecycle()
+            val readingItems by viewModel.readingItems.collectAsStateWithLifecycle()
+            val readingPaths = remember(readingItems) { readingItems.map { it.uriOrPath }.toHashSet() }
             val clipboard by viewModel.clipboard.collectAsStateWithLifecycle()
             val analysisVolumes by viewModel.storageVolumes.collectAsStateWithLifecycle()
             val analysisTarget by viewModel.analysisTargetRoot.collectAsStateWithLifecycle()
@@ -1618,6 +1638,18 @@ private fun DestinationRouter(
                 exportProgress = appApkExportProgress,
                 onCancelExport = { viewModel.cancelAppApkExport() },
                 pullToRefreshEnabled = settings.pullToRefreshEnabled
+            )
+        }
+
+        OpenFileDestination.READING -> {
+            val readingItems by viewModel.readingItems.collectAsStateWithLifecycle()
+            ReadingListScreen(
+                items = readingItems,
+                onOpenItem = { viewModel.openReadingItem(it) },
+                onAddDocumentUri = { viewModel.addReadingItemFromUri(it) },
+                onBrowseStorage = { viewModel.navigateToDestination(OpenFileDestination.INTERNAL_STORAGE) },
+                onToggleCompleted = { viewModel.toggleReadingCompleted(it) },
+                onRemoveItem = { viewModel.removeReadingItem(it) }
             )
         }
 
@@ -1841,6 +1873,7 @@ private fun DestinationRouter(
                 onPersistSubtitleStateChange = { viewModel.setPersistSubtitleState(it) },
                 onRichVideoCardsChange = { viewModel.setRichVideoCards(it) },
                 onAudioResumeEnabledChange = { viewModel.setAudioResumeEnabled(it) },
+                onGesturesEnabledChange = { viewModel.setGesturesEnabled(it) },
                 onPullToRefreshEnabledChange = { viewModel.setPullToRefreshEnabled(it) },
                 onImageSwipeDownActionChange = { viewModel.setImageSwipeDownAction(it) },
                 onImageBarSwipeUpActionChange = { viewModel.setImageBarSwipeUpAction(it) },

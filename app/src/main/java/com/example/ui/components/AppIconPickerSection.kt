@@ -58,6 +58,13 @@ private enum class LauncherPreviewShape(val label: String) {
     ROUNDED("Rounded")
 }
 
+private enum class LauncherPreviewBackdrop(val label: String) {
+    DEFAULT("Auto"),
+    DARK("OLED"),
+    LIGHT("Light"),
+    GRID("Alpha")
+}
+
 private fun LauncherPreviewShape.toComposeShape(large: Boolean): Shape = when (this) {
     LauncherPreviewShape.SQUIRCLE -> RoundedCornerShape(if (large) 22.dp else 18.dp)
     LauncherPreviewShape.CIRCLE -> CircleShape
@@ -76,6 +83,7 @@ fun AppIconPickerSection(
 ) {
     var previewedIcon by rememberSaveable { mutableStateOf(activeIcon) }
     var previewShape by rememberSaveable { mutableStateOf(LauncherPreviewShape.SQUIRCLE) }
+    var previewBackdrop by rememberSaveable { mutableStateOf(LauncherPreviewBackdrop.DEFAULT) }
 
     LaunchedEffect(activeIcon) {
         previewedIcon = activeIcon
@@ -142,30 +150,83 @@ fun AppIconPickerSection(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         val iconShape = previewShape.toComposeShape(large = true)
+                        val isCutout = previewedIcon == AppIconOption.BORDERLESS_CUTOUT
+                        val backdropColor = when (previewBackdrop) {
+                            LauncherPreviewBackdrop.DEFAULT -> Color.Transparent
+                            LauncherPreviewBackdrop.DARK -> Color(0xFF0A0A0D)
+                            LauncherPreviewBackdrop.LIGHT -> Color(0xFFF3F4F6)
+                            LauncherPreviewBackdrop.GRID -> Color(0xFF2B2F3A)
+                        }
+                        val previewLabelColor = when (previewBackdrop) {
+                            LauncherPreviewBackdrop.DARK, LauncherPreviewBackdrop.GRID -> Color.White
+                            LauncherPreviewBackdrop.LIGHT -> Color(0xFF1F2937)
+                            LauncherPreviewBackdrop.DEFAULT -> MaterialTheme.colorScheme.onSurface
+                        }
                         Box(
                             modifier = Modifier
-                                .size(72.dp)
-                                .shadow(8.dp, iconShape, clip = false)
-                                .clip(iconShape)
-                                .border(
-                                    width = 1.dp,
-                                    color = Color.White.copy(alpha = 0.24f),
-                                    shape = iconShape
-                                )
+                                .clip(RoundedCornerShape(18.dp))
+                                .then(
+                                    if (previewBackdrop != LauncherPreviewBackdrop.DEFAULT) {
+                                        Modifier
+                                            .background(backdropColor)
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Image(
-                                painter = painterResource(id = previewedIcon.previewDrawableRes),
-                                contentDescription = "${previewedIcon.label} preview",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(72.dp)
+                                        .then(
+                                            if (isCutout) Modifier
+                                            else Modifier
+                                                .shadow(8.dp, iconShape, clip = false)
+                                                .clip(iconShape)
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = Color.White.copy(alpha = 0.24f),
+                                                    shape = iconShape
+                                                )
+                                        ),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (previewBackdrop == LauncherPreviewBackdrop.GRID) {
+                                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                                            val tile = 8.dp.toPx()
+                                            val cols = (size.width / tile).toInt() + 1
+                                            val rows = (size.height / tile).toInt() + 1
+                                            for (r in 0 until rows) {
+                                                for (c in 0 until cols) {
+                                                    drawRect(
+                                                        color = if ((r + c) % 2 == 0) Color(0xFF3E4452) else Color(0xFF252932),
+                                                        topLeft = androidx.compose.ui.geometry.Offset(c * tile, r * tile),
+                                                        size = androidx.compose.ui.geometry.Size(tile, tile)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Image(
+                                        painter = painterResource(id = previewedIcon.previewDrawableRes),
+                                        contentDescription = "${previewedIcon.label} preview",
+                                        contentScale = if (isCutout) ContentScale.Fit else ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Text(
+                                    text = "OpenFile",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = previewLabelColor
+                                )
+                            }
                         }
-                        Text(
-                            text = "OpenFile",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
                     }
 
                     // Preview Details & Apply Action
@@ -240,6 +301,37 @@ fun AppIconPickerSection(
                             }
                         }
 
+                        // Preview Backdrop Chips (to verify cutout transparency & contrast)
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            LauncherPreviewBackdrop.entries.forEach { bgOpt ->
+                                val isSel = previewBackdrop == bgOpt
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isSel) {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)
+                                    },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { previewBackdrop = bgOpt }
+                                        .testTag("icon_backdrop_chip_${bgOpt.name}")
+                                ) {
+                                    Text(
+                                        text = bgOpt.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                        fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = if (isSel) {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(2.dp))
 
                         Button(
@@ -268,7 +360,7 @@ fun AppIconPickerSection(
             }
         }
 
-        // Responsive Visual Grid of All 7 Curated Icons
+        // Responsive Visual Grid of All Curated Icons
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val columns = if (maxWidth >= 520.dp) 4 else 3
             val rows = AppIconOption.entries.chunked(columns)
@@ -299,7 +391,7 @@ fun AppIconPickerSection(
         }
 
         Text(
-            text = "Tap any icon to preview it above, then press Apply App Icon. Your home screen launcher will refresh within a few seconds.",
+            text = "Tap any icon to preview it above, then press Apply App Icon. Note: stock launchers (such as One UI) may still apply their own mask/fill over transparent icons.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             lineHeight = 16.sp
@@ -370,21 +462,26 @@ private fun AppIconGridTile(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val isTileCutout = option == AppIconOption.BORDERLESS_CUTOUT
                 Box(
                     modifier = Modifier
                         .size(56.dp)
-                        .shadow(4.dp, shape, clip = false)
-                        .clip(shape)
-                        .border(
-                            width = 1.dp,
-                            color = Color.White.copy(alpha = 0.22f),
-                            shape = shape
+                        .then(
+                            if (isTileCutout) Modifier
+                            else Modifier
+                                .shadow(4.dp, shape, clip = false)
+                                .clip(shape)
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.22f),
+                                    shape = shape
+                                )
                         )
                 ) {
                     Image(
                         painter = painterResource(id = option.previewDrawableRes),
                         contentDescription = option.label,
-                        contentScale = ContentScale.Crop,
+                        contentScale = if (isTileCutout) ContentScale.Fit else ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -395,8 +492,9 @@ private fun AppIconGridTile(
                     fontWeight = if (isPreviewed || isActive) FontWeight.Bold else FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 14.sp
                 )
 
                 if (option.badge != null) {

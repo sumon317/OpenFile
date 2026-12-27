@@ -100,6 +100,7 @@ data class AppSettingsState(
     val richVideoCards: Boolean = true,
     val audioResumeEnabled: Boolean = true,
     val biometricUnlockEnabled: Boolean = false,
+    val gesturesEnabled: Boolean = true,
     val pullToRefreshEnabled: Boolean = true,
     val imageSwipeDownAction: ImageSwipeDownAction = ImageSwipeDownAction.DISMISS,
     val imageBarSwipeUpAction: ImageBarSwipeUpAction = ImageBarSwipeUpAction.MORE,
@@ -525,6 +526,7 @@ class SettingsDataStore(
         val RICH_VIDEO_CARDS = booleanPreferencesKey("rich_video_cards")
         val AUDIO_RESUME_ENABLED = booleanPreferencesKey("audio_resume_enabled")
         val BIOMETRIC_UNLOCK_ENABLED = booleanPreferencesKey("biometric_unlock_enabled")
+        val GESTURES_ENABLED = booleanPreferencesKey("gestures_enabled")
         val PULL_TO_REFRESH_ENABLED = booleanPreferencesKey("pull_to_refresh_enabled")
         val IMAGE_SWIPE_DOWN_ACTION = stringPreferencesKey("image_swipe_down_action")
         val IMAGE_BAR_SWIPE_UP_ACTION = stringPreferencesKey("image_bar_swipe_up_action")
@@ -672,6 +674,7 @@ class SettingsDataStore(
             richVideoCards = prefs[Keys.RICH_VIDEO_CARDS] ?: true,
             audioResumeEnabled = prefs[Keys.AUDIO_RESUME_ENABLED] ?: true,
             biometricUnlockEnabled = prefs[Keys.BIOMETRIC_UNLOCK_ENABLED] ?: false,
+            gesturesEnabled = prefs[Keys.GESTURES_ENABLED] ?: true,
             pullToRefreshEnabled = prefs[Keys.PULL_TO_REFRESH_ENABLED] ?: true,
             imageSwipeDownAction = runCatching {
                 ImageSwipeDownAction.valueOf(prefs[Keys.IMAGE_SWIPE_DOWN_ACTION] ?: ImageSwipeDownAction.DISMISS.name)
@@ -947,6 +950,10 @@ class SettingsDataStore(
 
     suspend fun setAudioResumeEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.AUDIO_RESUME_ENABLED] = enabled }
+    }
+
+    suspend fun setGesturesEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.GESTURES_ENABLED] = enabled }
     }
 
     suspend fun setPullToRefreshEnabled(enabled: Boolean) {

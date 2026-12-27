@@ -88,6 +88,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -253,7 +254,8 @@ fun DocxViewer(
     onToggleImmersive: (() -> Unit)? = null,
     showSearchBar: Boolean? = null,
     onShowSearchBarChange: ((Boolean) -> Unit)? = null,
-    onSelectionActiveChange: ((Boolean) -> Unit)? = null
+    onSelectionActiveChange: ((Boolean) -> Unit)? = null,
+    onReadingProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -281,6 +283,13 @@ fun DocxViewer(
     var currentMatchIndex by remember { mutableIntStateOf(0) }
 
     val listState = rememberLazyListState()
+    val docxPrefs = remember(context) {
+        context.getSharedPreferences("openfile_docx_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    val docxPosKey = remember(file.uriOrPath) {
+        "pos_${file.uriOrPath.hashCode().toUInt().toString(16)}"
+    }
+    var restoredDocxPos by remember(file.uriOrPath) { mutableStateOf(false) }
 
     // Load Document
     val docResult by produceState<Result<DocxDocumentModel>?>(initialValue = null, key1 = file.uriOrPath) {
@@ -391,6 +400,31 @@ fun DocxViewer(
     }
 
     val doc = result.getOrThrow()
+    LaunchedEffect(doc.blocks.size, file.uriOrPath) {
+        if (!restoredDocxPos && doc.blocks.isNotEmpty()) {
+            restoredDocxPos = true
+            val savedIdx = docxPrefs.getInt(docxPosKey, 0).coerceIn(0, (doc.blocks.size - 1).coerceAtLeast(0))
+            if (savedIdx > 0) {
+                listState.scrollToItem(savedIdx)
+            }
+        }
+    }
+    val estimatedTotalPages = remember(doc.blocks.size) {
+        if (doc.blocks.isEmpty()) 1 else ((doc.blocks.size + 11) / 12).coerceAtLeast(1)
+    }
+    LaunchedEffect(listState, doc.blocks.size, estimatedTotalPages, file.uriOrPath) {
+        if (doc.blocks.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { firstIdx ->
+                docxPrefs.edit().putInt(docxPosKey, firstIdx).apply()
+                val estPage = if (!listState.canScrollForward && listState.firstVisibleItemIndex > 0) {
+                    estimatedTotalPages
+                } else {
+                    ((firstIdx / 12) + 1).coerceIn(1, estimatedTotalPages)
+                }
+                onReadingProgressChanged?.invoke(estPage, estimatedTotalPages)
+            }
+    }
 
     // Update search matches when query or document changes
     LaunchedEffect(searchQuery, doc) {

@@ -17,12 +17,14 @@ import com.example.core.archive.ArchiveEntryItem
 import com.example.core.database.BookmarkEntity
 import com.example.core.database.NetworkProfileEntity
 import com.example.core.database.OpenFileDatabase
+import com.example.core.database.ReadingItemEntity
 import com.example.core.database.RecentFileEntity
 import com.example.core.database.SafGrantEntity
 import com.example.core.database.SearchHistoryHelper
 import com.example.core.database.SearchQueryEntity
 import com.example.core.database.TransferJobEntity
 import com.example.core.database.TrashItemEntity
+import com.example.core.database.isReadingListEligible
 import com.example.core.datastore.AppSettingsState
 import com.example.core.datastore.FolderCollageStyle
 import com.example.core.datastore.FolderCustomization
@@ -260,6 +262,12 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
     val settings: StateFlow<AppSettingsState> = _settings.asStateFlow()
 
     val bookmarks: StateFlow<List<BookmarkEntity>> = dao.observeBookmarks().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        emptyList()
+    )
+
+    val readingItems: StateFlow<List<ReadingItemEntity>> = dao.observeReadingItems().stateIn(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000),
         emptyList()
@@ -5935,6 +5943,148 @@ class OpenFileViewModel(application: Application) : AndroidViewModel(application
         _settings.value = _settings.value.copy(audioResumeEnabled = enabled)
         com.example.core.media.AudioResumeStore.resumeEnabled = enabled
         viewModelScope.launch { settingsStore.setAudioResumeEnabled(enabled) }
+    }
+
+    private fun resolveSingleDocumentRef(context: Application, uri: Uri): FileReference {
+        val doc = androidx.documentfile.provider.DocumentFile.fromSingleUri(context, uri)
+        val displayName = doc?.name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "Document"
+        val mime = doc?.type ?: context.contentResolver.getType(uri)
+        val size = doc?.length()?.coerceAtLeast(0L) ?: 0L
+        return FileReference(
+            providerType = ProviderType.SAF,
+            uriOrPath = uri.toString(),
+            displayName = displayName,
+            parentUriOrPath = null,
+            isDirectory = false,
+            sizeBytes = size,
+            lastModifiedEpochMs = doc?.lastModified() ?: 0L,
+            mimeType = mime ?: "application/octet-stream",
+            extension = displayName.substringAfterLast('.', "").lowercase()
+        )
+    }
+
+    fun toggleReadingItem(item: FileReference) {
+        if (!isReadingListEligible(item.extension, item.isDirectory)) return
+        viewModelScope.launch {
+            val existing = dao.getReadingItemByPath(item.uriOrPath)
+            if (existing != null) {
+                dao.deleteReadingItemByPath(item.uriOrPath)
+                showStatus("Removed '${item.displayName}' from Reading List")
+            } else {
+                val extLower = item.extension.ifBlank { item.displayName.substringAfterLast('.', "") }.lowercase()
+                dao.insertReadingItem(
+                    ReadingItemEntity(
+                        title = item.displayName,
+                        providerType = item.providerType.name,
+                        uriOrPath = item.uriOrPath,
+                        extension = extLower,
+                        mimeType = item.mimeType,
+                        sizeBytes = item.sizeBytes
+                    )
+                )
+                showStatus("Added '${item.displayName}' to Reading List")
+            }
+        }
+    }
+
+    fun addReadingItemFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val context = getApplication<Application>()
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val ref = withContext(Dispatchers.IO) { resolveSingleDocumentRef(context, uri) }
+            val extLower = ref.extension.ifBlank { ref.displayName.substringAfterLast('.', "") }.lowercase()
+            if (!isReadingListEligible(extLower, ref.isDirectory)) {
+                showStatus("Reading List supports PDF, EPUB, and DOCX files only.")
+                return@launch
+            }
+            dao.insertReadingItem(
+                ReadingItemEntity(
+                    title = ref.displayName,
+                    providerType = ref.providerType.name,
+                    uriOrPath = ref.uriOrPath,
+                    extension = extLower,
+                    mimeType = ref.mimeType,
+                    sizeBytes = ref.sizeBytes
+                )
+            )
+            showStatus("Added '${ref.displayName}' to Reading List")
+        }
+    }
+
+    fun openReadingItem(item: ReadingItemEntity) {
+        viewModelScope.launch {
+            val ref = if (item.providerType == ProviderType.SAF.name || item.uriOrPath.startsWith("content://")) {
+                withContext(Dispatchers.IO) {
+                    resolveSingleDocumentRef(getApplication(), Uri.parse(item.uriOrPath))
+                }
+            } else {
+                withContext(Dispatchers.IO) {
+                    val file = File(item.uriOrPath)
+                    if (file.exists()) localProvider.toFileReference(file) else null
+                }
+            }
+            if (ref == null) {
+                showStatus("'${item.title}' is unavailable (moved or deleted).")
+                return@launch
+            }
+            dao.updateReadingProgress(
+                uriOrPath = item.uriOrPath,
+                lastPage = item.lastPage,
+                totalPages = item.totalPages,
+                progressPercent = item.progressPercent,
+                isCompleted = item.isCompleted,
+                lastOpenedAt = System.currentTimeMillis()
+            )
+            onFileItemClicked(ref)
+        }
+    }
+
+    fun updateReadingProgress(uriOrPath: String, currentPage: Int, totalPages: Int) {
+        if (totalPages <= 0) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = dao.getReadingItemByPath(uriOrPath) ?: return@launch
+            val clampedPage = currentPage.coerceIn(1, totalPages)
+            val pct = ((clampedPage.toFloat() / totalPages.toFloat()) * 100f).toInt().coerceIn(0, 100)
+            val completed = existing.isCompleted || pct >= 100
+            dao.updateReadingProgress(
+                uriOrPath = uriOrPath,
+                lastPage = clampedPage,
+                totalPages = totalPages,
+                progressPercent = if (completed) 100 else pct,
+                isCompleted = completed,
+                lastOpenedAt = System.currentTimeMillis()
+            )
+        }
+    }
+
+    fun toggleReadingCompleted(item: ReadingItemEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val nowCompleted = !item.isCompleted
+            val pct = if (nowCompleted) 100 else {
+                if (item.totalPages > 0) ((item.lastPage.coerceIn(0, item.totalPages).toFloat() / item.totalPages) * 100f).toInt().coerceIn(0, 99)
+                else 0
+            }
+            dao.setReadingCompleted(item.uriOrPath, nowCompleted, pct)
+        }
+    }
+
+    fun removeReadingItem(item: ReadingItemEntity) {
+        viewModelScope.launch {
+            dao.deleteReadingItemById(item.id)
+            showStatus("Removed '${item.title}' from Reading List")
+        }
+    }
+
+    fun setGesturesEnabled(enabled: Boolean) {
+        _settings.value = _settings.value.copy(gesturesEnabled = enabled)
+        viewModelScope.launch { settingsStore.setGesturesEnabled(enabled) }
     }
 
     fun setPullToRefreshEnabled(enabled: Boolean) {

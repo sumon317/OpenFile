@@ -12,7 +12,7 @@ class AppIconManagerTest {
     @Test
     fun allAppIconOptions_haveUniqueAliasesAndExactlyOneDefault() {
         val options = AppIconOption.entries
-        assertEquals(10, options.size)
+        assertEquals(11, options.size)
 
         val uniqueAliases = options.map { it.aliasClassName }.toSet()
         assertEquals("Every AppIconOption must map to a unique manifest activity-alias", options.size, uniqueAliases.size)
